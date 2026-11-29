@@ -15,6 +15,9 @@ All notable changes to the inference-engine `router` component, released as `rou
 
 - Security: the gateway lockfile moves to rustls-webpki 0.103.16 and webpki-root-certs 1.0.12.
 - Security: bump `url` 2.5.8 → 2.5.9 (and `form_urlencoded` 1.2.2 → 1.2.3) for RUSTSEC-2026-0592.
+- Models: gpt-6.2-sol (default effort medium, suffix ids `-low`/`-high`) and gpt-6.2-astra (default low, `-medium`/`-high`) route on both codex providers and are picker rows; bare gpt-6.1-sol leaves the picker but stays routable.
+- The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
+- `smoke-tool-search.sh`: checks 1 and 3 count tools without `mcp__` connector entries, and the codex leg's check-5 threshold is re-baselined to 3910 tokens for Claude Code 2.1.328.
 
 ## 0.1.0 — 2026-11-10
 

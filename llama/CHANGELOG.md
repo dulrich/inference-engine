@@ -5,6 +5,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 ## Unreleased
 
 - Security: the build stage moves to golang 1.27.4 (CVE-2026-97054) for the llama-swap build; llama.cpp and llama-swap versions are unchanged.
+- The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
 
 ## 0.1.0 — 2026-11-10
 

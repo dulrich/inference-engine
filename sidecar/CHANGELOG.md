@@ -10,6 +10,8 @@ All notable changes to the inference-engine `sidecar` component, released as `si
 - SIGUSR1 retires a generation: stop admitting (idle keep-alive connections closed), acknowledge (`retiring` row, `STATUS=retiring`), finish in-flight requests, exit 0; at `SIDECAR_RETIRE_DEADLINE_MS` (default 30 min) cut open streams and exit 3 within 5 s. SIGTERM/SIGINT unchanged.
 - `status.sh` reports the accepting and any retiring generation (activation id, build id) and probes the docker0 listener while its socket unit exists.
 - Units: `NonBlocking=yes` on the hold unit and the generation template, and `install.sh` starts the sockets before the hold unit. systemd refuses a socket whose hold unit is already active (a first install failed there), and each unit start cleared `O_NONBLOCK` on the listeners a running generation shares, which hung that generation.
+- Models: gpt-6.2-sol and gpt-6.2-astra resolve with their family default efforts (medium and low) and suffix ids; families match exactly, so `gpt-6.2-astra-high` resolves to gpt-6.2-astra at high.
+- The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
 
 ## 0.1.0 — 2026-11-10
 

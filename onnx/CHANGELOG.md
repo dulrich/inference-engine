@@ -2,6 +2,10 @@
 
 All notable changes to the inference-engine `onnx` component, released as `onnx-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
+## Unreleased
+
+- The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
+
 ## 0.1.0 — 2026-11-10
 
 - CPU HTTP service serving the GLiNER2-family models through onnxruntime, with no torch and no GPU.

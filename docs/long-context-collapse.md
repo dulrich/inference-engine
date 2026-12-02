@@ -52,7 +52,7 @@ best model (GPT-4o) degrades from 99.3% to 69.7% as length grows, and most other
 — "the analysis suggests these declines stem from the increased difficulty the attention
 mechanism faces in longer contexts when literal matches are absent." Directly actionable for this
 fleet: **`run_harness.py`'s haystack is uniform random-word filler (`_build_filler_text`,
-`llama/bakeoff/run_harness.py:119-143`), and its needle sentences are hand-authored, literal**,
+`eval-harness/inference_research/harness/harness_fixture.py` `_build_filler_text`), and its needle sentences are hand-authored, literal**,
 so every NIAH-class probe run to date sits on the easy (literal-match) side of the NoLiMa
 spectrum — a pass on this instrument does not rule out the failure mode NoLiMa measures.
 

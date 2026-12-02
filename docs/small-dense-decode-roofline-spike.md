@@ -4,7 +4,7 @@ Measurement window and verdict for the `small-dense-decode-roofline-spike` plan 
 
 **Verdict: the linear roofline holds down to ~1.1 GB of weights under the plan's `util ≥ 0.5` rule — implied utilization 0.50–0.78 across the eight cells at or above 1.15 GB (four of them, 0.50–0.59, sit slightly *below* the estimator's 0.6 constant; four sit above it) — so high tok/s is real in that range: 230 tok/s at 2.2 GB, 313 at 1.15 GB. Below ~1 GB utilization collapses (0.23–0.40 across the four cells at 0.51–0.81 GB) because per-token fixed cost dominates: decode floors at ~2.7–3.7 ms/token on these 24-layer models regardless of bytes. The "~750 tok/s" figure is an artifact of the missing floor; what this card actually delivered for 0.5–0.8 GB dense files under Vulkan was 269–292 tok/s (Qwen3.5-0.8B) and 370 tok/s (MiniCPM5-1B) — an observed range for these two architectures, not a hardware ceiling.** The proposed estimator form for the fleet-dashboard follow-on is a per-token floor added to the bandwidth term (`ms/token = weightsGB / 0.640 + floor`, model C in "Candidate models") — a hypothesis whose floor constant is architecture-dependent in this data, not a fitted universal.
 
-Evidence is the record tree `llama/bakeoff/records/small-dense-roofline-v1/` (12 cells, `verify_report.md` beside them), the router-served control `llama/bakeoff/records/small-dense-roofline-v1-router-control/control.json`, and the MiniCPM5 load probe `records/small-dense-roofline-v1/probe-minicpm5/`. Records are evidence and are never rewritten; the per-cell table below was produced by `llama/bakeoff/records/small-dense-roofline-v1/sdr-analysis.py` from them.
+Evidence is the record tree `eval-harness/inference_research/harness/records/small-dense-roofline-v1/` (12 cells, `verify_report.md` beside them), the router-served control `eval-harness/inference_research/harness/records/small-dense-roofline-v1-router-control/control.json`, and the MiniCPM5 load probe `records/small-dense-roofline-v1/probe-minicpm5/`. Records are evidence and are never rewritten; the per-cell table below was produced by `eval-harness/inference_research/harness/records/small-dense-roofline-v1/sdr-analysis.py` from them.
 
 ## Setup
 
@@ -70,7 +70,7 @@ The within-family slopes imply *more* than nameplate bandwidth. One hypothesis �
 
 ## Candidate models
 
-Scored against all 12 cells (mean absolute *percentage* error, MAPE, of predicted tok/s; "small" = the 6 cells under 1.6 GB; `layers` unknown → 40 is an arbitrary scoring assumption used only for the Nemotron control here — `throughput.ts` has no layer-count input today, and the follow-on must define missing-layer behaviour on its own evidence). Produced by `llama/bakeoff/records/small-dense-roofline-v1/sdr-analysis.py`:
+Scored against all 12 cells (mean absolute *percentage* error, MAPE, of predicted tok/s; "small" = the 6 cells under 1.6 GB; `layers` unknown → 40 is an arbitrary scoring assumption used only for the Nemotron control here — `throughput.ts` has no layer-count input today, and the follow-on must define missing-layer behaviour on its own evidence). Produced by `eval-harness/inference_research/harness/records/small-dense-roofline-v1/sdr-analysis.py`:
 
 | model | mean abs err (all) | mean abs err (small) | worst |
 |---|---:|---:|---:|
@@ -86,7 +86,7 @@ C keeps the 0.6 utilization only as an *emergent* property (it reproduces the 4B
 
 ## Verification gates (WP-3)
 
-Captured outputs for every item below (re-run after the window, verbatim) are in `llama/bakeoff/records/small-dense-roofline-v1/wp3-gates.md`; the window's own stdout is `llama/bakeoff/records/small-dense-roofline-v1/window-a2.log` (and `window-a1-failed.log` for the failed first attempt).
+Captured outputs for every item below (re-run after the window, verbatim) are in `eval-harness/inference_research/harness/records/small-dense-roofline-v1/wp3-gates.md`; the window's own stdout is `eval-harness/inference_research/harness/records/small-dense-roofline-v1/window-a2.log` (and `window-a1-failed.log` for the failed first attempt).
 
 - `gpu-hang-watchdog.service` active before and after the window; zero kernel-log hang-signature lines since the window opened.
 - Dry-run: 12/12 `fits` under `desktop-shared`. Image identity: router and `bakeoff-scratch` both `crucible-llamacpp-vulkan:b10534-swap243`, `llama-server` commit `2b56210`.

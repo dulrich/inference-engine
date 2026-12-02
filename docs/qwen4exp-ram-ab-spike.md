@@ -1,6 +1,6 @@
 # RAM A/B/C spike — closeout: EXPO helps, four DIMMs untested
 
-WP-7 closeout of the `qwen4exp-ram-ab-spike` plan. Two states measured to completion (A: 2-DIMM JEDEC, B: 2-DIMM EXPO); the third (C: 4-DIMM) is **untested at JEDEC — deferred by the user**, not "not viable" (see "State C"). Raw records: `llama/bakeoff/records/qwen4exp-ram-2dimm-jedec-v1/`, `llama/bakeoff/records/qwen4exp-ram-2dimm-expo-v1/`. Window narratives: the `ram-ab-wp-2-report` dispatch record (A), the `ram-ab-wp-4-report` dispatch record (B). State captures (outside the repo): `~/.local/state/inference-bakeoff/ram-ab/{a-2dimm-jedec,b-2dimm-expo,c-4dimm}/`.
+WP-7 closeout of the `qwen4exp-ram-ab-spike` plan. Two states measured to completion (A: 2-DIMM JEDEC, B: 2-DIMM EXPO); the third (C: 4-DIMM) is **untested at JEDEC — deferred by the user**, not "not viable" (see "State C"). Raw records: `eval-harness/inference_research/harness/records/qwen4exp-ram-2dimm-jedec-v1/`, `eval-harness/inference_research/harness/records/qwen4exp-ram-2dimm-expo-v1/`. Window narratives: the `ram-ab-wp-2-report` dispatch record (A), the `ram-ab-wp-4-report` dispatch record (B). State captures (outside the repo): `~/.local/state/inference-bakeoff/ram-ab/{a-2dimm-jedec,b-2dimm-expo,c-4dimm}/`.
 
 ## Verdict
 
@@ -77,7 +77,7 @@ Source: `~/.local/state/inference-bakeoff/ram-ab/c-4dimm/dmidecode-attempt1-fail
 
 **C: untested at JEDEC — deferred by the user.**
 
-Every field below is **not collected**: DMI capacity sum at 4 DIMMs, four-DIMM `MemTotal`, four-DIMM configured speed, membench at C, and all five cells' timing/VRAM/needle figures at C. WP-6 (Window C) was never run; `llama/bakeoff/queues/qwen4exp-ram-4dimm-v1.json` exists (WP-1 onboarding) but has no corresponding `records/` directory.
+Every field below is **not collected**: DMI capacity sum at 4 DIMMs, four-DIMM `MemTotal`, four-DIMM configured speed, membench at C, and all five cells' timing/VRAM/needle figures at C. WP-6 (Window C) was never run; `eval-harness/inference_research/harness/queues/qwen4exp-ram-4dimm-v1.json` exists (WP-1 onboarding) but has no corresponding `records/` directory.
 
 ## Per-cell measurements, A vs B
 

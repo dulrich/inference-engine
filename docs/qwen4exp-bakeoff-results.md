@@ -1,6 +1,6 @@
 # qwen4exp bake-off campaign — results
 
-WP-3 closeout of the `qwen4exp-bakeoff-campaign` plan (a viability probe, not a quant sweep — the campaign's own predecessor and design intent were "can this model class run here, and how does it serve"). See also `docs/qwen4exp-ple-ondisk-spike.md` (the predecessor spike measurement that unblocked this campaign) and the `qwen4exp-image-and-ple-spike` plan (the spike's own plan). Raw records: `llama/bakeoff/records/qwen4exp-viability-v1/`.
+WP-3 closeout of the `qwen4exp-bakeoff-campaign` plan (a viability probe, not a quant sweep — the campaign's own predecessor and design intent were "can this model class run here, and how does it serve"). See also `docs/qwen4exp-ple-ondisk-spike.md` (the predecessor spike measurement that unblocked this campaign) and the `qwen4exp-image-and-ple-spike` plan (the spike's own plan). Raw records: `eval-harness/inference_research/harness/records/qwen4exp-viability-v1/`.
 
 ## What this is
 
@@ -30,7 +30,7 @@ Baseline (`vram.baseline_bytes`, pre-window) was **596,418,560 B (0.555 GiB)** a
 | q4x-cmoe-c16k-f16 | 6,344,466,432 | 5.91 | 10.01 GiB |
 | q4x-ncmoe38-c16k-f16 | 15,928,823,808 | **14.83 (peak)** | **1.09 GiB** |
 
-`gpu_weights_bytes` (the measured GPU-resident weight footprint, carried explicitly per WP-1's onboarding) is 3,536,007,987 B for `-cmoe` and 13,104,263,987 B for `-ncmoe 38` — persisted in each cell's `sweep_cell` block and used by the verifier's `vram_arithmetic` check (all four cells pass, ratios 1.32/1.41 for `-cmoe` and 1.09/1.12 for `-ncmoe 38`, per `llama/bakeoff/records/qwen4exp-viability-v1/verify_report.md`).
+`gpu_weights_bytes` (the measured GPU-resident weight footprint, carried explicitly per WP-1's onboarding) is 3,536,007,987 B for `-cmoe` and 13,104,263,987 B for `-ncmoe 38` — persisted in each cell's `sweep_cell` block and used by the verifier's `vram_arithmetic` check (all four cells pass, ratios 1.32/1.41 for `-cmoe` and 1.09/1.12 for `-ncmoe 38`, per `eval-harness/inference_research/harness/records/qwen4exp-viability-v1/verify_report.md`).
 
 ## Needle-in-haystack correctness
 
@@ -78,7 +78,7 @@ The plan derived ~3–4 h from an assumed ~26 tok/s prefill. Measured prefill wa
 
 ## Verifier summary
 
-`verify_run.py` against the completed run: **25 checks — 18 pass, 1 fail, 2 unknown, 4 informational** (`llama/bakeoff/records/qwen4exp-viability-v1/verify_report.md`). The 1 fail is `prompt_tokens_tolerance` on `q4x-ncmoe38-c16k-f16`'s `multi_needle @0.1` trial: `prompt_tokens` 12,320 vs `target_tokens` 13,926 (−11.5%, outside the ±10% tolerance) — that particular haystack draw's live tokenizer count came in denser than the pinned 4.0 ch/tok estimate predicted (a sizing-variance miss in haystack construction, not a serving defect; the probe itself was `correct`). The 2 unknowns are `prompt_tokens_tolerance` on the two c4k cells, which carry no needle battery and so have `n=0` trials with both `target_tokens` and `prompt_tokens` recorded — expected, not a gap. The 4 informational checks are `classifier_distribution` (9/9 correct reported for both c16k cells; empty for both c4k cells, which is again the absence of a needle battery, not a failure).
+`verify_run.py` against the completed run: **25 checks — 18 pass, 1 fail, 2 unknown, 4 informational** (`eval-harness/inference_research/harness/records/qwen4exp-viability-v1/verify_report.md`). The 1 fail is `prompt_tokens_tolerance` on `q4x-ncmoe38-c16k-f16`'s `multi_needle @0.1` trial: `prompt_tokens` 12,320 vs `target_tokens` 13,926 (−11.5%, outside the ±10% tolerance) — that particular haystack draw's live tokenizer count came in denser than the pinned 4.0 ch/tok estimate predicted (a sizing-variance miss in haystack construction, not a serving defect; the probe itself was `correct`). The 2 unknowns are `prompt_tokens_tolerance` on the two c4k cells, which carry no needle battery and so have `n=0` trials with both `target_tokens` and `prompt_tokens` recorded — expected, not a gap. The 4 informational checks are `classifier_distribution` (9/9 correct reported for both c16k cells; empty for both c4k cells, which is again the absence of a needle battery, not a failure).
 
 ## Dry-run fit classifications at the 0.555 GiB baseline
 

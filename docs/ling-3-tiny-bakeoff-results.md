@@ -117,6 +117,8 @@ but not scheduled work.
 
 ## Bottom line
 
+*Note (2026-08-25): Q4_K_M (`ling-3-tiny-q4-m`) left serving (plan `mtp-serving-rollout`); three quants remain served (UD-Q4_K_XL, UD-Q6_K_XL, Q8_0). "All four" below is the bake-off set; see `docs/models/ling-3-tiny.md`.*
+
 All four quants: `-c 131072` (the model's real, verified hard ceiling), f16 KV cache, correct
 recall at both moderate and near-ceiling prompt sizes, zero hang signature across every test in
 either plan, comfortably within the 15.92 GiB nameplate even at the largest quant (Q8_0, 10.16
@@ -128,12 +130,12 @@ near-ceiling correctness failure — not pursued further, not applied to any oth
 WP-3 of the `serving-harness-round-2` plan: three of the four `ling-bakeoff` quants (Q8_0,
 UD-Q6_K_XL, UD-Q4_K_XL — UD-Q6_K_XL and UD-Q4_K_XL were not previously needle-probed at
 moderate size in the context-ceiling plan; Q8_0 was) re-run through the new
-`llama/bakeoff/run_harness.py` (WP-1) purely to capture comparable-format numbers — cold/warm/hot
+`eval-harness/inference_research/harness/run_harness.py` (WP-1) purely to capture comparable-format numbers — cold/warm/hot
 timing tables, numeric cache-hit assertions, and a first-ever manually-scored quality-corpus pass
 for this model family — **not a fresh safety validation**; `-c 131072`/f16 cache is already
 proven safe by the results above. UD-Q4_K_XL's config entry was not touched (already f16-cache,
-`-c 131072`). Raw records: `llama/bakeoff/records/ling-3-tiny-q8-full/`,
-`llama/bakeoff/records/ling-3-tiny-ud-q6-xl-full/`, `llama/bakeoff/records/ling-3-tiny-ud-q4-xl-full/`. Driver
+`-c 131072`). Raw records: `eval-harness/inference_research/harness/records/ling-3-tiny-q8-full/`,
+`eval-harness/inference_research/harness/records/ling-3-tiny-ud-q6-xl-full/`, `eval-harness/inference_research/harness/records/ling-3-tiny-ud-q4-xl-full/`. Driver
 script and its full stdout: the `wp3-driver-script` dispatch record,
 the `wp3-driver-full-output` dispatch record.
 

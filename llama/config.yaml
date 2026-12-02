@@ -676,8 +676,10 @@ models:
   # removed `gemma-4-12b` alias did) and `-md` + `--spec-type draft-mtp` (the repo's 253 MB MTP
   # sidecar; measured 62.8 → 104.3 t/s tg, +66%, acceptance 0.61–0.72, lossless at temp 0; the
   # sidecar logs one benign `[spec] failed to measure draft model memory` warning before loading
-  # fine). VRAM fit re-verified live at this entry's real `-c 32768` on landing — see the
+  # fine). VRAM fit re-verified live at this entry's then `-c 32768` on landing — see the
   # `gemma-qat-bakeoff` group comment below.
+  # Superseded 2026-08-25 (plans/long-context-serving-default.md WP-2): the cmd now serves
+  # `-c 131072` with `--mmproj` and MTP resident; the `-c 32768` / text-only notes above are history.
   gemma-4-12B-it-qat-UD-Q4_K_XL:
     name: "Gemma 4 12B it QAT (UD-Q4_K_XL)"
     aliases:
@@ -736,7 +738,7 @@ models:
   # above — user-directed hold on Q4 only).
   # Recipe change 2026-09-08 (plans/moe-offload-load-mode-and-qwen4exp-fit-math.md WP-1): the cmd
   # below adds a load-mode override. It answers a loader warning that had never been seen —
-  # llama-swap never surfaces a child's stdout (`config.yaml:585-590`) — `W llama_model_loader:
+  # llama-swap never surfaces a child's stdout (comment above the Qwen3.8-27B-UD-IQ3_S entry) — `W llama_model_loader:
   # tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for
   # better performance`, emitted because `-ncmoe 32` puts CPU-resident tensors under mmap by
   # default. Measured this session: scratch `llama-server` in this container
@@ -1610,7 +1612,7 @@ models:
 # docs/gemma-4-12b-qat-bakeoff-results.md.
 #
 # ── MTP + vision fit re-verification (host-verified 2026-08-25, plans/mtp-serving-rollout.md
-# WP-2, at this entry's real -c 32768) ── baseline 818,458,624 B / 0.76 GiB (desktop only);
+# WP-2, at this entry's then -c 32768; superseded by the long-context landing below) ── baseline 818,458,624 B / 0.76 GiB (desktop only);
 # after cold load + chat probe: 10,450,456,576 B / 9.73 GiB → footprint ≈8.97 GiB
 # (weights 6.26 + mmproj 0.16 + MTP sidecar & draft context + KV + buffers); after vision
 # probe: 10,458,386,432 B (stable — buffers pre-allocated). Free ≈6.2 GiB, well over the

@@ -1,7 +1,7 @@
 # Qwen3.6-35B-A3B bake-off — results
 
 WP-4 of the `serving-harness-round-2` plan: offload-placement search (configs A/B/C) plus a full
-`llama/bakeoff/run_harness.py` (WP-1) run against the winning placement, landed as the new
+`eval-harness/inference_research/harness/run_harness.py` (WP-1) run against the winning placement, landed as the new
 `qwen36-a3b` testing alias (`qwen36-a3b-bakeoff` group). See also
 `docs/gemma-4-12b-qat-bakeoff-results.md`, `docs/ling-3-tiny-bakeoff-results.md`, and
 `docs/qwen38-27b-bakeoff-results.md` (Qwen3.8-27B dense).
@@ -114,6 +114,8 @@ reproducible finding per the harness's own philosophy of never papering over an 
 correctness question.
 
 ## Landed configuration
+
+*Superseded: the served recipe is the `qwen36-a3b` entry in `llama/config.yaml` (MTP GGUF, longer context); the plain GGUF measured here was deleted on 2026-08-25 (`docs/gfx1201-kv-fa-mtp-findings.md` MTP rollout addendum). History: `docs/models/qwen3.6-35b-a3b.md`.*
 
 `-ngl 99 -ncmoe 32 -c 100000 --jinja` (config B), landed as `qwen36-a3b` in the
 `qwen36-a3b-bakeoff` group. Activated via `docker compose restart inference-engine-llama`

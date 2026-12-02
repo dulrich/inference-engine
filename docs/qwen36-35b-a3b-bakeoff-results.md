@@ -115,7 +115,7 @@ correctness question.
 
 ## Landed configuration
 
-*Superseded: the served recipe is the `qwen36-a3b` entry in `llama/config.yaml` (MTP GGUF, longer context); the plain GGUF measured here was deleted on 2026-08-25 (`docs/gfx1201-kv-fa-mtp-findings.md` MTP rollout addendum). History: `docs/models/qwen3.6-35b-a3b.md`.*
+*Superseded: the served recipe is the `qwen36-a3b` entry in `llama/config.yaml` (MTP GGUF, longer context); the plain GGUF measured here was deleted on 2026-08-25 (`docs/gfx1201-kv-fa-mtp-findings.md` MTP rollout addendum).*
 
 `-ngl 99 -ncmoe 32 -c 100000 --jinja` (config B), landed as `qwen36-a3b` in the
 `qwen36-a3b-bakeoff` group. Activated via `docker compose restart inference-engine-llama`

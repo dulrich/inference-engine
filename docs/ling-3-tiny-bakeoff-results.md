@@ -117,7 +117,7 @@ but not scheduled work.
 
 ## Bottom line
 
-*Note (2026-08-25): Q4_K_M (`ling-3-tiny-q4-m`) left serving (plan `mtp-serving-rollout`); three quants remain served (UD-Q4_K_XL, UD-Q6_K_XL, Q8_0). "All four" below is the bake-off set; see `docs/models/ling-3-tiny.md`.*
+*Note (2026-08-25): Q4_K_M (`ling-3-tiny-q4-m`) left serving (plan `mtp-serving-rollout`); three quants remain served (UD-Q4_K_XL, UD-Q6_K_XL, Q8_0). "All four" below is the bake-off set.*
 
 All four quants: `-c 131072` (the model's real, verified hard ceiling), f16 KV cache, correct
 recall at both moderate and near-ceiling prompt sizes, zero hang signature across every test in

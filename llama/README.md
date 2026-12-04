@@ -325,6 +325,13 @@ after every rebuild, not only after a config change. The smoke script is the onl
 proves the rebuilt image can actually serve; the healthcheck only proves the router process
 started.
 
+### Two targets: Vulkan (default) and `fork` (plan `fork-serve-trio`)
+
+- **Default target** (`vulkan`, the last stage): a plain `docker build llama/` with no `--target` and no extra context builds the Vulkan-only image, exactly as above.
+- **`fork` target** (what the fleet compose builds, tag `crucible-llamacpp-vulkan:b10534-swap243-fork<pin12>`): the Vulkan runtime plus the fork's HIP `llama-server` in `/opt/llama-hip` and ROCm in `/opt/rocm-7.2.4`. The payload reaches the build only through the named build context `hip-payload`, never a `FROM` of the local HIP image (compose `pull: true` refuses a local-only image). Run `hip/export-serve.sh` first: it checks the HIP image's fork-commit label against the pin `hip/serve.txt` and exports to `hip/data/serve-payload/` (gitignored, outside this build context). The compose block passes that dir as `additional_contexts.hip-payload` and `HIP_FORK_COMMIT12`; the build fails if the payload's marker does not start with it. CLI equivalent: `docker build --target fork --build-context hip-payload=hip/data/serve-payload --build-arg HIP_FORK_COMMIT12=<pin12> llama`.
+- **Launcher:** fork entries in `config.yaml` start `hip-llama-server` (in both targets), which sets `LD_LIBRARY_PATH` and execs the fork binary with its arguments unchanged (`hip-llama-server -- --help` reaches the fork binary's own help). The container needs `/dev/kfd` as well as `/dev/dri`.
+- **Public boundary:** a public projection has no fork payload, so it builds the default target. That image serves every Vulkan entry and fails loud on the fork entries: `hip-llama-server` exits 1 with `fork payload missing: /opt/llama-hip/llama-server -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork ...`. It never falls back to the Vulkan `llama-server`, which would silently serve a different engine and recipe.
+
 ## The bake-off image (`b10664-swap243`)
 
 `crucible-llamacpp-vulkan:b10664-swap243` is a second, additive image sitting alongside the production tag, built for the qwen4exp bake-off (the `qwen4exp-image-and-ple-spike` plan). `unsloth/Qwen3.8-Flash-Next-GGUF` declares `general.architecture: qwen4exp`, and upstream support for that architecture first appears in build `b10664` — at the pinned `b10534` the model cannot be loaded at all. Build it through the documented rebuild path above, overriding only the llama.cpp tag and letting `LLAMA_SWAP_TAG` / `LLAMA_SWAP_COMMIT` default, so the router half of the image stays identical to production's:

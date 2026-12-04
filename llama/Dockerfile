@@ -76,6 +76,11 @@ RUN dpkg-query -W -f='${Version}' libc6 > /libc6.version
 WORKDIR /src
 RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp.git .
 
+# LLAMA_BUILD_UI=OFF + LLAMA_USE_PREBUILT_UI=OFF (2026-12-04): a fresh build of b10534 fetches the web UI's prebuilt
+# assets from a Hugging Face bucket at build time; the shallow clone resolves its version as `b1`, the fetched dist no
+# longer matches b10534's embed step (missing bundle[hash].js) and the build aborts. Nothing in the fleet uses
+# llama-server's own web UI (children sit behind llama-swap), so no UI is built or fetched.
+#
 # GGML_VULKAN=ON is the whole build. GGML_NATIVE=OFF keeps the binary from baking in this CPU's
 # exact instruction set — the GPU does the work, and a portable binary means the image can be
 # built on one fleet host and run on another without an illegal-instruction crash.
@@ -87,6 +92,8 @@ RUN cmake -B build \
       -DLLAMA_BUILD_EXAMPLES=OFF \
       -DLLAMA_BUILD_SERVER=ON \
       -DLLAMA_CURL=OFF \
+      -DLLAMA_BUILD_UI=OFF \
+      -DLLAMA_USE_PREBUILT_UI=OFF \
     && cmake --build build --config Release --target llama-server -j"$(nproc)"
 
 # ── llama-swap source-build stage ───────────────────────────────────────────────────────────
@@ -160,8 +167,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
       -ldflags="-s -w -X main.version=${LLAMA_SWAP_TAG} -X main.commit=$(echo "${LLAMA_SWAP_COMMIT}" | cut -c1-7) -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       -o /src/llama-swap .
 
-# ── Runtime stage ────────────────────────────────────────────────────────────────────────────
-FROM debian:sid-slim
+# ── Runtime stage (the Vulkan image; also the default target, re-aliased as the last stage) ──
+FROM debian:sid-slim AS runtime
 
 # ── The libc6 pin, and why this COPY sits ABOVE the apt line instead of with its siblings ────
 #
@@ -206,6 +213,10 @@ COPY --from=swap /src/llama-swap /usr/local/bin/llama-swap
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
+# The HIP launcher ships in both targets. Here (no fork payload) it exits 1 naming the missing payload and the `fork`
+# target; it never falls back to the Vulkan llama-server above (plan fork-serve-trio, "public boundary").
+COPY --chmod=0755 hip-llama-server /usr/local/bin/hip-llama-server
+
 # Read-only mount point for the GGUF library. Nothing in this image ever writes to it.
 VOLUME ["/models"]
 
@@ -223,3 +234,35 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 # Dual-use default: the router is the new normal, but the image still runs a bare
 # `llama-server ...` command unchanged (`entrypoint.sh`'s tail is `exec "$@"`) — see README.md.
 CMD ["llama-swap", "-config", "/app/config.yaml", "-listen", ":4806"]
+
+# ── Fork target: the fork's HIP llama-server layered onto the Vulkan runtime ─────────────────
+#
+# Build: `hip/export-serve.sh` first, then this target with the named context `hip-payload` = hip/data/serve-payload
+# (compose `additional_contexts`; CLI `--build-context hip-payload=...`) and `--build-arg HIP_FORK_COMMIT12=<pin12>`
+# (first 12 of hip/serve.txt). Never a `FROM inference-engine-hip:...` stage: compose `pull: true` refuses a local-only
+# image. Without the context, `COPY --from=hip-payload` resolves as a registry image and fails the build loudly.
+# The binary's RUNPATH is the fork's build dir, so `hip-llama-server` sets LD_LIBRARY_PATH and execs it.
+FROM runtime AS fork
+# No default: the payload's marker must be a full 40-hex SHA starting with HIP_FORK_COMMIT12 (the 12-char prefix the
+# image tag names), else the build fails, so a tag naming fork<c12> cannot carry another commit's payload. The full SHA
+# lives only in hip/serve.txt; hip/export-serve.sh checked the source image's label against it exactly.
+ARG HIP_FORK_COMMIT12
+COPY --from=hip-payload fork-commit /usr/local/share/llama-hip/fork-commit
+RUN m=$(cat /usr/local/share/llama-hip/fork-commit); \
+    printf '%s' "$m" | grep -Eqx '[0-9a-f]{40}' && [ "${#HIP_FORK_COMMIT12}" = 12 ] && [ "${m#"$HIP_FORK_COMMIT12"}" != "$m" ] \
+    || { echo "fork payload marker is '$m', build arg HIP_FORK_COMMIT12='${HIP_FORK_COMMIT12}': mismatch, refusing" >&2; exit 1; }
+# Root for this one line only: libnuma1 (HIP runtime dep) plus the /opt/rocm link. The libc6 pin is held to the
+# runtime stage's marker, as above, so this apt transaction cannot move glibc on sid.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      "libc6=$(cat /usr/local/share/llama-abi/libc6.version)" libnuma1 \
+    && rm -rf /var/lib/apt/lists/* && ln -s /opt/rocm-7.2.4 /opt/rocm
+USER app
+COPY --from=hip-payload rocm-7.2.4 /opt/rocm-7.2.4
+COPY --from=hip-payload llama /opt/llama-hip
+COPY --from=hip-payload fork-commit /opt/llama-hip/fork-commit
+RUN cmp /opt/llama-hip/fork-commit /usr/local/share/llama-hip/fork-commit
+USER app
+
+# ── Default target: the Vulkan-only image (Docker builds the last stage when no --target is given) ──
+FROM runtime AS vulkan

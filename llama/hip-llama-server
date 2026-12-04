@@ -38,7 +38,7 @@ DIR=${HIP_LLAMA_DIR:-/opt/llama-hip}
 ROCM=${HIP_ROCM_DIR:-/opt/rocm-7.2.4}
 for p in "$DIR/llama-server" "$ROCM/lib"; do
   [ -e "$p" ] || {
-    echo "hip-llama-server: fork payload missing: $p -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork (after hip/export-serve.sh). Refusing; no Vulkan fallback." >&2
+    echo "hip-llama-server: fork payload missing: $p -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork with the hip-payload build context. Refusing; no Vulkan fallback." >&2
     exit 1; }
 done
 LD_LIBRARY_PATH="$DIR:$ROCM/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

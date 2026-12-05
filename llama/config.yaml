@@ -111,12 +111,42 @@
 #                                         is what makes serving these vectors from llama.cpp
 #                                         instead of sentence-transformers safe — enrich has no
 #                                         embedding-space guard of its own.
-#   gemma-4-26b-a4b   (none yet)          NO CONSUMER YET — added 2026-09-13
+#   gemma-4-26b-a4b   crucible-datapad    annotator default from 2026-11-15 (its plan datapad-away-curation); alias added 2026-09-13
 #                                         (plans/gemma4-26b-a4b-qat-mtp-ladder.md WP-4), the
 #                                         served 128k rung of the QAT+MTP context ladder. Listed
 #                                         here from landing so the append-only contract covers it
 #                                         before anything stores it; this row gains a consumer the
 #                                         day one actually does.
+#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
+#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
+#                        silent repoint. Former consumer: crucible-datapad (the annotator default,
+#                        repointed to `gemma-4-12b-qat` by the same plan's WP-2). The weights were
+#                        deleted from the model store. The alias name stays reserved forever —
+#                        never reuse it for different backing weights (append-only contract).
+#   qwen38-27b-iq3xxs  (none)
+#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
+#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
+#                        silent repoint. Bake-off quant (Qwen3.8-27B UD-IQ3_XXS); weights deleted. Never had a consumer. The alias name stays
+#                        reserved forever — never reuse it for different backing weights
+#                        (append-only contract).
+#   qwen38-27b-q3kxl  (none)
+#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
+#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
+#                        silent repoint. Bake-off quant (Qwen3.8-27B UD-Q3_K_XL); weights deleted. Never had a consumer. The alias name stays
+#                        reserved forever — never reuse it for different backing weights
+#                        (append-only contract).
+#   ling-3-tiny-ud-q6-xl  (none)
+#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
+#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
+#                        silent repoint. Bake-off quant (Ling-3.0-tiny UD-Q6_K_XL); weights deleted. Never had a consumer. The alias name stays
+#                        reserved forever — never reuse it for different backing weights
+#                        (append-only contract).
+#   ling-3-tiny-q8  (none)
+#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
+#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
+#                        silent repoint. Bake-off quant (Ling-3.0-tiny Q8_0); weights deleted. Never had a consumer. The alias name stays
+#                        reserved forever — never reuse it for different backing weights
+#                        (append-only contract).
 #   minicpm5-2b-q6k-c32k-kvf16  (none yet)  NO EXTERNAL CONSUMER — added 2026-10-19
 #   minicpm5-2b-q6k-c64k-kvq8               (plans/minicpm5-2b-q6k-serving.md); Open WebUI only,
 #   minicpm5-2b-q6k-c128k-kvq4              which keys rows by model key (row below).
@@ -159,7 +189,8 @@
 #
 # ── Bake-off / testing aliases (no external consumer yet) ──────────────────────────────────────
 #
-# `ling-3-tiny-ud-q4-xl`, `ling-3-tiny-ud-q6-xl`, `ling-3-tiny-q8` (the `ling-bakeoff` group
+# `ling-3-tiny-ud-q4-xl`, `ling-3-tiny-ud-q6-xl` (retired 2026-12-05), `ling-3-tiny-q8` (retired
+# 2026-12-05) (the `ling-bakeoff` group
 # below) — quants of Ling-3.0-tiny (bloomer010/Ling-3.0-tiny-GGUF, BailingMoE3 architecture)
 # added for an internal bake-off, not yet adopted by any consumer. Originally four quants;
 # `ling-3-tiny-q4-m` (Q4_K_M) was removed from serving 2026-08-25 (user-directed,
@@ -209,7 +240,8 @@
 # adds --load-mode none (+80% prefill measured, decode flat); -ub 512 dropped from the chat macro
 # (default, was double-specified).
 #
-# `qwen38-27b-iq3xxs` / `qwen38-27b-iq3s` / `qwen38-27b-q3kxl` (the `qwen38-27b-bakeoff` group
+# `qwen38-27b-iq3xxs` (retired 2026-12-05) / `qwen38-27b-iq3s` / `qwen38-27b-q3kxl` (retired
+# 2026-12-05) (the `qwen38-27b-bakeoff` group
 # below) — unsloth/Qwen3.8-27B-GGUF (`qwen35` architecture: a DENSE sibling of Qwen3.6-35B-A3B's
 # `qwen35moe`, same hybrid attention+SSM/recurrent layer mix, `full_attention_interval=4`),
 # added plans/serving-harness-round-2.md WP-5. Full `-ngl 99` (no MoE, no `-ncmoe`). VRAM is the
@@ -489,82 +521,6 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
-  Ling-3.0-tiny-UD-Q6_K_XL:
-    name: "Ling-3.0-tiny (UD-Q6_K_XL)"
-    aliases:
-      - ling-3-tiny-ud-q6-xl
-    metadata:
-      context_length: 131072
-      input_modalities: ["text"]
-      output_modalities: ["text"]
-      tool_calling: true
-      reasoning: "request-controllable"
-      serving:
-        quant: "UD-Q6_K_XL"
-        kv_cache_type: "f16"
-        flash_attention: false
-        mtp: false
-      sampling:
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 20
-      max_output:
-        reasoning_budget: -1
-        answer_tokens: 32000
-      sources:
-        "sampling.temperature": {url: "https://huggingface.co/inclusionAI/Ling-3.0-tiny", verified: "2026-09-14"}
-        "sampling.top_p": {url: "https://huggingface.co/inclusionAI/Ling-3.0-tiny", verified: "2026-09-14"}
-        "sampling.top_k": {url: "https://huggingface.co/inclusionAI/Ling-3.0-tiny", verified: "2026-09-14"}
-        "sampling.min_p": {url: "none", reason: "card states only temperature/top_p/top_k; no vLLM or SGLang recipe page exists for Ling 3.0 Tiny"}
-        "sampling.presence_penalty": {url: "none", reason: "card states only temperature/top_p/top_k; no vLLM or SGLang recipe page exists for Ling 3.0 Tiny"}
-        "sampling.repetition_penalty": {url: "none", reason: "card states only temperature/top_p/top_k; no vLLM or SGLang recipe page exists for Ling 3.0 Tiny"}
-        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this family; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
-    cmd: |
-      ${llama_server_chat_common}
-      -m /models/bloomer010/Ling-3.0-tiny-GGUF/Ling-3.0-tiny-UD-Q6_K_XL.gguf
-      -c 131072
-      --jinja
-    ttl: 1800
-    checkEndpoint: /health
-
-  Ling-3.0-tiny-Q8_0:
-    name: "Ling-3.0-tiny (Q8_0)"
-    aliases:
-      - ling-3-tiny-q8
-    metadata:
-      context_length: 131072
-      input_modalities: ["text"]
-      output_modalities: ["text"]
-      tool_calling: true
-      reasoning: "request-controllable"
-      serving:
-        quant: "Q8_0"
-        kv_cache_type: "f16"
-        flash_attention: false
-        mtp: false
-      sampling:
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 20
-      max_output:
-        reasoning_budget: -1
-        answer_tokens: 32000
-      sources:
-        "sampling.temperature": {url: "https://huggingface.co/inclusionAI/Ling-3.0-tiny", verified: "2026-09-14"}
-        "sampling.top_p": {url: "https://huggingface.co/inclusionAI/Ling-3.0-tiny", verified: "2026-09-14"}
-        "sampling.top_k": {url: "https://huggingface.co/inclusionAI/Ling-3.0-tiny", verified: "2026-09-14"}
-        "sampling.min_p": {url: "none", reason: "card states only temperature/top_p/top_k; no vLLM or SGLang recipe page exists for Ling 3.0 Tiny"}
-        "sampling.presence_penalty": {url: "none", reason: "card states only temperature/top_p/top_k; no vLLM or SGLang recipe page exists for Ling 3.0 Tiny"}
-        "sampling.repetition_penalty": {url: "none", reason: "card states only temperature/top_p/top_k; no vLLM or SGLang recipe page exists for Ling 3.0 Tiny"}
-        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this family; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
-    cmd: |
-      ${llama_server_chat_common}
-      -m /models/bloomer010/Ling-3.0-tiny-GGUF/Ling-3.0-tiny-Q8_0.gguf
-      -c 131072
-      --jinja
-    ttl: 1800
-    checkEndpoint: /health
-
   # ── MiniCPM5-2B Q6_K (bartowski/MiniCPM5-2B-GGUF), Open WebUI only, no external consumer yet —
   # plans/minicpm5-2b-q6k-serving.md; fit evidence docs/test-matrix-results.md "minicpm5-2b-4gb-fit
   # spike" (Q6_K follow-up). Symmetric KV only. Sampling from the openbmb card (one recommended set,
@@ -827,98 +783,6 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
-  # ── Gemma 4 26B A4B QAT + MTP (unsloth/gemma-4-26B-A4B-it-qat-GGUF), no external consumer yet
-  # — see plans/gemma4-26b-a4b-qat-mtp-ladder.md. A NEW alias, deliberately not a repoint of
-  # `gemma-4-12b-qat` above (append-only contract). Sparse-MoE sibling of the served 12B: same
-  # QAT recipe family, same vendor-published drafter (`mtp-gemma-4-26B-A4B-it.gguf`, a sidecar,
-  # `--spec-type draft-mtp`) and mmproj (vision) from the same repo, plus `-ncmoe` expert offload
-  # to host RAM — which is what makes a 26B fit this card at all.
-  # ── Served rung = 128k (user decision 2026-09-13), picked from the measured 4-rung ladder:
-  # docs/test-matrix-results.md "## gemma4-26b-a4b-ladder-v1" (thinking-mode timing/VRAM
-  # reference) and "## gemma4-26b-a4b-ladder-v2" (the recall measurement — v1's needle verdicts
-  # measure Gemma 4's default thinking budget against the battery's response cap, NOT recall).
-  # At this entry's real `-c 131072` with `-ncmoe 18`: live loaded 13.59 GiB (v1 and v2 agree to
-  # ±0.01 GiB) over a 0.6 GiB quiesced baseline, against the ≈14.8 GiB headless live budget;
-  # prefill ≈1.46k t/s; decode 51 t/s with a 125k-token KV attached, against 35 t/s on the
-  # no-MTP base-decode control arm — MTP buys 1.45× here (v1 measured 1.46×, mode-independent).
-  # No-think needle recall at 128k is 22-26/27 (MTP arm 22, base arm 26, QAT-Q4_0 25 — one band
-  # at n=1 trials, not a quant or spec-decode ranking), with `single_needle` 9/9 at every depth;
-  # 32k and 64k are 27/27.
-  # Step-down fallback, already measured, if this rung ever proves unsafe: `-c 65536` at
-  # `-ncmoe 14` — 13.48 GiB live, 66 t/s, 27/27. Step-up is available but not free: 262144 at
-  # `-ncmoe 24` is a working rung — 13.56 GiB, 23/27, 38 t/s. Note the fit math UNDER-predicts
-  # the live footprint by ~1.0-1.2 GiB on this entry (compute buffers at `-ub 2048`); the
-  # figures above are live read-backs, not predictions.
-  # ── Consumer caveat, carried verbatim from `gemma-4-12b-qat` (same family, same template) ──
-  # a chat completion needs `max_tokens >= 128`, because the model spends its early completion
-  # tokens on `reasoning_content` before it emits `content`; vision and short-answer callers send
-  # `reasoning_effort: "none"`, a correctness requirement — without it the model spends the
-  # completion budget on reasoning_content and returns empty `content`. This entry keeps the
-  # template's DEFAULT reasoning, request-controllable exactly as `gemma-4-12b-qat` is:
-  # `--reasoning off` was the ladder-v2 measurement setting, never a serving decision.
-  # `--load-mode none` per docs/moe-offload-serving-recipe.md (this is the second production
-  # entry with CPU-resident expert tensors); `-ub 2048`, `-ctk/-ctv f16` and `-fa auto` are the
-  # measured ladder cell's own values, carried over unchanged so the served config is the one
-  # that was measured.
-  gemma-4-26B-A4B-it-qat-UD-Q4_K_XL:
-    name: "Gemma 4 26B A4B it QAT (UD-Q4_K_XL)"
-    aliases:
-      - gemma-4-26b-a4b
-    metadata:
-      context_length: 131072
-      input_modalities: ["text", "image"]
-      output_modalities: ["text"]
-      # Both live-verified at landing (2026-09-13, router :4811, by body): default request ->
-      # `reasoning_content` present; `reasoning_effort: "none"` -> clean `content`, no reasoning
-      # field; a `tools` request with `reasoning_effort: "none"` -> `finish_reason: tool_calls`
-      # with a well-formed `get_weather` call. Caveat stronger than the 12B's: the default request
-      # with `max_tokens: 256` spent ALL 256 tokens in `reasoning_content` and returned empty
-      # `content` -- short-answer callers send `reasoning_effort: "none"` or a much larger cap.
-      tool_calling: true
-      reasoning: "request-controllable"
-      serving:
-        quant: "UD-Q4_K_XL"
-        kv_cache_type: "f16"
-        flash_attention: false
-        mtp: true
-        moe_cpu_offload_layers: 18
-        ubatch: 2048
-      # Advisory provenance (docs/model-capabilities.md): re-verified 2026-09-14 against this
-      # model's OWN card (google/gemma-4-26B-A4B-it) during the recipe audit
-      # (plans/bench-dashboard-serving-control.md WP-2) — the values are unchanged from the
-      # gemma4 family set carried from `gemma-4-12b-qat`, but they are no longer carried: the
-      # 26B-A4B card states the same standardized sampling configuration itself.
-      sampling:
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 64
-      max_output:
-        reasoning_budget: -1
-        answer_tokens: 32000
-      sources:
-        "sampling.temperature": {url: "https://huggingface.co/google/gemma-4-26B-A4B-it", verified: "2026-09-14"}
-        "sampling.top_p": {url: "https://huggingface.co/google/gemma-4-26B-A4B-it", verified: "2026-09-14"}
-        "sampling.top_k": {url: "https://huggingface.co/google/gemma-4-26B-A4B-it", verified: "2026-09-14"}
-        "sampling.min_p": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-26B-A4B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
-        "sampling.presence_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-26B-A4B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
-        "sampling.repetition_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-26B-A4B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
-        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this family; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
-    cmd: |
-      ${llama_server_chat_common}
-      -m /models/unsloth/gemma-4-26B-A4B-it-qat-GGUF/gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf
-      --mmproj /models/unsloth/gemma-4-26B-A4B-it-qat-GGUF/mmproj-BF16.gguf
-      -md /models/unsloth/gemma-4-26B-A4B-it-qat-GGUF/mtp-gemma-4-26B-A4B-it.gguf
-      --spec-type draft-mtp
-      -ncmoe 18
-      --load-mode none
-      -c 131072
-      -ctk f16 -ctv f16
-      -fa auto
-      -ub 2048
-      --jinja
-    ttl: 1800
-    checkEndpoint: /health
-
   # ── Qwen3.8-27B dense bake-off (unsloth/Qwen3.8-27B-GGUF), testing only, no external consumer
   # yet — see plans/serving-harness-round-2.md WP-5. Full -ngl 99 (dense, no MoE offload). Per-quant
   # -c set to each quant's own live-verified safe VRAM ceiling — see registry comment above and
@@ -941,50 +805,6 @@ models:
   #   tokens; pp 512 t/s, tg 27.9. 131072 is analytically impossible for this quant's 12.2 GiB
   #   weights; recorded as the plan's expected step-down, with numbers.
   # 262144 fits NO qwen38 quant (XXS measured above; S/Q3_K_XL strictly worse by weights).
-  Qwen3.8-27B-UD-IQ3_XXS:
-    name: "Qwen3.8 27B (UD-IQ3_XXS)"
-    aliases:
-      - qwen38-27b-iq3xxs
-    metadata:
-      context_length: 131072
-      input_modalities: ["text"]
-      output_modalities: ["text"]
-      tool_calling: true
-      reasoning: "request-controllable"
-      serving:
-        quant: "UD-IQ3_XXS"
-        kv_cache_type: "q4_0"
-        flash_attention: true
-        mtp: false
-      sampling:
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 20
-        min_p: 0.0
-        presence_penalty: 0.0
-        repetition_penalty: 1.0
-      max_output:
-        reasoning_budget: -1
-        answer_tokens: 32000
-      sources:
-        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-    cmd: |
-      ${llama_server_chat_common}
-      -m /models/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_XXS.gguf
-      -c 131072
-      -ctk q4_0
-      -ctv q4_0
-      -fa on
-      --jinja
-    ttl: 1800
-    checkEndpoint: /health
-
   # ── KV-cache-quantization decision (host-verified 2026-08-21/22, plans/qwen38-27b-kv-cache-
   # quantization.md, WP-2) — UD-IQ3_S only, not propagated to its sibling quants above/below.
   # Ladder tested via scratch llama-server, journalctl -k -f watched throughout, zero hang
@@ -1093,50 +913,6 @@ models:
       --jinja
       --reasoning-budget 8192
       --reasoning-budget-message "Reasoning budget reached; concluding and answering now."
-    ttl: 1800
-    checkEndpoint: /health
-
-  Qwen3.8-27B-UD-Q3_K_XL:
-    name: "Qwen3.8 27B (UD-Q3_K_XL)"
-    aliases:
-      - qwen38-27b-q3kxl
-    metadata:
-      context_length: 65536
-      input_modalities: ["text"]
-      output_modalities: ["text"]
-      tool_calling: true
-      reasoning: "request-controllable"
-      serving:
-        quant: "UD-Q3_K_XL"
-        kv_cache_type: "q4_0"
-        flash_attention: true
-        mtp: false
-      sampling:
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 20
-        min_p: 0.0
-        presence_penalty: 0.0
-        repetition_penalty: 1.0
-      max_output:
-        reasoning_budget: -1
-        answer_tokens: 32000
-      sources:
-        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen3.8-27B", verified: "2026-09-14"}
-    cmd: |
-      ${llama_server_chat_common}
-      -m /models/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q3_K_XL.gguf
-      -c 65536
-      -ctk q4_0
-      -ctv q4_0
-      -fa on
-      --jinja
     ttl: 1800
     checkEndpoint: /health
 
@@ -1897,13 +1673,8 @@ matrix:
     cpm128: MiniCPM5-2B-Q6_K-c128k-q4_0
     gqat: gemma-4-12B-it-qat-UD-Q4_K_XL
     lq4: Ling-3.0-tiny-UD-Q4_K_XL
-    lq6: Ling-3.0-tiny-UD-Q6_K_XL
-    lq8: Ling-3.0-tiny-Q8_0
     q36: Qwen3.6-35B-A3B-UD-Q4_K_XL
-    g26: gemma-4-26B-A4B-it-qat-UD-Q4_K_XL
-    q27xxs: Qwen3.8-27B-UD-IQ3_XXS
     q27s: Qwen3.8-27B-UD-IQ3_S
-    q27q3: Qwen3.8-27B-UD-Q3_K_XL
     q27off: Qwen3.8-27B-UD-IQ3_S-reasoning-off
     q27low: Qwen3.8-27B-UD-IQ3_S-reasoning-low
     q27med: Qwen3.8-27B-UD-IQ3_S-reasoning-medium
@@ -1923,23 +1694,13 @@ matrix:
     cpm128_retrieval: "cpm128 & m3 & rr & sm"
     # Research-only, solo: Ling UD-Q4_K_XL 7.79 GiB used at -c 131072; fit beside retrieval unmeasured.
     lq4: "lq4"
-    # Research-only, solo: Ling UD-Q6_K_XL 9.61 GiB used at -c 131072.
-    lq6: "lq6"
-    # Research-only, solo: Ling Q8_0 10.16 GiB used at -c 131072.
-    lq8: "lq8"
     # Solo: Qwen3.6-35B-A3B 13.38 GB used with -ub 2048 (≈11.6 GiB footprint) + 1.5 GiB > 12.8.
     q36: "q36"
-    # Solo: gemma-4-26B-A4B 13.59 GiB loaded, over budget beside anything.
-    g26: "g26"
-    # Solo: Qwen3.8-27B IQ3_XXS; 27B family 13.72 GiB measured, fits beside nothing.
-    q27xxs: "q27xxs"
     # Solo: Qwen3.8-27B IQ3_S, 13.72 GiB measured (2026-07-26 desktop-shared basis). Stays on Vulkan:
     # the 2026-12-04 fork repoint passed the headless gate (892 MiB min free at 98,840 tokens) and the
     # needle budget re-gate, but was reverted fail-closed — the fork server honours Anthropic
     # `output_config.effort` on /v1/messages and 400s `max` / 500s unknown levels (plans/fork-serve-trio.md WP-2).
     q27s: "q27s"
-    # Solo: Qwen3.8-27B Q3_K_XL, largest quant (12.24 GiB weights alone).
-    q27q3: "q27q3"
     # Solo: IQ3_S effort variants, same weights/context as q27s (13.72 GiB).
     q27off: "q27off"
     q27low: "q27low"

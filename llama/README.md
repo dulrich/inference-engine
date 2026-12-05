@@ -81,16 +81,13 @@ The live alias set, as of 2026-12-04 (refreshed from `config.yaml` itself — th
 | `bge-small` | every `*_retrieval` set | embedding | 1800s | f16, 384d; news-ingestion stores it as `bge-small-en-v1.5` |
 | `nemotron-4b` | `nemo_retrieval` | chat | 1800s | UD-Q4_K_XL, `-c 131072`, `--jinja`; small/fast option |
 | `ling-3-tiny-ud-q4-xl` | solo | chat | 1800s | Ling-3.0-tiny UD-Q4_K_XL, `-c 131072` (its real ceiling) |
-| `ling-3-tiny-ud-q6-xl` | solo | chat | 1800s | same model, UD-Q6_K_XL |
-| `ling-3-tiny-q8` | solo | chat | 1800s | same model, Q8_0 reference quant |
 | `gemma-4-12b-qat` | `gqat_retrieval` | chat + vision | 1800s | **fork (HIP)**; QAT UD-Q4_K_XL, `-c 262144`, f16 KV, `-fa on`, `--mmproj`, MTP sidecar (`--spec-type draft-mtp`) |
 | `qwen36-a3b` | solo | chat | 1800s | MoE UD-Q4_K_XL, `-c 131072`, `-ncmoe 32` + `--load-mode none`, `-ub 2048`, embedded MTP heads |
-| `gemma-4-26b-a4b` | solo | chat + vision | 1800s | MoE QAT UD-Q4_K_XL, `-c 131072`, `-ncmoe 18` + `--load-mode none`, `-ub 2048`, `--mmproj`, MTP sidecar; served rung of the measured context ladder |
-| `qwen38-27b-iq3xxs` | solo | chat | 1800s | dense UD-IQ3_XXS, `-c 131072`, q4_0/q4_0 KV, `-fa on` |
 | `qwen38-27b-iq3s` | solo | chat | 1800s | dense UD-IQ3_S, same KV recipe; `--reasoning-budget 8192` backstop; the Claude Code picker row |
-| `qwen38-27b-q3kxl` | solo | chat | 1800s | dense UD-Q3_K_XL, `-c 65536` (its max-safe rung) |
 | `qwen38-27b-iq3s-off` / `-low` / `-medium` / `-high` | solo | chat | 1800s | the IQ3_S weights again, differing only in their server-enforced reasoning hard cap (off / 1024 / 4096 / unbudgeted); router-internal consumer only |
 | `inkling-2-mini-q2kxl-kvq8` | solo | chat | 1800s | **fork only (HIP)**; Inkling 2 Mini UD-Q2_K_XL, `-c 229376`, `-ub 2048`, q8_0/q8_0 KV, `-fa on` |
+
+Retired 2026-12-05 (plan `model-store-cleanup`, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights deleted): `gemma-4-26b-a4b`, `qwen38-27b-iq3xxs`, `qwen38-27b-q3kxl`, `ling-3-tiny-ud-q6-xl`, `ling-3-tiny-q8`. They no longer appear in the table above.
 | `minicpm5-2b-q6k-c32k-kvf16` | `cpm32_retrieval` | chat | 1800s | MiniCPM5-2B Q6_K, `-c 32768`, f16 KV |
 | `minicpm5-2b-q6k-c64k-kvq8` | `cpm64_retrieval` | chat | 1800s | same weights, `-c 65536`, q8_0 KV |
 | `minicpm5-2b-q6k-c128k-kvq4` | `cpm128_retrieval` | chat | 1800s | same weights, `-c 131072`, q4_0 KV |

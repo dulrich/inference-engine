@@ -208,9 +208,11 @@ fi
 # gemma-4-12b → gemma-4-12b-qat 2026-08-25: the non-QAT alias was removed from serving
 # (plans/mtp-serving-rollout.md WP-2); the QAT entry is its chat+vision+MTP replacement.
 # The second chat model is the LOCAL_SMALL slot (test-slots.json; $TEST_SLOT_LOCAL_SMALL overrides one run).
-# gemma-4-12b-qat stays literal: it is a llama-only alias, not a Console catalog entry, and not a slot.
+# The first is the LOCAL_VISION slot (the gemma QAT chat+vision alias; a slot since it became a
+# routed catalog id, plan fork-serve-trio WP-2).
+local_vision=$(test_slot LOCAL_VISION) || exit 2
 local_small=$(test_slot LOCAL_SMALL) || exit 2
-CHAT_ALIASES="gemma-4-12b-qat $local_small"
+CHAT_ALIASES="$local_vision $local_small"
 for chat_alias in $CHAT_ALIASES; do
 	note "checking POST /v1/chat/completions (model=$chat_alias) ..."
 	chat_json=$(curl -s --max-time 120 "$URL/v1/chat/completions" \

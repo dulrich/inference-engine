@@ -71,7 +71,7 @@ Bind-mounted **read-only** at `/app/config.yaml`; the Dockerfile does not `COPY`
 it (adding a model, changing a `ttl`) needs no image rebuild — only a container restart. See the
 file itself for the full annotated shape; the essentials:
 
-The live alias set, as of 2026-11-16 (refreshed from `config.yaml` itself — the retired
+The live alias set, as of 2026-12-04 (refreshed from `config.yaml` itself — the retired
 `gemma-4-12b` row is gone; see the tombstone in that file's consumer-registry header):
 
 | Alias | Matrix set(s) | Role | ttl | Notes |
@@ -83,13 +83,14 @@ The live alias set, as of 2026-11-16 (refreshed from `config.yaml` itself — th
 | `ling-3-tiny-ud-q4-xl` | solo | chat | 1800s | Ling-3.0-tiny UD-Q4_K_XL, `-c 131072` (its real ceiling) |
 | `ling-3-tiny-ud-q6-xl` | solo | chat | 1800s | same model, UD-Q6_K_XL |
 | `ling-3-tiny-q8` | solo | chat | 1800s | same model, Q8_0 reference quant |
-| `gemma-4-12b-qat` | `gqat_retrieval` | chat + vision | 1800s | QAT UD-Q4_K_XL, `-c 131072`, `--mmproj`, MTP sidecar (`--spec-type draft-mtp`) |
+| `gemma-4-12b-qat` | `gqat_retrieval` | chat + vision | 1800s | **fork (HIP)**; QAT UD-Q4_K_XL, `-c 262144`, f16 KV, `-fa on`, `--mmproj`, MTP sidecar (`--spec-type draft-mtp`) |
 | `qwen36-a3b` | solo | chat | 1800s | MoE UD-Q4_K_XL, `-c 131072`, `-ncmoe 32` + `--load-mode none`, `-ub 2048`, embedded MTP heads |
 | `gemma-4-26b-a4b` | solo | chat + vision | 1800s | MoE QAT UD-Q4_K_XL, `-c 131072`, `-ncmoe 18` + `--load-mode none`, `-ub 2048`, `--mmproj`, MTP sidecar; served rung of the measured context ladder |
 | `qwen38-27b-iq3xxs` | solo | chat | 1800s | dense UD-IQ3_XXS, `-c 131072`, q4_0/q4_0 KV, `-fa on` |
 | `qwen38-27b-iq3s` | solo | chat | 1800s | dense UD-IQ3_S, same KV recipe; `--reasoning-budget 8192` backstop; the Claude Code picker row |
 | `qwen38-27b-q3kxl` | solo | chat | 1800s | dense UD-Q3_K_XL, `-c 65536` (its max-safe rung) |
 | `qwen38-27b-iq3s-off` / `-low` / `-medium` / `-high` | solo | chat | 1800s | the IQ3_S weights again, differing only in their server-enforced reasoning hard cap (off / 1024 / 4096 / unbudgeted); router-internal consumer only |
+| `inkling-2-mini-q2kxl-kvq8` | solo | chat | 1800s | **fork only (HIP)**; Inkling 2 Mini UD-Q2_K_XL, `-c 229376`, `-ub 2048`, q8_0/q8_0 KV, `-fa on` |
 | `minicpm5-2b-q6k-c32k-kvf16` | `cpm32_retrieval` | chat | 1800s | MiniCPM5-2B Q6_K, `-c 32768`, f16 KV |
 | `minicpm5-2b-q6k-c64k-kvq8` | `cpm64_retrieval` | chat | 1800s | same weights, `-c 65536`, q8_0 KV |
 | `minicpm5-2b-q6k-c128k-kvq4` | `cpm128_retrieval` | chat | 1800s | same weights, `-c 131072`, q4_0 KV |
@@ -100,7 +101,7 @@ The live alias set, as of 2026-11-16 (refreshed from `config.yaml` itself — th
   change instead of a model-id rewrite. Never rename or delete an alias once a vault may be
   using it; only add new ones. `gemma-4-12b` and `nemotron-4b` were the first two additions
   (`gemma-4-12b` has since been removed from serving — the alias stays reserved forever).
-- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together under the ~12.8 GiB budget: the three retrieval models share a set with each small chat model (`nemo_retrieval`, `gqat_retrieval`, `cpm*_retrieval`), so a retrieval request beside one of them evicts nothing; the 27B family and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 1800` (30 min) unloads an idle model and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`; the old chat-group VRAM math survives there as "Former `chat` group history".
+- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model (`nemo_retrieval`, `gqat_retrieval`, `cpm*_retrieval`), so a retrieval request beside one of them evicts nothing; the 27B family and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 1800` (30 min) unloads an idle model and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`; the old chat-group VRAM math survives there as "Former `chat` group history".
 - `-b/-ub 8192`, `-ngl 99`, and the **absence** of `--pooling` on the retrieval macro are carried
   over verbatim from the compose invocations this service replaces — don't add `--pooling` back;
   the GGUF metadata and `--embeddings`/`--reranking` already select the right pooling. The chat
@@ -109,6 +110,7 @@ The live alias set, as of 2026-11-16 (refreshed from `config.yaml` itself — th
   single-conversation chat decode, and that VRAM matters more here given the fit math above.
   `--jinja` renders each chat model's own embedded GGUF chat template instead of a hardcoded
   built-in one — required for gemma4's reasoning-style template.
+- **Fork entries** (marked "fork (HIP)" above) use the `llama_server_hip_chat_common` macro: the same chat shape through `hip-llama-server`, plus `-dev ROCm0` (the fork also enumerates an integrated GPU), `-np 1` and `-fit off` (the fork's `--fit` would otherwise silently shrink unset arguments). They need the `fork` image target (below); the default target fails loud on them.
 
 ## Smoke testing
 

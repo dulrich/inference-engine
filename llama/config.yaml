@@ -85,6 +85,20 @@
 #                                         plans/router-effort-mapping-claude-local.md WP-3. The
 #                                         four suffixed aliases are effort variants of the same
 #                                         UD-IQ3_S weights, not new models.
+#                                         ── 2026-12-04: a planned engine move to the HIP fork
+#                                            (plans/fork-serve-trio.md WP-2) was REVERTED the same
+#                                            day, fail-closed — these entries stay on Vulkan.
+#   gemma-4-12b-qat   router claude-local  router/catalog/catalog.json `claude-local.models[]`
+#                     Open WebUI          (routed since 2026-12-04, keeps `openwebui`).
+#                                         ── 2026-12-04 ENGINE MOVE (plans/fork-serve-trio.md
+#                                            WP-2): same weights, mmproj and MTP sidecar, now on
+#                                            the HIP fork with `-fa on` and `-c 262144` — same
+#                                            base model, same wire behavior, NOT the
+#                                            remove+new-alias path (nemotron-4b precedent).
+#   inkling-2-mini-q2kxl-kvq8   router claude-local   NEW 2026-12-04 (plans/fork-serve-trio.md
+#                                                     WP-2): a routed `claude-local.models[]` id in
+#                                                     router/catalog/catalog.json with a Claude
+#                                                     Code picker row (`cc`); fork-only.
 #   bge-small         news-ingestion      Postgres `PRIMARY KEY (event_id, model)` in the
 #                                         `crisis24_enrich` schema. The wire alias and the
 #                                         stored id DIFFER on purpose: `bge-small` on the wire,
@@ -270,6 +284,19 @@ macros:
     /usr/local/bin/llama-server
     --host 0.0.0.0 --port ${PORT}
     -ngl 99 -b 2048
+
+  # The HIP chat macro (plans/fork-serve-trio.md WP-2): the same chat shape as the Vulkan macro
+  # above, but through the fork's HIP llama-server via the `hip-llama-server` launcher (WP-1; it
+  # fails loud in the default Vulkan-only image target and never falls back to the Vulkan
+  # binary). Only the trio (gemma-4-12b-qat, Inkling; the qwen38-27b-iq3s family was reverted to Vulkan, see its set)
+  # uses it — backend choice is by measured speed per model (root AGENTS.md). `-dev ROCm0` pins
+  # the RX 9070: the fork also enumerates the Raphael iGPU as ROCm1. `-np 1` and `-fit off` are the
+  # measured fork recipe's (the Qwen long-context fork spike): the fork's `--fit` defaults
+  # to on and would silently shrink unset arguments, which the residency fit gate must not see.
+  llama_server_hip_chat_common: >
+    /usr/local/bin/hip-llama-server
+    --host 0.0.0.0 --port ${PORT}
+    -dev ROCm0 -ngl 99 -b 2048 -np 1 -fit off
 
 models:
   bge-m3-f16:
@@ -685,7 +712,7 @@ models:
     aliases:
       - gemma-4-12b-qat
     metadata:
-      context_length: 131072
+      context_length: 262144
       input_modalities: ["text", "image"]
       output_modalities: ["text"]
       tool_calling: true
@@ -693,7 +720,7 @@ models:
       serving:
         quant: "UD-Q4_K_XL"
         kv_cache_type: "f16"
-        flash_attention: false
+        flash_attention: true
         mtp: true
       sampling:
         temperature: 1.0
@@ -711,12 +738,13 @@ models:
         "sampling.repetition_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
         "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this family; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
     cmd: |
-      ${llama_server_chat_common}
+      ${llama_server_hip_chat_common}
       -m /models/unsloth/gemma-4-12B-it-qat-GGUF/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf
       --mmproj /models/unsloth/gemma-4-12B-it-qat-GGUF/mmproj-BF16.gguf
       -md /models/unsloth/gemma-4-12B-it-qat-GGUF/mtp-gemma-4-12B-it.gguf
       --spec-type draft-mtp
-      -c 131072
+      -fa on
+      -c 262144
       --jinja
     ttl: 1800
     checkEndpoint: /health
@@ -1363,12 +1391,76 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
+  # ── Fork-served addition (plans/fork-serve-trio.md WP-2, 2026-12-04): on the HIP macro, a solo
+  # matrix set admitted by the headless fit gate (reading on its set below). The planned long Qwen
+  # (`Qwen3.8-27B-UD-IQ3_XXS-c256k`, alias `qwen38-27b-iq3xxs-c256k-kvq4`: base IQ3_XXS, q4_0,
+  # `-ub 512`, c262144) FAILED the gate the same day — 96 MiB min free at a 231,093-token request
+  # (< 512; needle recalled) — so under the fail-closed rule it is not added and the alias name was
+  # never served.
+  # Inkling 2 Mini (thinkingmachines, unsloth UD-Q2_K_XL; `inkling2`, looped MoE): served only
+  # from the fork (the Vulkan b10534 image cannot load the architecture). q8_0 K/V is required by
+  # the fork's rel-bias decode fusion; c229376 is the dedicated-window resident ceiling
+  # (the Inkling dossier's residency cell). Text-only: vision (`--mmproj`) was conditional on a
+  # correct live image probe AND the fit gate passing with it loaded (plan Decisions); 2026-12-04
+  # the image probe answered correctly but the gate read 125 MiB free with the mmproj loaded (< 512),
+  # so the mmproj is not attached. `reasoning: always-on`: neither `reasoning_effort: "none"` nor
+  # `chat_template_kwargs.enable_thinking: false` suppresses the trace (the card says the same).
+  Inkling-2-Mini-UD-Q2_K_XL:
+    name: "Inkling 2 Mini (UD-Q2_K_XL, fork)"
+    aliases:
+      - inkling-2-mini-q2kxl-kvq8
+    metadata:
+      context_length: 229376
+      input_modalities: ["text"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "always-on"
+      serving:
+        quant: "UD-Q2_K_XL"
+        kv_cache_type: "q8_0"
+        flash_attention: true
+        mtp: false
+        ubatch: 2048
+      sampling:
+        temperature: 1.0
+        top_p: 1.0
+        top_k: 0
+        min_p: 0.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://unsloth.ai/docs/models/inkling-2-mini", verified: "2026-12-04"}
+        "sampling.top_p": {url: "https://unsloth.ai/docs/models/inkling-2-mini", verified: "2026-12-04"}
+        "sampling.top_k": {url: "https://unsloth.ai/docs/models/inkling-2-mini", verified: "2026-12-04"}
+        "sampling.min_p": {url: "https://unsloth.ai/docs/models/inkling-2-mini", verified: "2026-12-04"}
+        "sampling.presence_penalty": {url: "none", reason: "the unsloth Inkling 2 Mini guide's Recommended Settings state only temperature/top-p/top-k/min-p; the unsloth GGUF card and the thinkingmachines card state no sampling values"}
+        "sampling.repetition_penalty": {url: "none", reason: "the unsloth Inkling 2 Mini guide's Recommended Settings state only temperature/top-p/top-k/min-p; the unsloth GGUF card and the thinkingmachines card state no sampling values"}
+        "max_output.answer_tokens": {url: "none", reason: "the cards recommend limiting output tokens (reasoning loops) but state no value; 32000 is the Claude Code default max_tokens ceiling alone (docs/model-capabilities.md answer_tokens rule)"}
+    cmd: |
+      ${llama_server_hip_chat_common}
+      -m /models/unsloth/Inkling-2-Mini-GGUF/Mainline_Support/Inkling-2-Mini-UD-Q2_K_XL.gguf
+      -c 229376
+      -ub 2048
+      -ctk q8_0
+      -ctv q8_0
+      -fa on
+      --jinja
+    ttl: 1800
+    checkEndpoint: /health
+
 # Residency: one `matrix` (replaced the nine `groups:` 2026-10-19, plans/serving-control-redesign.md
 # WP-5; semantics measured in docs/serving-control-spikes-2026-10.md, rule in llama/AGENTS.md).
 # Each `sets:` entry names models allowed to be resident together (`&`); loading a model moves
-# residency to a permitted set containing it and stops every model outside that set. Invariant:
-# NO permitted set exceeds the ~12.8 GiB realistic free-VRAM budget (desktop-shared host, fit
-# math below). Retrieval models coexist with each other and with one small live chat model; chat
+# residency to a permitted set containing it and stops every model outside that set. Invariant
+# (headless fit gate, user 2026-12-04, plans/fork-serve-trio.md): a set is permitted when its
+# deepest served request, measured live in the served container with every set member loaded,
+# leaves >= 512 MiB free on the card (dGPU mem_info_vram_used/total, sampled through the request).
+# Fail-closed: a repointed key that fails stays on its previous recipe, a new key that fails is
+# not added. Basis per set: the fork-served sets (gqat_retrieval, ink) are
+# admitted under the headless gate with their readings on the set; every other set was admitted
+# under the former ~12.8 GiB desktop-shared budget (2026-07-26 basis, fit math below) and keeps
+# its measured footprint, not re-measured. Retrieval models coexist with each other and with one small live chat model; chat
 # models never coexist with each other; the 27B, the MoE-offload models and every research-only
 # alias are solo sets (the quiet-GPU eviction the bake-off relies on). A model with no measured
 # fit beside retrieval is solo (fail safe). Every model key appears in at least one set. ttl
@@ -1816,10 +1908,12 @@ matrix:
     q27low: Qwen3.8-27B-UD-IQ3_S-reasoning-low
     q27med: Qwen3.8-27B-UD-IQ3_S-reasoning-medium
     q27high: Qwen3.8-27B-UD-IQ3_S-reasoning-high
+    ink: Inkling-2-Mini-UD-Q2_K_XL
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
-    # gemma-4-12b-qat ≈11.5 GB (10.7 GiB, -c 131072, vision+MTP) + retrieval ≈1.5 GiB ≈ 12.2 GiB ≤ 12.8.
+    # Headless fit gate 2026-12-04 (fork, -c 262144, f16 KV, -fa on, mmproj + MTP loaded, bge-m3 +
+    # reranker + bge-small resident): deepest request 229,909 prompt tokens, min free 2,280 MiB ≥ 512.
     gqat_retrieval: "gqat & m3 & rr & sm"
     # MiniCPM5-2B c32k f16 3270 MiB peak (3.2 GiB) + retrieval ≈1.5 GiB ≈ 4.7 GiB ≤ 12.8.
     cpm32_retrieval: "cpm32 & m3 & rr & sm"
@@ -1839,7 +1933,10 @@ matrix:
     g26: "g26"
     # Solo: Qwen3.8-27B IQ3_XXS; 27B family 13.72 GiB measured, fits beside nothing.
     q27xxs: "q27xxs"
-    # Solo: Qwen3.8-27B IQ3_S, 13.72 GiB measured.
+    # Solo: Qwen3.8-27B IQ3_S, 13.72 GiB measured (2026-07-26 desktop-shared basis). Stays on Vulkan:
+    # the 2026-12-04 fork repoint passed the headless gate (892 MiB min free at 98,840 tokens) and the
+    # needle budget re-gate, but was reverted fail-closed — the fork server honours Anthropic
+    # `output_config.effort` on /v1/messages and 400s `max` / 500s unknown levels (plans/fork-serve-trio.md WP-2).
     q27s: "q27s"
     # Solo: Qwen3.8-27B Q3_K_XL, largest quant (12.24 GiB weights alone).
     q27q3: "q27q3"
@@ -1848,3 +1945,7 @@ matrix:
     q27low: "q27low"
     q27med: "q27med"
     q27high: "q27high"
+    # Solo, headless fit gate 2026-12-04 (fork, -c 229376, q8_0 KV, text-only): deepest request
+    # 196,986 prompt tokens, min free 941 MiB ≥ 512. With --mmproj loaded it read 125 MiB (fail):
+    # vision is not served (the image probe itself answered correctly).
+    ink: "ink"

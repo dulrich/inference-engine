@@ -11,11 +11,11 @@ import test from "node:test";
 
 const INSTALL = path.join(import.meta.dirname, "..", "install.sh");
 
-function fixture(t, { providers, envExtra = "" } = {}) {
+function fixture(t, { providers, envExtra = "", extra = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cfg = path.join(dir, "node.gateway.config.json");
-  fs.writeFileSync(cfg, JSON.stringify({ host: "0.0.0.0", port: 4813, providers: providers ?? [
+  fs.writeFileSync(cfg, JSON.stringify({ host: "0.0.0.0", port: 4813, ...extra, providers: providers ?? [
     { name: "local", type: "openai_chat_completions", apikey: "x", baseurl: "http://inference-engine-llama:4806/v1" },
     { name: "hosted", type: "anthropic", baseurl: "https://api.example.com" },
     { name: "codex-a", type: "anthropic", apiKeyEnv: "K", baseurl: "http://host.docker.internal:4877/codex-a" },
@@ -145,4 +145,35 @@ test("catalog and utility files: per-node selectors, else the router/catalog def
   assert.equal(bad.code, 1);
   assert.match(bad.err, /INFERENCE_ROUTER_UTILITY_FILE file not found/);
   assert.ok(!fs.existsSync(path.join(lib(g.home), "current")));
+});
+
+test("federation keys pass the render unchanged, a peer baseurl is left alone, preflight names node and peers", t => {
+  const extra = {
+    nodeName: "node-a",
+    peerConcurrencyCap: 2,
+    localKeyOffLoopback: false,
+    peers: [
+      { name: "node-b", baseurl: "http://192.0.2.2:4813", outboundKeyEnv: "OUT_B", inboundKeyEnv: "IN_B" },
+      { name: "node-c", baseurl: "http://inference-engine-llama:4806", outboundKeyEnv: "OUT_C", inboundKeyEnv: "IN_C", allowProviders: ["codex-a"] },
+    ],
+  };
+  const f = fixture(t, { extra });
+  const pre = run(["--preflight", "--home", f.home, "--env-file", f.env]);
+  assert.equal(pre.code, 0, pre.err);
+  assert.match(pre.out, /^node node-a$/m);
+  assert.match(pre.out, /^peer node-b$/m);
+  assert.match(pre.out, /^peer node-c allow=codex-a$/m);
+  const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^render {2}node node-a$/m);
+  const cur = fs.readFileSync(path.join(lib(f.home), "current"), "utf8").trim();
+  const cfg = JSON.parse(fs.readFileSync(path.join(lib(f.home), "generations", cur, "gateway.config.json"), "utf8"));
+  assert.deepEqual({ nodeName: cfg.nodeName, peerConcurrencyCap: cfg.peerConcurrencyCap, localKeyOffLoopback: cfg.localKeyOffLoopback, peers: cfg.peers },
+    { nodeName: extra.nodeName, peerConcurrencyCap: extra.peerConcurrencyCap, localKeyOffLoopback: extra.localKeyOffLoopback, peers: extra.peers });
+  assert.equal(cfg.providers[0].baseurl, "http://127.0.0.1:4811/v1", "providers are still rewritten");
+  // A container-only provider host is still refused when peers are configured.
+  const g = fixture(t, { extra, providers: [{ name: "x", type: "anthropic", baseurl: "http://some-compose-service:8080/v1" }] });
+  const bad = run(["--home", g.home, "--env-file", g.env, "--rust-bin", g.bin]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /container-only upstream some-compose-service:8080/);
 });

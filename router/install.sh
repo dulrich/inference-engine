@@ -36,6 +36,9 @@ usage: install.sh [--env-file <path>] [--home <dir>] [--rust-bin <path>] [--roll
       with exactly two upstream rewrites (inference-engine-llama:4806 -> 127.0.0.1:4811,
       host.docker.internal:4877 -> 127.0.0.1:4877); any other container-only host in a
       provider baseurl is an install error;
+      the node keys (nodeName, peers, peerConcurrencyCap, localKeyOffLoopback) pass through unchanged and a
+      peer baseurl is never rewritten (a peer is a WireGuard router, not a provider); --preflight prints the
+      node name and each peer name (never a key);
       the catalog and utility declaration are the files named by INFERENCE_ROUTER_CATALOG_FILE
       and INFERENCE_ROUTER_UTILITY_FILE (else catalog/catalog.json, catalog/utility.json);
    3. writes <home>/.local/lib/inference-router/generations/<activation>/ (the binary
@@ -59,7 +62,7 @@ usage: install.sh [--env-file <path>] [--home <dir>] [--rust-bin <path>] [--roll
   --rust-bin <path> Install this prebuilt binary instead of building (no toolchain needed).
   --rollback        Start a new generation from the previous generation's directory
                     (its binary and rendered config); no build.
-  --preflight       Render and print the topology (source config, listen addresses,
+  --preflight       Render and print the topology (source config, listen addresses, node and peer names,
                     provider upstreams); change nothing.
 USAGE
 }
@@ -180,6 +183,11 @@ render() { # <source config> -> rendered JSON on stdout; topology lines on stder
       }
       print STDERR "upstream $p->{name} $p->{baseurl}\n";
     }
+    print STDERR "node $cfg->{nodeName}\n" if defined $cfg->{nodeName};
+    for my $q (@{ $cfg->{peers} || [] }) {
+      my $allow = $q->{allowProviders} ? " allow=" . join(",", @{ $q->{allowProviders} }) : "";
+      print STDERR "peer $q->{name}$allow\n";
+    }
     print JSON::PP->new->pretty->canonical->encode($cfg);
   ' "$1"
 }
@@ -221,6 +229,7 @@ else
   if ! render "$SRC_CONFIG" > "$tmp_gen/gateway.config.json" 2> "$tmp_gen/render.err"; then
     die "topology render failed: $(tail -n 1 -- "$tmp_gen/render.err")"
   fi
+  grep -E '^(node|peer) ' -- "$tmp_gen/render.err" | sed 's/^/render  /' || true
   rm -f -- "$tmp_gen/render.err"
   src_bin="$RUST_BIN"
   if [ -z "$src_bin" ]; then

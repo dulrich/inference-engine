@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const KEY: &str = "utility-test-key";
@@ -23,12 +23,29 @@ pub struct Seen {
     pub path: String,
     pub headers: HeaderMap,
     pub raw: Bytes,
+    /// `raw` parsed as JSON (`null` when it is not).
+    pub body: Value,
 }
+
+impl Seen {
+    /// One recorded request header as text.
+    pub fn header(&self, k: &str) -> Option<&str> {
+        self.headers.get(k).map(|v| v.to_str().unwrap())
+    }
+}
+
+/// Per-path scripted replies `(status, content-type, body)`; the body `SLOW` stalls 10 s.
+pub type Script = HashMap<&'static str, (u16, &'static str, &'static str)>;
+
+/// SSE events a `{"slow": ms}` request streams, `ms` apart.
+pub const SLOW_CHUNKS: usize = 10;
 
 /// A recording stub. POSTs answer by path (`/rerank`, `/embeddings`) or body (`"hold"`: one
 /// SSE event then silence; `"stream": true`: a complete SSE turn), else a JSON body naming
 /// the path and model. `GET /v1/models` answers `models` (the discovery view a peer router
-/// would give), or never when `silent` is set; `cap` makes every POST the peer-cap refusal.
+/// would give), or never when `silent` is set; `cap` makes every POST the peer-cap refusal;
+/// `{"slow": ms}` streams `SLOW_CHUNKS` SSE events `ms` apart; `delay` (ms) stalls every POST
+/// before it answers. A `scripted` stub answers only from its `Script` (default `{"ok":true}`).
 #[derive(Clone)]
 pub struct Stub {
     pub seen: Arc<Mutex<Vec<Seen>>>,
@@ -36,17 +53,30 @@ pub struct Stub {
     pub models: Arc<Mutex<Value>>,
     pub silent: Arc<AtomicBool>,
     pub cap: Arc<AtomicBool>,
+    pub delay: Arc<AtomicU64>,
+    script: Option<Arc<Script>>,
 }
 
 pub const SSE_TURN: &str = "event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 pub async fn stub() -> Stub {
+    build(None).await
+}
+
+/// A stub that answers from `script` by path, recording every request.
+pub async fn scripted(script: Script) -> Stub {
+    build(Some(Arc::new(script))).await
+}
+
+async fn build(script: Option<Arc<Script>>) -> Stub {
     let s = Stub {
         seen: Arc::default(),
         addr: "0.0.0.0:0".parse().unwrap(),
         models: Arc::new(Mutex::new(json!({"object": "list", "data": []}))),
         silent: Arc::default(),
         cap: Arc::default(),
+        delay: Arc::default(),
+        script,
     };
     let s2 = s.clone();
     let handler = move |method: Method, uri: Uri, headers: HeaderMap, raw: Bytes| {
@@ -58,7 +88,23 @@ pub async fn stub() -> Stub {
                 path: path.clone(),
                 headers,
                 raw: raw.clone(),
+                body: serde_json::from_slice(&raw).unwrap_or(Value::Null),
             });
+            if let Some(script) = &s.script {
+                let (status, ct, text) = script.get(path.as_str()).copied().unwrap_or((
+                    200,
+                    "application/json",
+                    "{\"ok\":true}",
+                ));
+                if text == "SLOW" {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                }
+                return Response::builder()
+                    .status(status)
+                    .header("content-type", ct)
+                    .body(Body::from(text))
+                    .unwrap();
+            }
             let json_resp = |status: u16, v: Value| {
                 Response::builder()
                     .status(status)
@@ -73,6 +119,10 @@ pub async fn stub() -> Stub {
                 let v = s.models.lock().unwrap().clone();
                 return json_resp(200, v);
             }
+            let delay = s.delay.load(Ordering::SeqCst);
+            if delay > 0 && method == Method::POST {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
             if s.cap.load(Ordering::SeqCst) {
                 return json_resp(
                     503,
@@ -82,9 +132,23 @@ pub async fn stub() -> Stub {
             let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
             if body.get("hold").is_some() {
                 let st = futures_util::stream::once(async {
-                    Ok::<_, std::io::Error>(Bytes::from("event: ping\ndata: {}\n\n"))
+                    Ok::<_, std::io::Error>(Bytes::from("event: ping\ndata: {\"n\":0}\n\n"))
                 })
                 .chain(futures_util::stream::pending());
+                return Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from_stream(st))
+                    .unwrap();
+            }
+            if let Some(ms) = body.get("slow").and_then(Value::as_u64) {
+                let st = futures_util::stream::unfold(0usize, move |i| async move {
+                    if i == SLOW_CHUNKS {
+                        return None;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                    let ev = format!("event: ping\ndata: {{\"n\":{i}}}\n\n");
+                    Some((Ok::<_, std::io::Error>(Bytes::from(ev)), i + 1))
+                });
                 return Response::builder()
                     .header("content-type", "text/event-stream")
                     .body(Body::from_stream(st))
@@ -329,4 +393,74 @@ pub fn ids(v: &Value) -> Vec<String> {
         .iter()
         .map(|e| e["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// Serve a prepared state on an ephemeral loopback port; returns its base URL.
+pub async fn serve(state: Arc<app::AppState>) -> String {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(app::serve(state, move |a| tx.send(a).unwrap()));
+    format!("http://{}", rx.await.unwrap())
+}
+
+/// GET `url` with the shared key; the body parsed as JSON.
+pub async fn get_json(url: String) -> Value {
+    let r = reqwest::Client::new()
+        .get(url)
+        .header("x-gateway-key", KEY)
+        .send()
+        .await
+        .unwrap();
+    serde_json::from_str(&r.text().await.unwrap()).unwrap()
+}
+
+/// Split a fixture written with per-provider `models` (and the claude-local
+/// `effortKwargs`/`maxOutputTokens` maps) into the static config and a catalog JSON.
+pub fn split_fixture(mut raw: Value) -> (Value, String) {
+    let mut providers = serde_json::Map::new();
+    for p in raw["providers"].as_array_mut().unwrap() {
+        let p = p.as_object_mut().unwrap();
+        let effort = p.remove("effortKwargs").unwrap_or(json!({}));
+        let max = p.remove("maxOutputTokens").unwrap_or(json!({}));
+        let models: Vec<Value> = p
+            .remove("models")
+            .and_then(|m| m.as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| {
+                let mut e = json!({"id": id});
+                let id = id.as_str().unwrap();
+                if let Some(k) = effort.get(id) {
+                    e["effortKwargs"] = k.clone();
+                }
+                if let Some(t) = max.get(id) {
+                    e["maxOutputTokens"] = t.clone();
+                }
+                e
+            })
+            .collect();
+        providers.insert(
+            p["name"].as_str().unwrap().into(),
+            json!({"models": models}),
+        );
+    }
+    let cat = json!({"schema": "model-catalog-v1", "providers": providers}).to_string();
+    (raw, cat)
+}
+
+/// Settings plus a non-reloading catalog holder from a split fixture.
+pub fn fixture(raw: Value, env: config::Env) -> (config::Settings, Arc<catalog::Holder>) {
+    let (raw, cat) = split_fixture(raw);
+    let settings = config::from_json(&raw, env).unwrap();
+    let parsed = catalog::check(&settings.providers, cat.as_bytes()).unwrap();
+    let holder = Arc::new(catalog::Holder::new(
+        settings.providers.clone(),
+        parsed,
+        None,
+    ));
+    (settings, holder)
+}
+
+pub fn fixture_state(raw: Value, env: config::Env) -> Arc<app::AppState> {
+    let (settings, holder) = fixture(raw, env);
+    app::state_with(settings, holder, telemetry::from_env(env)).unwrap()
 }

@@ -5,6 +5,7 @@ All notable changes to the inference-engine `router` component, released as `rou
 ## Unreleased
 
 - Routing: one id classifier decides both whether this node declares a model id and what the local answer is (plan `tn-review-federation-contract-diet` WP-R1). Which requests stay local and which go to a peer is unchanged. A bare id that only a non-default provider declares still gets its `model_resolution` 400, and the message now names the `provider/model` form that routes it. Peer advertisements match the provider prefix case-insensitively.
+- Internal: `relay.rs` split into `relay/{tap,reply,admit}.rs`, `federation.rs` and `listing.rs`, and the gateway tests share one harness (plan `tn-review-federation-contract-diet` WP-R2). No behaviour change. The federation cells of `smoke-router.sh` moved to the new `smoke-federation.sh`, which `smoke-router.sh --federation` calls once with its baseline results; the CLI is unchanged.
 
 ## 0.4.0 — 2026-12-06
 

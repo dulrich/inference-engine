@@ -1,83 +1,18 @@
 //! Black-box tests: the gateway on 127.0.0.1:0 against an in-process recording stub upstream.
 //! Fake credentials only; no egress.
 
-use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, StatusCode, Uri};
-use axum::response::Response;
-use inference_router::{app, catalog, config, healthcheck, telemetry};
+mod common;
+
+use axum::http::{HeaderMap, StatusCode};
+use common::{fixture, fixture_state, scripted, Script, Stub, KEY};
+use inference_router::{app, config, healthcheck, telemetry};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Clone, Debug)]
-struct Seen {
-    path: String,
-    headers: HeaderMap,
-    body: Value,
-    raw: Bytes,
-}
-
-type Script = HashMap<&'static str, (u16, &'static str, &'static str)>;
-
-#[derive(Clone)]
-struct Stub {
-    seen: Arc<Mutex<Vec<Seen>>>,
-    addr: SocketAddr,
-}
-
-async fn stub(script: Script) -> Stub {
-    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
-    let (s2, script) = (seen.clone(), Arc::new(script));
-    let handler = move |uri: Uri, headers: HeaderMap, body: Bytes| {
-        let (seen, script) = (s2.clone(), script.clone());
-        async move {
-            let path = uri
-                .path_and_query()
-                .map(|p| p.to_string())
-                .unwrap_or_default();
-            seen.lock().unwrap().push(Seen {
-                path: path.clone(),
-                headers,
-                body: serde_json::from_slice(&body).unwrap_or(Value::Null),
-                raw: body,
-            });
-            let (status, ct, text) = script.get(uri.path()).copied().unwrap_or((
-                200,
-                "application/json",
-                "{\"ok\":true}",
-            ));
-            if text == "SLOW" {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-            Response::builder()
-                .status(status)
-                .header("content-type", ct)
-                .body(Body::from(text))
-                .unwrap()
-        }
-    };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, axum::Router::new().fallback(handler))
-            .await
-            .unwrap()
-    });
-    Stub { seen, addr }
-}
-
-impl Stub {
-    fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-const KEY: &str = "test-gateway-key";
-
 async fn gateway(up: &Stub, extra_env: &[(&str, &str)]) -> String {
-    let base = format!("http://{}", up.addr);
+    let base = up.url();
     let raw = json!({"host": "127.0.0.1", "port": 0, "providers": [
         {"name": "claude-local", "type": "openai_chat_completions", "localLeg": "native-messages",
          "apikey": "local-dummy", "baseurl": format!("{base}/local/v1"), "models": ["qwen", "shared"],
@@ -125,69 +60,13 @@ async fn post(
     (s, h, r.text().await.unwrap())
 }
 
-/// Split a fixture written with per-provider `models` (and the claude-local
-/// `effortKwargs`/`maxOutputTokens` maps) into the static config and a catalog JSON.
-fn split_fixture(mut raw: Value) -> (Value, String) {
-    let mut providers = serde_json::Map::new();
-    for p in raw["providers"].as_array_mut().unwrap() {
-        let p = p.as_object_mut().unwrap();
-        let effort = p.remove("effortKwargs").unwrap_or(json!({}));
-        let max = p.remove("maxOutputTokens").unwrap_or(json!({}));
-        let models: Vec<Value> = p
-            .remove("models")
-            .and_then(|m| m.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|id| {
-                let mut e = json!({"id": id});
-                let id = id.as_str().unwrap();
-                if let Some(k) = effort.get(id) {
-                    e["effortKwargs"] = k.clone();
-                }
-                if let Some(t) = max.get(id) {
-                    e["maxOutputTokens"] = t.clone();
-                }
-                e
-            })
-            .collect();
-        providers.insert(
-            p["name"].as_str().unwrap().into(),
-            json!({"models": models}),
-        );
-    }
-    let cat = json!({"schema": "model-catalog-v1", "providers": providers}).to_string();
-    (raw, cat)
-}
-
-/// Settings plus a non-reloading catalog holder from a split fixture.
-fn fixture(raw: Value, env: config::Env) -> (config::Settings, Arc<catalog::Holder>) {
-    let (raw, cat) = split_fixture(raw);
-    let settings = config::from_json(&raw, env).unwrap();
-    let parsed = catalog::check(&settings.providers, cat.as_bytes()).unwrap();
-    let holder = Arc::new(catalog::Holder::new(
-        settings.providers.clone(),
-        parsed,
-        None,
-    ));
-    (settings, holder)
-}
-
-fn fixture_state(raw: Value, env: config::Env) -> Arc<app::AppState> {
-    let (settings, holder) = fixture(raw, env);
-    app::state_with(settings, holder, telemetry::from_env(env)).unwrap()
-}
-
 fn keys_env(k: &str) -> Option<String> {
     (k == "AUTH_STATIC_API_KEYS").then(|| KEY.to_string())
 }
 
-fn h<'a>(s: &'a Seen, k: &str) -> Option<&'a str> {
-    s.headers.get(k).map(|v| v.to_str().unwrap())
-}
-
 #[tokio::test]
 async fn anthropic_leg_oauth_passthrough_and_header_forwarding() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     let hdrs = [
         ("authorization", "Bearer oauth-tok"),
@@ -210,13 +89,13 @@ async fn anthropic_leg_oauth_passthrough_and_header_forwarding() {
     let seen = up.seen();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].path, "/anthropic/v1/messages");
-    assert_eq!(h(&seen[0], "authorization"), Some("Bearer oauth-tok"));
-    assert_eq!(h(&seen[0], "x-api-key"), None);
-    assert_eq!(h(&seen[0], "x-gateway-key"), None);
+    assert_eq!(seen[0].header("authorization"), Some("Bearer oauth-tok"));
+    assert_eq!(seen[0].header("x-api-key"), None);
+    assert_eq!(seen[0].header("x-gateway-key"), None);
     assert_eq!(
         (
-            h(&seen[0], "anthropic-version"),
-            h(&seen[0], "anthropic-beta")
+            seen[0].header("anthropic-version"),
+            seen[0].header("anthropic-beta")
         ),
         (Some("2023-06-01"), Some("b1"))
     );
@@ -244,7 +123,7 @@ async fn anthropic_leg_oauth_passthrough_and_header_forwarding() {
 
 #[tokio::test]
 async fn credentialed_legs_replace_bearer_and_uncredentialed_is_refused() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     let oauth = [("authorization", "Bearer oauth-tok")];
     post(
@@ -271,17 +150,17 @@ async fn credentialed_legs_replace_bearer_and_uncredentialed_is_refused() {
     let seen = up.seen();
     assert_eq!(seen[0].path, "/codex-a/v1/messages");
     assert_eq!(
-        (h(&seen[0], "authorization"), h(&seen[0], "x-api-key")),
+        (seen[0].header("authorization"), seen[0].header("x-api-key")),
         (Some("Bearer side-secret"), Some("side-secret"))
     );
     assert_eq!(seen[0].body["model"], "gpt-x");
     assert_eq!(seen[1].path, "/local/v1/messages");
     assert_eq!(
-        (h(&seen[1], "authorization"), h(&seen[1], "x-api-key")),
+        (seen[1].header("authorization"), seen[1].header("x-api-key")),
         (Some("Bearer local-dummy"), None)
     );
     assert_eq!(seen[2].path, "/or/v1/chat/completions");
-    assert_eq!(h(&seen[2], "authorization"), Some("Bearer or-secret"));
+    assert_eq!(seen[2].header("authorization"), Some("Bearer or-secret"));
     assert_eq!(seen[2].body["model"], "qwen/q");
     let (s, _, b) = post(&gw, "/v1/messages", &oauth, json!({"model": "nocred/n"})).await;
     assert_eq!(s, 503, "{b}");
@@ -294,7 +173,7 @@ async fn credentialed_legs_replace_bearer_and_uncredentialed_is_refused() {
 
 #[tokio::test]
 async fn protocol_mismatch_is_refused_without_upstream_call() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     for (path, model) in [
         ("/v1/messages", "openrouter/qwen/q"),
@@ -314,7 +193,7 @@ async fn protocol_mismatch_is_refused_without_upstream_call() {
 async fn fallthrough_then_final_error_relay() {
     let mut script = Script::new();
     script.insert("/local/v1/messages", (500, "text/plain", "local boom"));
-    let up = stub(script).await;
+    let up = scripted(script).await;
     let gw = gateway(&up, &[]).await;
     let oauth = [("authorization", "Bearer t")];
     // Bare "shared" → [claude-local, anthropic] (first provider per kind, config order). This
@@ -337,7 +216,7 @@ async fn fallthrough_then_final_error_relay() {
         ),
     );
     script.insert("/local/v1/chat/completions", (502, "text/plain", "bad gw"));
-    let up = stub(script).await;
+    let up = scripted(script).await;
     let gw = gateway(&up, &[]).await;
     let (s, rh, b) = post(&gw, "/v1/messages", &oauth, json!({"model": "shared"})).await;
     assert_eq!(
@@ -383,7 +262,7 @@ async fn count_tokens_url_rule_and_sse_verbatim() {
     let mut script = Script::new();
     script.insert("/anthropic/v1/messages", (200, "text/event-stream", sse));
     script.insert("/or/v1/messages/count_tokens", (404, "text/plain", "nf"));
-    let up = stub(script).await;
+    let up = scripted(script).await;
     let gw = gateway(&up, &[]).await;
     let oauth = [("authorization", "Bearer t")];
     let (s, rh, b) = post(
@@ -439,7 +318,7 @@ async fn count_tokens_url_rule_and_sse_verbatim() {
 
 #[tokio::test]
 async fn systemone_allowlist_and_credentials() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     let oauth = [
         ("authorization", "Bearer oauth-tok"),
@@ -476,14 +355,14 @@ async fn systemone_allowlist_and_credentials() {
         json!({"model": "typesafe/jev", "state": "s", "questions": {"q": 1}})
     );
     assert_eq!(
-        (h(&seen[0], "authorization"), h(&seen[0], "x-api-key")),
+        (seen[0].header("authorization"), seen[0].header("x-api-key")),
         (Some("Bearer or-secret"), None)
     );
 }
 
 #[tokio::test]
 async fn auth_models_health_and_body_limit() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[("GATEWAY_BODY_LIMIT_BYTES", "64")]).await;
     let c = reqwest::Client::new();
     let r = c
@@ -546,8 +425,8 @@ async fn healthcheck_contract() {
         (200, "application/json", "{\"status\":\"degraded\"}"),
     );
     script.insert("/slow/healthz", (200, "application/json", "SLOW"));
-    let side = stub(script).await;
-    let up = stub(Script::new()).await;
+    let side = scripted(script).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     let own = format!("{gw}/health");
     let sc = |p: &str| format!("http://{}/{p}/healthz", side.addr);
@@ -556,7 +435,7 @@ async fn healthcheck_contract() {
         healthcheck::check(&own, &sc("ok"), Some("sk"), t).await,
         Ok(())
     );
-    assert_eq!(h(&side.seen()[0], "authorization"), Some("Bearer sk"));
+    assert_eq!(side.seen()[0].header("authorization"), Some("Bearer sk"));
     assert!(healthcheck::check(&own, &sc("degraded"), Some("sk"), t)
         .await
         .unwrap_err()
@@ -615,7 +494,7 @@ impl telemetry::Telemetry for Recorder {
 async fn telemetry_finalizes_once_on_success_and_client_disconnect() {
     let mut script = Script::new();
     script.insert("/codex-a/v1/messages", (200, "application/json", "SLOW"));
-    let up = stub(script).await;
+    let up = scripted(script).await;
     let raw = json!({"host": "127.0.0.1", "port": 0, "providers": [
         {"name": "codex-a", "type": "anthropic", "apikey": "k", "baseurl": format!("http://{}/codex-a", up.addr), "models": ["gpt-x"]},
         {"name": "anthropic", "type": "anthropic", "credential": "caller-oauth-passthrough", "baseurl": format!("http://{}/anthropic", up.addr), "models": ["claude-x"]}]});
@@ -660,7 +539,7 @@ async fn telemetry_finalizes_once_on_success_and_client_disconnect() {
 
 #[tokio::test]
 async fn removed_mimic_surfaces_are_ignored() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     // x-target-providers / x-target-provider are not read: "shared" routes as if absent.
     let hdrs = [
@@ -690,7 +569,7 @@ async fn removed_mimic_surfaces_are_ignored() {
     let paths: Vec<_> = seen.iter().map(|s| s.path.as_str()).collect();
     assert_eq!(paths, ["/local/v1/messages", "/anthropic/v1/messages"]);
     // The x-anthropic-version alias is not forwarded; only the config default is sent.
-    assert_eq!(h(&seen[1], "anthropic-version"), Some("2023-06-01"));
+    assert_eq!(seen[1].header("anthropic-version"), Some("2023-06-01"));
     // A valid gateway key in any header other than x-gateway-key is a 401.
     let c = reqwest::Client::new();
     for (k, v) in [
@@ -771,7 +650,7 @@ async fn connect_error_is_retried_once_after_150ms() {
 
 #[tokio::test]
 async fn systemone_forwards_no_caller_header() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     let inbound = [
         ("openai-organization", "org-1"),
@@ -785,19 +664,19 @@ async fn systemone_forwards_no_caller_header() {
     assert_eq!(s, 200);
     let seen = up.seen();
     assert_eq!(seen.len(), 1);
-    assert_eq!(h(&seen[0], "content-type"), Some("application/json"));
-    assert_eq!(h(&seen[0], "authorization"), Some("Bearer or-secret"));
+    assert_eq!(seen[0].header("content-type"), Some("application/json"));
+    assert_eq!(seen[0].header("authorization"), Some("Bearer or-secret"));
     for (name, _) in inbound {
-        assert_eq!(h(&seen[0], name), None, "{name} leaked upstream");
+        assert_eq!(seen[0].header(name), None, "{name} leaked upstream");
     }
     for name in ["anthropic-version", "x-gateway-key"] {
-        assert_eq!(h(&seen[0], name), None, "{name} leaked upstream");
+        assert_eq!(seen[0].header(name), None, "{name} leaked upstream");
     }
 }
 
 #[tokio::test]
 async fn relayed_number_spelling_is_kept_and_local_clamp_still_applies() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = gateway(&up, &[]).await;
     let send = |path: &'static str, body: &'static str| {
         let gw = gw.clone();
@@ -964,7 +843,7 @@ async fn reused_pooled_connection_closed_after_write_is_not_retried() {
 /// A chained-node (laptop-shaped) config: same provider names and order as the tower's, with
 /// `claude-local` and `codex-a` on the upstream-gateway credential.
 async fn chained_gateway(up: &Stub, extra_env: &[(&str, &str)]) -> String {
-    let base = format!("http://{}", up.addr);
+    let base = up.url();
     let raw = json!({"host": "127.0.0.1", "port": 0, "providers": [
         {"name": "claude-local", "type": "anthropic", "credential": "upstream-gateway", "apiKeyEnv": "TOWER_KEY", "baseurl": format!("{base}/tower"), "models": ["qwen", "shared"]},
         {"name": "anthropic", "type": "anthropic", "credential": "caller-oauth-passthrough", "baseurl": format!("{base}/anthropic"), "models": ["claude-x", "shared"]},
@@ -989,7 +868,7 @@ async fn chained_gateway(up: &Stub, extra_env: &[(&str, &str)]) -> String {
 
 #[tokio::test]
 async fn upstream_gateway_sends_only_its_gateway_key_and_the_model_verbatim() {
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = chained_gateway(&up, &[]).await;
     let caller = [
         ("authorization", "Bearer caller-oauth"),
@@ -1012,10 +891,10 @@ async fn upstream_gateway_sends_only_its_gateway_key_and_the_model_verbatim() {
         let seen = up.seen().pop().unwrap();
         assert_eq!(seen.path, up_path);
         // Credential invariant (test-locked): no caller credential ever reaches upstream.
-        assert_eq!(h(&seen, "x-gateway-key"), Some("tower-key"));
-        assert_eq!(h(&seen, "authorization"), None);
-        assert_eq!(h(&seen, "x-api-key"), None);
-        assert_eq!(h(&seen, "user-agent"), Some("cc"));
+        assert_eq!(seen.header("x-gateway-key"), Some("tower-key"));
+        assert_eq!(seen.header("authorization"), None);
+        assert_eq!(seen.header("x-api-key"), None);
+        assert_eq!(seen.header("user-agent"), Some("cc"));
         assert_eq!(seen.body["model"], model, "forwarded verbatim");
     }
     // Default-route invariant: a bare subscription id reaches `anthropic` with the caller's
@@ -1028,7 +907,7 @@ async fn upstream_gateway_sends_only_its_gateway_key_and_the_model_verbatim() {
     );
     let seen = up.seen().pop().unwrap();
     assert_eq!(seen.path, "/anthropic/v1/messages");
-    assert_eq!(h(&seen, "x-gateway-key"), None);
+    assert_eq!(seen.header("x-gateway-key"), None);
     // Chat completions on the chained claude-local is a protocol refusal, no upstream call; a
     // later OpenAI-kind provider is not a bare-id default (as on the tower).
     let n = up.seen().len();
@@ -1076,7 +955,7 @@ async fn healthcheck_probes_the_sidecar_only_when_the_config_routes_to_it() {
         "unreadable config keeps the probe"
     );
     // Laptop-shaped: healthy on its own /health with no sidecar and the tower unreachable.
-    let up = stub(Script::new()).await;
+    let up = scripted(Script::new()).await;
     let gw = chained_gateway(&up, &[]).await;
     let t = Duration::from_millis(500);
     assert_eq!(

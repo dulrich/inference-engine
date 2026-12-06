@@ -5,9 +5,9 @@
 //! gate sets LISTEN_PID=$$ and `exec`s the binary (exec keeps the pid). The test's own copy
 //! never accepts and is closed before the retire. Upstream is an in-test fixture.
 
-use axum::body::{Body, Bytes};
-use axum::response::Response;
-use futures_util::StreamExt;
+mod common;
+
+use common::KEY;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
@@ -19,65 +19,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_inference-router");
-const KEY: &str = "gen-test-key";
 const GATE: &str = "LISTEN_PID=$$; LISTEN_FDS=1; export LISTEN_PID LISTEN_FDS; exec \"$@\"";
-const CHUNKS: usize = 10;
 
 struct TempDir(PathBuf);
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-/// Fixture upstream: `{"slow": ms}` streams `CHUNKS` SSE events `ms` apart; anything else
-/// answers one JSON body at once.
-async fn upstream() -> std::net::SocketAddr {
-    let handler = |body: Bytes| async move {
-        let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        if v.get("hold").is_some() {
-            // One event, then silence until the client or the router goes away.
-            let s = futures_util::stream::once(async {
-                Ok::<_, std::io::Error>(Bytes::from("event: ping\ndata: {\"n\":0}\n\n"))
-            })
-            .chain(futures_util::stream::pending());
-            return Response::builder()
-                .header("content-type", "text/event-stream")
-                .body(Body::from_stream(s))
-                .unwrap();
-        }
-        match v.get("slow").and_then(Value::as_u64) {
-            Some(ms) => {
-                let s = futures_util::stream::unfold(0usize, move |i| async move {
-                    if i == CHUNKS {
-                        return None;
-                    }
-                    tokio::time::sleep(Duration::from_millis(ms)).await;
-                    let ev = format!("event: ping\ndata: {{\"n\":{i}}}\n\n");
-                    Some((Ok::<_, std::io::Error>(Bytes::from(ev)), i + 1))
-                });
-                Response::builder()
-                    .header("content-type", "text/event-stream")
-                    .body(Body::from_stream(s))
-                    .unwrap()
-            }
-            None => Response::builder()
-                .header("content-type", "application/json")
-                .body(Body::from("{\"ok\":true}"))
-                .unwrap(),
-        }
-    };
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            l,
-            axum::Router::new().fallback(axum::routing::post(handler)),
-        )
-        .await
-        .unwrap()
-    });
-    addr
 }
 
 fn home(up: std::net::SocketAddr) -> TempDir {
@@ -223,7 +171,7 @@ async fn start_stream(base: &str, ms: u64) -> tokio::task::JoinHandle<Result<Str
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cutover_keeps_the_stream_and_hands_over_to_the_new_generation() {
-    let up = upstream().await;
+    let up = common::stub().await.addr;
     let dir = home(up);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -282,7 +230,7 @@ async fn cutover_keeps_the_stream_and_hands_over_to_the_new_generation() {
         .await
         .unwrap()
         .expect("the in-flight stream completes");
-    for i in 0..CHUNKS {
+    for i in 0..common::SLOW_CHUNKS {
         assert!(
             body.contains(&format!("{{\"n\":{i}}}")),
             "chunk {i} missing: {body}"
@@ -323,7 +271,7 @@ async fn cutover_keeps_the_stream_and_hands_over_to_the_new_generation() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigterm_wins_over_a_retire() {
-    let up = upstream().await;
+    let up = common::stub().await.addr;
     let dir = home(up);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -353,7 +301,7 @@ async fn sigterm_wins_over_a_retire() {
 /// the deadline status inside the 5 s bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retire_deadline_cuts_an_open_stream_with_one_error_frame() {
-    let up = upstream().await;
+    let up = common::stub().await.addr;
     let dir = home(up);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

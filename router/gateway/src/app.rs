@@ -2,8 +2,8 @@
 
 use crate::catalog::{self, Holder};
 use crate::config::{Env, Settings};
-use crate::relay;
 use crate::telemetry::{self, Telemetry};
+use crate::{listing, relay};
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
@@ -18,7 +18,7 @@ pub struct AppState {
     pub client: reqwest::Client,
     pub telemetry: Arc<dyn Telemetry>,
     /// Flipped to `true` once, by the retire deadline: every open Anthropic-shape SSE stream
-    /// observes it, writes its terminal error frame and ends (`relay::Tap`).
+    /// observes it, writes its terminal error frame and ends (`relay::tap::Tap`).
     pub cancel: tokio::sync::watch::Sender<bool>,
     /// Federation peers: config, discovery cache and the peer inference cap.
     pub peers: Arc<crate::peers::Peers>,
@@ -161,8 +161,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/systemone", post(relay::systemone))
         .route("/v1/embeddings", post(relay::embeddings))
         .route("/v1/rerank", post(relay::rerank))
-        .route("/v1/models", get(relay::models))
-        .route("/health", get(relay::health))
+        .route("/v1/models", get(listing::models))
+        .route("/health", get(listing::health))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
 }

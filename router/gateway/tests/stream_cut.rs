@@ -3,13 +3,13 @@
 //! loopback socket that writes a chunked response and drops the connection without the final
 //! chunk, so the router's upstream read fails after the headers.
 
+mod common;
+
+use common::{start, Spec, KEY};
 use futures_util::StreamExt;
-use inference_router::{app, catalog, config, telemetry};
 use serde_json::json;
-use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const KEY: &str = "cut-test-key";
 const ERR_FRAME: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream stream failed before completion\"}}\n\n";
 
 /// Fixture upstream: every connection gets `content_type` and the `chunks`, then is dropped.
@@ -73,23 +73,12 @@ async fn cut_upstream(
 
 async fn gateway(up: std::net::SocketAddr) -> String {
     let base = format!("http://{up}");
-    let raw = json!({"host": "127.0.0.1", "port": 0, "providers": [
+    let config = json!({"host": "127.0.0.1", "port": 0, "providers": [
         {"name": "side", "type": "anthropic", "apikey": "k", "baseurl": format!("{base}/a")},
         {"name": "oai", "type": "openai_chat_completions", "apikey": "k", "baseurl": format!("{base}/o/v1")}]});
     let cat = json!({"schema": "model-catalog-v1", "providers": {
         "side": {"models": [{"id": "m"}]}, "oai": {"models": [{"id": "m"}]}}});
-    let env = |k: &str| (k == "AUTH_STATIC_API_KEYS").then(|| KEY.to_string());
-    let settings = config::from_json(&raw, &env).unwrap();
-    let parsed = catalog::check(&settings.providers, cat.to_string().as_bytes()).unwrap();
-    let holder = Arc::new(catalog::Holder::new(
-        settings.providers.clone(),
-        parsed,
-        None,
-    ));
-    let state = app::state_with(settings, holder, telemetry::from_env(&env)).unwrap();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(app::serve(state, move |a| tx.send(a).unwrap()));
-    format!("http://{}", rx.await.unwrap())
+    start(Spec::new(config, cat.to_string())).await.url
 }
 
 /// POST and read the body to its end: the bytes received and whether the read failed.

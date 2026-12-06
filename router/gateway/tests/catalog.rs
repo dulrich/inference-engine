@@ -2,24 +2,16 @@
 //! reload, validate-then-swap with last-good, in-flight requests on their starting revision,
 //! fatal startup, and the `check-catalog` subcommand. 127.0.0.1 only, fake credentials.
 
-use axum::body::Body;
-use axum::response::Response;
+mod common;
+
+use common::{get_json, serve, tmpdir, KEY};
 use inference_router::catalog::{self, Holder};
 use inference_router::{app, config, telemetry};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-const KEY: &str = "test-gateway-key";
-
-fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("inference-router-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn catalog_json(models: &[&str]) -> String {
     let models: Vec<Value> = models.iter().map(|m| json!({"id": m})).collect();
@@ -46,42 +38,6 @@ fn settings(base: &str) -> config::Settings {
     config::from_json(&raw, &env).unwrap()
 }
 
-/// An upstream that answers every request after `delay`.
-async fn slow_upstream(delay: Duration) -> String {
-    let handler = move || async move {
-        tokio::time::sleep(delay).await;
-        Response::builder()
-            .status(200)
-            .header("content-type", "application/json")
-            .body(Body::from("{\"type\":\"message\",\"content\":[]}"))
-            .unwrap()
-    };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, axum::Router::new().fallback(handler))
-            .await
-            .unwrap()
-    });
-    format!("http://{addr}")
-}
-
-async fn serve(state: Arc<app::AppState>) -> String {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(app::serve(state, move |a| tx.send(a).unwrap()));
-    format!("http://{}", rx.await.unwrap())
-}
-
-async fn get_json(url: String) -> Value {
-    let r = reqwest::Client::new()
-        .get(url)
-        .header("x-gateway-key", KEY)
-        .send()
-        .await
-        .unwrap();
-    serde_json::from_str(&r.text().await.unwrap()).unwrap()
-}
-
 async fn model_ids(gw: &str) -> Vec<String> {
     get_json(format!("{gw}/v1/models")).await["data"]
         .as_array()
@@ -106,7 +62,7 @@ async fn health_until(gw: &str, pred: impl Fn(&Value) -> bool) -> (Value, Durati
 
 #[tokio::test]
 async fn rename_into_directory_reloads_and_invalid_keeps_last_good() {
-    let dir = temp_dir("reload");
+    let dir = tmpdir("reload");
     replace(&dir, &catalog_json(&["a"]));
     let path = dir.join("catalog.json").display().to_string();
     let env: HashMap<&str, String> = [
@@ -178,8 +134,10 @@ async fn post_model(gw: &str, model: &str) -> (u16, String) {
 
 #[tokio::test]
 async fn in_flight_request_finishes_on_the_catalog_it_started_with() {
-    let up = slow_upstream(Duration::from_millis(1500)).await;
-    let dir = temp_dir("inflight");
+    let stub = common::stub().await;
+    stub.delay.store(1500, std::sync::atomic::Ordering::SeqCst);
+    let up = stub.url();
+    let dir = tmpdir("inflight");
     replace(&dir, &catalog_json(&["a"]));
     let s = settings(&up);
     let holder = Arc::new(Holder::load(s.providers.clone(), dir.join("catalog.json")).unwrap());
@@ -215,7 +173,7 @@ async fn in_flight_request_finishes_on_the_catalog_it_started_with() {
 
 #[tokio::test]
 async fn missing_or_invalid_catalog_at_startup_is_fatal() {
-    let dir = temp_dir("startup");
+    let dir = tmpdir("startup");
     let path = dir.join("catalog.json");
     let e = Holder::load(settings("http://x").providers, path.clone())
         .err()
@@ -273,7 +231,7 @@ fn check_catalog_exit_codes() {
     let expected = catalog::revision(&std::fs::read(&committed).unwrap());
     assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), expected);
 
-    let dir = temp_dir("check");
+    let dir = tmpdir("check");
     let bad = dir.join("catalog.json");
     let mut v: Value = serde_json::from_slice(&std::fs::read(&committed).unwrap()).unwrap();
     v["providers"]["claude-local"]["models"] = json!([{"id": "@preset/x"}]);
@@ -287,7 +245,7 @@ fn check_catalog_exit_codes() {
 
 #[tokio::test]
 async fn shutdown_trigger_lets_serve_return_and_finishes_idle_cleanly() {
-    let dir = temp_dir("shutdown");
+    let dir = tmpdir("shutdown");
     replace(&dir, &catalog_json(&["a"]));
     let path = dir.join("catalog.json").display().to_string();
     let env: HashMap<&str, String> = [

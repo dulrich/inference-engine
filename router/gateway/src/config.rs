@@ -88,6 +88,14 @@ pub struct Provider {
     pub max_output_tokens: MaxOutputTokens,
 }
 
+impl Provider {
+    /// This node's own local llama provider (the native-messages leg on its own key): what a
+    /// peer key may list and use without an `allowProviders` entry.
+    pub fn self_served(&self) -> bool {
+        self.native_messages && self.credential == Credential::ProviderKey
+    }
+}
+
 /// The host generation's single gateway key, used when `AUTH_STATIC_API_KEYS` is unset.
 pub const GATEWAY_KEY_ENV: &str = "INFERENCE_ROUTER_GATEWAY_KEY";
 /// The generation's activation id (systemd instance name); never the build id.
@@ -122,8 +130,6 @@ pub struct Settings {
     /// `localKeyOffLoopback` (default `true`): a local-client key is accepted on a
     /// non-loopback connection.
     pub local_key_off_loopback: bool,
-    /// Poll and failover timing (`crate::peers` constants; not a config key).
-    pub peer_timing: crate::peers::Timing,
 }
 
 #[derive(Deserialize)]
@@ -135,24 +141,11 @@ struct FileConfig {
     #[serde(rename = "nodeName")]
     node_name: Option<String>,
     #[serde(default)]
-    peers: Vec<FilePeer>,
+    peers: Vec<crate::peers::FilePeer>,
     #[serde(rename = "peerConcurrencyCap")]
     peer_concurrency_cap: Option<usize>,
     #[serde(rename = "localKeyOffLoopback")]
     local_key_off_loopback: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FilePeer {
-    name: String,
-    baseurl: String,
-    #[serde(rename = "outboundKeyEnv")]
-    outbound_key_env: String,
-    #[serde(rename = "inboundKeyEnv")]
-    inbound_key_env: String,
-    #[serde(default, rename = "allowProviders")]
-    allow_providers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,7 +267,7 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
     if gateway_keys.is_empty() {
         gateway_keys = read_str(env(GATEWAY_KEY_ENV)).into_iter().collect();
     }
-    let peers = parse_peers(&file, &providers, &gateway_keys, env)?;
+    let peers = crate::peers::parse_peers(&file.peers, &providers, &gateway_keys, env)?;
     let host = read_str(env("HOST"))
         .or_else(|| read_str(file.host))
         .unwrap_or_else(|| "0.0.0.0".into());
@@ -323,7 +316,6 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
         peers,
         peer_cap: file.peer_concurrency_cap,
         local_key_off_loopback: file.local_key_off_loopback.unwrap_or(true),
-        peer_timing: crate::peers::Timing::default(),
         host,
         port,
         providers,
@@ -336,72 +328,6 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
         anthropic_version: read_str(env("ANTHROPIC_VERSION"))
             .unwrap_or_else(|| "2023-06-01".into()),
     })
-}
-
-/// `peers[]`: unique names, key values read from the env by name (never literals), allowed
-/// providers that exist and are not themselves chains. No key value reaches an error.
-fn parse_peers(
-    file: &FileConfig,
-    providers: &[Arc<Provider>],
-    gateway_keys: &[String],
-    env: Env,
-) -> Result<Vec<crate::peers::PeerConfig>, String> {
-    let mut out: Vec<crate::peers::PeerConfig> = Vec::new();
-    for (i, p) in file.peers.iter().enumerate() {
-        let name = p.name.trim().to_string();
-        let err = |m: &str| format!("gateway config peers[{i}] ({name}): {m}");
-        if name.is_empty() {
-            return Err(err("name is empty"));
-        }
-        if out.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
-            return Err(err("duplicate peer name"));
-        }
-        let baseurl = p.baseurl.trim().trim_end_matches('/').to_string();
-        if !(baseurl.starts_with("http://") || baseurl.starts_with("https://")) {
-            return Err(err("baseurl must be an http(s) URL"));
-        }
-        let (out_env, in_env) = (p.outbound_key_env.trim(), p.inbound_key_env.trim());
-        if out_env.is_empty() || in_env.is_empty() {
-            return Err(err(
-                "outboundKeyEnv and inboundKeyEnv name environment variables",
-            ));
-        }
-        let inbound_key = read_str(env(in_env));
-        if let Some(k) = &inbound_key {
-            if gateway_keys.contains(k) {
-                return Err(err("the inbound key equals a local-client key"));
-            }
-            if out.iter().any(|o| o.inbound_key.as_ref() == Some(k)) {
-                return Err(err("the inbound key equals another peer's"));
-            }
-        }
-        for a in &p.allow_providers {
-            match providers
-                .iter()
-                .find(|q| q.name.eq_ignore_ascii_case(a.trim()))
-            {
-                None => return Err(err(&format!("allowProviders names no provider {a:?}"))),
-                Some(q) if q.credential == Credential::UpstreamGateway => {
-                    return Err(err(&format!(
-                        "allowProviders {a:?} is an upstream-gateway chain"
-                    )))
-                }
-                Some(_) => {}
-            }
-        }
-        out.push(crate::peers::PeerConfig {
-            name,
-            baseurl,
-            outbound_key: read_str(env(out_env)),
-            inbound_key,
-            allow_providers: p
-                .allow_providers
-                .iter()
-                .map(|a| a.trim().to_string())
-                .collect(),
-        });
-    }
-    Ok(out)
 }
 
 /// `GATEWAY_CONFIG_PATH`, else `./gateway.config.json`.

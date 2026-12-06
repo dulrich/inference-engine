@@ -35,6 +35,8 @@ pub struct Seams {
     pub is_loopback: fn(std::net::IpAddr) -> bool,
     /// Local address every outbound connection binds (`None` = the kernel's choice).
     pub outbound_from: Option<std::net::IpAddr>,
+    /// Peer poll and failover timing (the `crate::peers` constants; tests shorten them).
+    pub peer_timing: crate::peers::Timing,
 }
 
 fn ip_is_loopback(ip: std::net::IpAddr) -> bool {
@@ -46,6 +48,7 @@ impl Default for Seams {
         Seams {
             is_loopback: ip_is_loopback,
             outbound_from: None,
+            peer_timing: crate::peers::Timing::default(),
         }
     }
 }
@@ -89,7 +92,7 @@ pub fn state_with_seams(
 ) -> Result<Arc<AppState>, String> {
     let peers = Arc::new(crate::peers::Peers::new(
         settings.peers.clone(),
-        settings.peer_timing,
+        seams.peer_timing,
         settings.peer_cap,
     ));
     Ok(Arc::new(AppState {

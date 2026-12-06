@@ -9,7 +9,10 @@
 //! - a cap refusal is HTTP 503 with `error.code == "peer_cap"` ([`CAP_CODE`]), the only
 //!   response that sends a request on to the next peer.
 
-use crate::config::{Credential, EffortKwargs, Kind, MaxOutputTokens, Provider};
+use crate::config::{Credential, EffortKwargs, Env, Kind, MaxOutputTokens, Provider};
+use crate::env::trimmed as read_str;
+use crate::utility::UtilityKind;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,7 +31,8 @@ pub const PRECONNECT_BUDGET: Duration = Duration::from_secs(9);
 pub const HOP_HEADER: &str = "x-inference-hop";
 /// `error.code` of the retryable over-cap refusal (status 503).
 pub const CAP_CODE: &str = "peer_cap";
-/// `error.code` of a peer-key or hop-marked request outside the peer scope (status 403).
+/// `error.code` of a peer-key request outside the peer scope (status 403). A hop-marked local
+/// request is never refused for scope: it is served here or not at all.
 pub const SCOPE_CODE: &str = "peer_scope";
 
 /// Poll and failover timing; production uses the constants, tests inject short values.
@@ -76,38 +80,104 @@ impl std::fmt::Debug for PeerConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModelKind {
-    Chat,
-    Embedding,
-    Rerank,
+/// One `peers[]` entry as the config file spells it (`crate::config` deserializes it).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FilePeer {
+    name: String,
+    baseurl: String,
+    #[serde(rename = "outboundKeyEnv")]
+    outbound_key_env: String,
+    #[serde(rename = "inboundKeyEnv")]
+    inbound_key_env: String,
+    #[serde(default, rename = "allowProviders")]
+    allow_providers: Vec<String>,
 }
 
-impl ModelKind {
-    /// The `kind` field of a `/v1/models` entry; absent = chat.
-    pub fn parse(v: Option<&str>) -> Option<ModelKind> {
-        match v {
-            None => Some(ModelKind::Chat),
-            Some("embedding") => Some(ModelKind::Embedding),
-            Some("rerank") => Some(ModelKind::Rerank),
-            Some(_) => None,
+/// `peers[]`: unique names, key values read from the env by name (never literals), allowed
+/// providers that exist and are not themselves chains. No key value reaches an error.
+pub(crate) fn parse_peers(
+    peers: &[FilePeer],
+    providers: &[Arc<Provider>],
+    gateway_keys: &[String],
+    env: Env,
+) -> Result<Vec<PeerConfig>, String> {
+    let mut out: Vec<PeerConfig> = Vec::new();
+    for (i, p) in peers.iter().enumerate() {
+        let name = p.name.trim().to_string();
+        let err = |m: &str| format!("gateway config peers[{i}] ({name}): {m}");
+        if name.is_empty() {
+            return Err(err("name is empty"));
         }
+        if out.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
+            return Err(err("duplicate peer name"));
+        }
+        let baseurl = p.baseurl.trim().trim_end_matches('/').to_string();
+        if !(baseurl.starts_with("http://") || baseurl.starts_with("https://")) {
+            return Err(err("baseurl must be an http(s) URL"));
+        }
+        let (out_env, in_env) = (p.outbound_key_env.trim(), p.inbound_key_env.trim());
+        if out_env.is_empty() || in_env.is_empty() {
+            return Err(err(
+                "outboundKeyEnv and inboundKeyEnv name environment variables",
+            ));
+        }
+        let inbound_key = read_str(env(in_env));
+        if let Some(k) = &inbound_key {
+            if gateway_keys.contains(k) {
+                return Err(err("the inbound key equals a local-client key"));
+            }
+            if out.iter().any(|o| o.inbound_key.as_ref() == Some(k)) {
+                return Err(err("the inbound key equals another peer's"));
+            }
+        }
+        for a in &p.allow_providers {
+            match providers
+                .iter()
+                .find(|q| q.name.eq_ignore_ascii_case(a.trim()))
+            {
+                None => return Err(err(&format!("allowProviders names no provider {a:?}"))),
+                Some(q) if q.credential == Credential::UpstreamGateway => {
+                    return Err(err(&format!(
+                        "allowProviders {a:?} is an upstream-gateway chain"
+                    )))
+                }
+                Some(_) => {}
+            }
+        }
+        out.push(PeerConfig {
+            name,
+            baseurl,
+            outbound_key: read_str(env(out_env)),
+            inbound_key,
+            allow_providers: p
+                .allow_providers
+                .iter()
+                .map(|a| a.trim().to_string())
+                .collect(),
+        });
     }
+    Ok(out)
 }
 
 /// One id a peer advertises, as its own list names it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeerModel {
     pub id: String,
-    pub kind: ModelKind,
+    /// The entry's `kind`: `None` = chat.
+    pub kind: Option<UtilityKind>,
     pub max_input_tokens: Option<u64>,
 }
 
 impl PeerModel {
-    /// `requested` names this id: the whole id, or its bare part after the provider prefix.
+    /// `requested` names this id: the whole id, its bare part, or the prefixed form with a
+    /// case-folded provider prefix (the classifier's comparison, `catalog::names`).
     fn matches(&self, requested: &str) -> bool {
-        let r = requested.trim();
-        self.id == r || self.id.split_once('/').is_some_and(|(_, bare)| bare == r)
+        self.id == requested.trim()
+            || self
+                .id
+                .split_once('/')
+                .is_some_and(|(p, bare)| crate::catalog::names(p, bare, requested))
     }
 }
 
@@ -206,8 +276,13 @@ impl Peers {
         self.in_flight.load(Ordering::SeqCst)
     }
 
-    /// Store one poll result (the poller's only write; tests seed the cache through it).
+    /// Store one poll result (the poller's only write; tests seed the cache through it). An
+    /// unusable peer (no outbound key) is never polled and never stores a result, so nothing
+    /// downstream re-checks the key.
     pub fn record(&self, i: usize, result: Option<Vec<PeerModel>>) {
+        if self.configs[i].outbound_key.is_none() {
+            return;
+        }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let s = &mut st[i];
         s.polled = true;
@@ -238,7 +313,7 @@ impl Peers {
 
     /// The peers that advertise `requested` with `kind`, config order, each with the id as
     /// that peer lists it (the body's `model` on the relay).
-    pub fn advertisers(&self, requested: &str, kind: ModelKind) -> Vec<(usize, String)> {
+    pub fn advertisers(&self, requested: &str, kind: Option<UtilityKind>) -> Vec<(usize, String)> {
         if requested.trim().is_empty() {
             return Vec::new();
         }
@@ -250,7 +325,6 @@ impl Peers {
                     .find(|m| m.kind == kind && m.matches(requested))
                     .map(|m| (i, m.id.clone()))
             })
-            .filter(|(i, _)| self.configs[*i].outbound_key.is_some())
             .collect()
     }
 
@@ -342,7 +416,10 @@ fn parse_list(bytes: &[u8]) -> Option<Vec<PeerModel>> {
         data.iter()
             .filter_map(|e| {
                 let id = e.get("id")?.as_str()?.trim();
-                let kind = ModelKind::parse(e.get("kind").and_then(Value::as_str))?;
+                let kind = match e.get("kind").and_then(Value::as_str) {
+                    None => None,
+                    Some(k) => Some(UtilityKind::parse(k)?),
+                };
                 (!id.is_empty()).then(|| PeerModel {
                     id: id.to_string(),
                     kind,
@@ -374,7 +451,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list.len(), 2);
-        assert_eq!(list[1].kind, ModelKind::Embedding);
+        assert_eq!(list[1].kind, Some(UtilityKind::Embedding));
         assert_eq!(list[1].max_input_tokens, Some(512));
         let timing = Timing {
             stale_after: Duration::from_millis(30),
@@ -384,10 +461,15 @@ mod tests {
         p.record(0, Some(list.clone()));
         p.record(1, Some(list));
         assert_eq!(
-            p.advertisers("emb", ModelKind::Embedding),
+            p.advertisers("emb", Some(UtilityKind::Embedding)),
             vec![(0, "p/emb".to_string())]
         );
-        assert!(p.advertisers("emb", ModelKind::Chat).is_empty());
+        // The provider prefix is case-folded, as the classifier compares it.
+        assert_eq!(
+            p.advertisers("P/emb", Some(UtilityKind::Embedding)),
+            vec![(0, "p/emb".to_string())]
+        );
+        assert!(p.advertisers("emb", None).is_empty());
         assert_eq!(p.by_inbound_key("b-in"), Some(1));
         assert_eq!(p.by_inbound_key("k"), None);
         let first = p.try_acquire().unwrap();
@@ -396,7 +478,9 @@ mod tests {
         assert!(p.try_acquire().is_some());
         assert_eq!(p.in_flight(), 0);
         std::thread::sleep(Duration::from_millis(40));
-        assert!(p.advertisers("emb", ModelKind::Embedding).is_empty());
+        assert!(p
+            .advertisers("emb", Some(UtilityKind::Embedding))
+            .is_empty());
         let h = p.health();
         assert_eq!(h[0]["state"], "ok");
         assert_eq!(h[0]["advertised"], 0);

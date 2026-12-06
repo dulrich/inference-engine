@@ -16,19 +16,6 @@ pub fn bearer(value: &str) -> Option<&str> {
     Some(rest.trim()).filter(|t| !t.is_empty())
 }
 
-/// `Ok(())` or `(401, message)`.
-pub fn check(keys: &[String], headers: &HeaderMap) -> Result<(), String> {
-    match headers
-        .get(HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.is_empty())
-    {
-        None => Err(format!("Missing auth token header: {HEADER}")),
-        Some(t) if keys.iter().any(|k| k == t) => Ok(()),
-        Some(_) => Err("Invalid API key.".into()),
-    }
-}
-
 /// Who a request authenticated as. The connection source comes from the accepted socket's
 /// peer address (`app` attaches it), never from a header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,23 +68,24 @@ mod tests {
 
     #[test]
     fn raw_x_gateway_key_only() {
-        let keys = vec!["gk".to_string()];
+        let text = include_str!("../../test/fixtures/gateway.config.fixture.json");
+        let env = |k: &str| (k == "AUTH_STATIC_API_KEYS").then(|| "gk".to_string());
+        let s = crate::config::from_json(&serde_json::from_str(text).unwrap(), &env).unwrap();
+        let peers = crate::peers::Peers::new(vec![], Default::default(), None);
+        let check = |h: &HeaderMap| classify(&s, &peers, h, Some(true));
         let missing = Err("Missing auth token header: x-gateway-key".to_string());
         let invalid = Err("Invalid API key.".to_string());
-        assert_eq!(check(&keys, &hdrs(&[])), missing);
-        assert_eq!(check(&keys, &hdrs(&[("x-gateway-key", "gk")])), Ok(()));
-        assert_eq!(check(&keys, &hdrs(&[("x-gateway-key", "nope")])), invalid);
+        assert_eq!(check(&hdrs(&[])), missing);
+        assert_eq!(check(&hdrs(&[("x-gateway-key", "gk")])), Ok(Caller::Local));
+        assert_eq!(check(&hdrs(&[("x-gateway-key", "nope")])), invalid);
         // The raw value is compared whole: a Bearer form is not unwrapped.
+        assert_eq!(check(&hdrs(&[("x-gateway-key", "Bearer gk")])), invalid);
         assert_eq!(
-            check(&keys, &hdrs(&[("x-gateway-key", "Bearer gk")])),
-            invalid
-        );
-        assert_eq!(
-            check(
-                &keys,
-                &hdrs(&[("x-gateway-key", "gk"), ("authorization", "Bearer oauth")])
-            ),
-            Ok(())
+            check(&hdrs(&[
+                ("x-gateway-key", "gk"),
+                ("authorization", "Bearer oauth")
+            ])),
+            Ok(Caller::Local)
         );
         // A valid key in any other header is not read.
         for (h, v) in [
@@ -109,7 +97,7 @@ mod tests {
             ("x-mcp-key", "gk"),
             ("x-codex-access-token", "gk"),
         ] {
-            assert_eq!(check(&keys, &hdrs(&[(h, v)])), missing, "{h}");
+            assert_eq!(check(&hdrs(&[(h, v)])), missing, "{h}");
         }
     }
 }

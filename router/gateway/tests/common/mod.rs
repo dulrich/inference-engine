@@ -163,6 +163,7 @@ pub fn seams() -> app::Seams {
     app::Seams {
         is_loopback: |ip| ip != OFF,
         outbound_from: Some(OFF),
+        ..app::Seams::default()
     }
 }
 
@@ -228,9 +229,9 @@ pub async fn start(mut spec: Spec) -> Node {
     }
     let env: HashMap<String, String> = spec.env.into_iter().collect();
     let get = move |k: &str| env.get(k).cloned();
-    let mut settings = config::from_json(&spec.config, &get).unwrap();
+    let settings = config::from_json(&spec.config, &get).unwrap();
     if let Some(t) = spec.timing {
-        settings.peer_timing = t;
+        spec.seams.peer_timing = t;
     }
     let holder = Arc::new(
         catalog::Holder::load_with_utility(

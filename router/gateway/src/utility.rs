@@ -28,6 +28,23 @@ impl UtilityKind {
             UtilityKind::Rerank => "/v1/rerank",
         }
     }
+
+    /// The `kind` token of a `/v1/models` entry (absent there = chat).
+    pub fn name(self) -> &'static str {
+        match self {
+            UtilityKind::Embedding => "embedding",
+            UtilityKind::Rerank => "rerank",
+        }
+    }
+
+    /// A `kind` token back to its kind; an unknown token is `None`.
+    pub fn parse(v: &str) -> Option<UtilityKind> {
+        match v {
+            "embedding" => Some(UtilityKind::Embedding),
+            "rerank" => Some(UtilityKind::Rerank),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -64,11 +81,11 @@ impl Utility {
     /// `provider/id` or a bare id (first provider in config order that declares it).
     pub fn lookup(&self, requested: &str) -> Option<&(Arc<Provider>, UtilityEntry)> {
         let requested = requested.trim();
-        if let Some((hint, id)) = requested.split_once('/') {
+        if requested.contains('/') {
             let hit = self
                 .entries
                 .iter()
-                .find(|(p, e)| p.name.eq_ignore_ascii_case(hint.trim()) && e.id == id.trim());
+                .find(|(p, e)| crate::catalog::prefixed(&p.name, &e.id, requested));
             if hit.is_some() {
                 return hit;
             }

@@ -1,5 +1,5 @@
 # inference-engine-llama — llama-swap router config for the Vulkan GPU llama.cpp image
-# (crucible-llamacpp-vulkan:b10534-swap243).
+# (crucible-llamacpp-vulkan:b13002-swap243-fork86452073ae80).
 #
 # This file is bind-mounted read-only at /app/config.yaml by the compose service — it is NEVER
 # baked into the image (the Dockerfile does not COPY it), specifically so it can be edited
@@ -313,7 +313,7 @@ macros:
   # by reusing it. The retrieval macro's `-b 8192` / `-ub 4096` was tuned for batch-embedding many chunks
   # at once through two small models; for a chat model that ubatch size is pure VRAM cost with no
   # throughput benefit, because chat is single-conversation autoregressive decode after one
-  # prefill. llama.cpp's own defaults are `-b 2048` (`--help`, `b10534`: "logical maximum batch
+  # prefill. llama.cpp's own defaults are `-b 2048` (`--help`, `b13002`, unchanged from `b10534`: "logical maximum batch
   # size (default: 2048)") and `-ub 512` ("physical maximum batch size (default: 512)"); `-b 2048`
   # stays explicit here (rather than inheriting 8192) so the compute/graph buffer stays small and
   # the VRAM budget is dominated by weights + KV cache, which is what the fit math below is
@@ -961,7 +961,7 @@ models:
   # `qwen38-27b-iq3s` has had a stored consumer for weeks while living in the same group, and the
   # registry header above is what records consumer status.
   #
-  # Flag semantics, quoted verbatim from `llama-server --help` in this image (b10534):
+  # Flag semantics, quoted verbatim from `llama-server --help` in this image (b13002; identical on b10534):
   #   -rea, --reasoning [on|off|auto]   "Use reasoning/thinking in the chat ('on', 'off', or
   #                                      'auto', default: 'auto' (detect from template))"
   #   --reasoning-budget N              "token budget for thinking: -1 for unrestricted, 0 for
@@ -1187,7 +1187,7 @@ models:
   # (< 512; needle recalled) — so under the fail-closed rule it is not added and the alias name was
   # never served.
   # Inkling 2 Mini (thinkingmachines, unsloth UD-Q2_K_XL; `inkling2`, looped MoE): served only
-  # from the fork (the Vulkan b10534 image cannot load the architecture). q8_0 K/V is required by
+  # from the fork (the Vulkan b10534 image could not load the architecture; b13002 compiles `inkling2` in, unmeasured on Vulkan). q8_0 K/V is required by
   # the fork's rel-bias decode fusion; c229376 is the dedicated-window resident ceiling
   # (the Inkling dossier's residency cell). Text-only: vision (`--mmproj`) was conditional on a
   # correct live image probe AND the fit gate passing with it loaded (plan Decisions); 2026-12-04

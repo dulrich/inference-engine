@@ -2,6 +2,10 @@
 
 All notable changes to the inference-engine `llama` component, released as `llama-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
+## Unreleased
+
+- llama.cpp pin moves from b10534 to b13002 (plan `qwen4-serve-retire-gemma`), one Vulkan engine for every llama-swap model; the served tag becomes `crucible-llamacpp-vulkan:b13002-swap243-fork86452073ae80`. Embeddings do not move: against b10534, `bge-m3` agrees to a minimum same-text cosine of 0.9999 and `bge-small` to 1.0000, with identical top-10 results (indicative, one run of 200 samples).
+
 ## 0.2.0 — 2026-12-05
 
 - CUDA build flavour (plan `host-c-serving-tier`): `Dockerfile.cuda` builds llama.cpp at tag v1.1.1 against CUDA 12.4.1 for architecture 61 (a Pascal card on a driver that tops out at CUDA 12.4) and carries the same llama-swap `swap` stage as `Dockerfile` (the two move in lockstep); it takes a `GIT_SHA` build argument for the OCI revision label. `entrypoint-cuda.sh` answers `--help`/`--build`/`--version` first and refuses to start unless `llama-server --list-devices` reports a CUDA device (by output body, not exit status).

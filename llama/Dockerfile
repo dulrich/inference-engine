@@ -1,6 +1,6 @@
 # llama.cpp `llama-server` on Vulkan + llama-swap, for the fleet's GPU inference services.
 #
-# Resulting tag: crucible-llamacpp-vulkan:b10534-swap243 (llama.cpp tag + llama-swap tag baked
+# Resulting tag: crucible-llamacpp-vulkan:b13002-swap243 (llama.cpp tag + llama-swap tag baked
 # into this image, so the tag alone tells you both pins without opening the Dockerfile).
 #
 # As of the llama-swap addition this image is dual-use, and that is deliberate — it is mid
@@ -52,7 +52,7 @@ FROM debian:sid-slim AS build
 # Bump deliberately, and re-run the agreement harness when you do — a llama.cpp change to pooling
 # or normalisation would move every vector this serves. That harness lives in the consumer that
 # owns the embedding space, not here: `obsidian-crucible/scripts/embedding-agreement.mjs`.
-ARG LLAMA_CPP_TAG=b10534
+ARG LLAMA_CPP_TAG=b13002
 
 # `glslc` alone is not enough: ggml's vulkan-shaders-gen resolves SPIRV-Headers through CMake's
 # find_package, and Debian ships those headers in their own package rather than pulling them in
@@ -76,10 +76,10 @@ RUN dpkg-query -W -f='${Version}' libc6 > /libc6.version
 WORKDIR /src
 RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp.git .
 
-# LLAMA_BUILD_UI=OFF + LLAMA_USE_PREBUILT_UI=OFF (2026-12-04): a fresh build of b10534 fetches the web UI's prebuilt
+# LLAMA_BUILD_UI=OFF + LLAMA_USE_PREBUILT_UI=OFF (2026-12-04): a fresh build of b10534 fetched the web UI's prebuilt
 # assets from a Hugging Face bucket at build time; the shallow clone resolves its version as `b1`, the fetched dist no
-# longer matches b10534's embed step (missing bundle[hash].js) and the build aborts. Nothing in the fleet uses
-# llama-server's own web UI (children sit behind llama-swap), so no UI is built or fetched.
+# longer matched b10534's embed step (missing bundle[hash].js) and the build aborted. Nothing in the fleet uses
+# llama-server's own web UI (children sit behind llama-swap), so no UI is built or fetched. The flags were kept for b13002.
 #
 # GGML_VULKAN=ON is the whole build. GGML_NATIVE=OFF keeps the binary from baking in this CPU's
 # exact instruction set — the GPU does the work, and a portable binary means the image can be

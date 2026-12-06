@@ -26,7 +26,7 @@ is the difference between a button people avoid and one they press without think
 ## What is here
 
 ```
-Dockerfile          multi-stage build: llama.cpp b10534 (Vulkan) + llama-swap v243, debian:sid-slim
+Dockerfile          multi-stage build: llama.cpp b13002 (Vulkan) + llama-swap v243, debian:sid-slim
 entrypoint.sh       refuses to start on a software rasteriser (see "The llvmpipe trap") or on a
                     glibc-skewed image (see "The ABI trap"); dual-use exec tail — runs whatever
                     command it's given (llama-swap or a bare llama-server)
@@ -34,7 +34,7 @@ config.yaml         llama-swap router config: models, aliases, ttl, residency `m
 smoke-inference.sh  host-run smoke test against a running router (see "Smoke testing" below)
 ```
 
-Tag: **`crucible-llamacpp-vulkan:b10534-swap243`** — llama.cpp tag + llama-swap tag, both baked
+Tag: **`crucible-llamacpp-vulkan:b13002-swap243`** — llama.cpp tag + llama-swap tag, both baked
 into the name so it's visible without opening the Dockerfile.
 
 `tools/hf-gguf-fetch.sh <org/repo> <file> [<file>...]` — resumable GGUF fetcher: downloads from Hugging Face into `/models/<org>/<repo>/<file>`, byte-size-verified against the HF tree API, idempotent (see the script's header for details).
@@ -53,13 +53,13 @@ both shapes below, including the bare-`llama-server` one. Two supported shapes:
 ```bash
 # The new default (this image's CMD): llama-swap owns the router, spawns llama-server children
 # per config.yaml.
-docker run ... crucible-llamacpp-vulkan:b10534-swap243
+docker run ... crucible-llamacpp-vulkan:b13002-swap243
 # equivalent to:
-docker run ... crucible-llamacpp-vulkan:b10534-swap243 \
+docker run ... crucible-llamacpp-vulkan:b13002-swap243 \
   llama-swap -config /app/config.yaml -listen :4806
 
 # The old single-model shape still works unchanged, for anything not yet migrated:
-docker run ... crucible-llamacpp-vulkan:b10534-swap243 \
+docker run ... crucible-llamacpp-vulkan:b13002-swap243 \
   llama-server -m /models/CompendiumLabs/bge-m3-gguf/bge-m3-f16.gguf --embeddings -ngl 99 ...
 ```
 
@@ -316,8 +316,10 @@ docker build --build-arg LLAMA_CPP_TAG=bXXXXX -t crucible-llamacpp-vulkan:bXXXXX
 
 Bump `LLAMA_CPP_TAG` deliberately and re-run the agreement harness afterwards. A llama.cpp
 change to pooling or normalisation would move every vector this serves, and the symptom would be
-gradually worse search rather than an error. llama.cpp stays pinned at `b10534` as of this
+gradually worse search rather than an error. llama.cpp stays pinned at `b13002` as of this
 writing — the llama-swap addition is not a reason to bump it.
+
+The move from `b10534` to `b13002` (plan `qwen4-serve-retire-gemma`, 2026-12-06; *indicative*, single runs) was measured by the pin spike of that plan on the default target and re-checked on the served `fork` tag: every Vulkan entry of `config.yaml` loads and answers on `b13002`, and `qwen4exp` is compiled in. Embedding agreement against the `b10534` service (200 sampled paragraphs of this repo's docs, 5 queries) on the `fork` tag: `bge-m3` same-text cosine mean 1.0000, minimum 0.9999, top-10 overlap 1.0000; `bge-small` (paragraphs of at most 700 characters) mean 1.0000, minimum 1.0000, top-10 overlap 1.0000. Regression one: Qwen3.8-27B fails `/v1/messages` requests carrying effort `max` (400) or an unknown level (500). Regression two: MiniCPM5-2B decodes 6 to 17% slower with a quantized KV cache (measured between 33k and 127k depth). Gain one: Nemotron prefill is about 27% faster at 33k and at 124k depth. Gain two: the MiniCPM q8_0 entry prefills about twice as fast at 33k and at 62k depth, the deepest its 65,536 context reaches.
 
 An image rebuild is never complete on a green healthcheck — run `llama/smoke-inference.sh`
 after every rebuild, not only after a config change. The smoke script is the only thing that
@@ -327,11 +329,13 @@ started.
 ### Two targets: Vulkan (default) and `fork` (plan `fork-serve-trio`)
 
 - **Default target** (`vulkan`, the last stage): a plain `docker build llama/` with no `--target` and no extra context builds the Vulkan-only image, exactly as above.
-- **`fork` target** (what the fleet compose builds, tag `crucible-llamacpp-vulkan:b10534-swap243-fork<pin12>`): the Vulkan runtime plus the fork's HIP `llama-server` in `/opt/llama-hip` and ROCm in `/opt/rocm-7.2.4`. The payload reaches the build only through the named build context `hip-payload`, never a `FROM` of the local HIP image (compose `pull: true` refuses a local-only image). Run `hip/export-serve.sh` first: it checks the HIP image's fork-commit label against the pin `hip/serve.txt` and exports to `hip/data/serve-payload/` (gitignored, outside this build context). The compose block passes that dir as `additional_contexts.hip-payload` and `HIP_FORK_COMMIT12`; the build fails if the payload's marker does not start with it. CLI equivalent: `docker build --target fork --build-context hip-payload=hip/data/serve-payload --build-arg HIP_FORK_COMMIT12=<pin12> llama`.
+- **`fork` target** (what the fleet compose builds, tag `crucible-llamacpp-vulkan:b13002-swap243-fork<pin12>`): the Vulkan runtime plus the fork's HIP `llama-server` in `/opt/llama-hip` and ROCm in `/opt/rocm-7.2.4`. The payload reaches the build only through the named build context `hip-payload`, never a `FROM` of the local HIP image (compose `pull: true` refuses a local-only image). Run `hip/export-serve.sh` first: it checks the HIP image's fork-commit label against the pin `hip/serve.txt` and exports to `hip/data/serve-payload/` (gitignored, outside this build context). The compose block passes that dir as `additional_contexts.hip-payload` and `HIP_FORK_COMMIT12`; the build fails if the payload's marker does not start with it. CLI equivalent: `docker build --target fork --build-context hip-payload=hip/data/serve-payload --build-arg HIP_FORK_COMMIT12=<pin12> llama`.
 - **Launcher:** fork entries in `config.yaml` start `hip-llama-server` (in both targets), which sets `LD_LIBRARY_PATH` and execs the fork binary with its arguments unchanged (`hip-llama-server -- --help` reaches the fork binary's own help). The container needs `/dev/kfd` as well as `/dev/dri`.
 - **Public boundary:** a public projection has no fork payload, so it builds the default target. That image serves every Vulkan entry and fails loud on the fork entries: `hip-llama-server` exits 1 with `fork payload missing: /opt/llama-hip/llama-server -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork ...`. It never falls back to the Vulkan `llama-server`, which would silently serve a different engine and recipe.
 
 ## The bake-off image (`b10664-swap243`)
+
+*Historical (2026-12-06): the production pin has since moved to `b13002` (plan `qwen4-serve-retire-gemma`), which loads qwen4exp itself; this section is kept as the record of the bake-off image.*
 
 `crucible-llamacpp-vulkan:b10664-swap243` is a second, additive image sitting alongside the production tag, built for the qwen4exp bake-off (the `qwen4exp-image-and-ple-spike` plan). `unsloth/Qwen3.8-Flash-Next-GGUF` declares `general.architecture: qwen4exp`, and upstream support for that architecture first appears in build `b10664` — at the pinned `b10534` the model cannot be loaded at all. Build it through the documented rebuild path above, overriding only the llama.cpp tag and letting `LLAMA_SWAP_TAG` / `LLAMA_SWAP_COMMIT` default, so the router half of the image stays identical to production's:
 
@@ -347,7 +351,7 @@ One sharp edge on that seam: the harness's `run-window.sh` reads `BAKEOFF_SCRATC
 
 ### Verifying a newly built image — retarget the ABI commands
 
-The ABI commands under "The ABI trap" are `docker exec inference-engine-llama …`. That is the right target for "is the running service pinned correctly" and the wrong one for "did the image I just built come out sound": run verbatim after a build they interrogate the live `b10534` service and pass green no matter how broken the new tag is. Point them at a container created from the tag under test, and assert the image id before believing anything it reports:
+The ABI commands under "The ABI trap" are `docker exec inference-engine-llama …`. That is the right target for "is the running service pinned correctly" and the wrong one for "did the image I just built come out sound": run verbatim after a build they interrogate the live service and pass green no matter how broken the new tag is. Point them at a container created from the tag under test, and assert the image id before believing anything it reports:
 
 ```bash
 docker images crucible-llamacpp-vulkan --format '{{.Repository}}:{{.Tag}} {{.ID}}'   # the two ids must differ
@@ -375,7 +379,7 @@ docker exec qwen4exp-verify sh -c '
   done'
 ```
 
-Measured: `b10534` reports `qwen4exp` 0 against controls `qwen3next` 5, `qwen3moe` 5, `nextn` 15, `gemma3n` 5; `b10664` reports `qwen4exp` 6 against 5, 5, 16, 5. If the controls come back 0, the probe is broken and the image is not what has been measured.
+Measured: `b10534` reports `qwen4exp` 0 against controls `qwen3next` 5, `qwen3moe` 5, `nextn` 15, `gemma3n` 5; `b10664` reports `qwen4exp` 6 against 5, 5, 16, 5; `b13002` (the served `fork` tag, 2026-12-06) reports `qwen4exp` 6 against 5, 5, 22, 5. If the controls come back 0, the probe is broken and the image is not what has been measured.
 
 The same technique answers finer questions than "is the architecture present", because llama.cpp's MTP assertions name their architecture inside the string literal (`"QWEN3NEXT MTP requires n_layer_nextn > 0"` and its siblings). At `b10664` no such string mentions `QWEN4EXP`, and the architecture's own symbols carry no NextN member — so the NextN/MTP draft head for qwen4exp is **not** in this build, and `--spec-type draft-mtp` is not an available arm for it. What the qwen4exp symbols do carry is `build_ple`, alongside the `per_layer_token_embd` tensor name and the `%s.ple.*` metadata keys — which is exactly the handle the on-disk PLE measurement needs.
 
@@ -383,7 +387,7 @@ The same technique answers finer questions than "is the architecture present", b
 
 ```bash
 docker build --build-arg LLAMA_SWAP_TAG=vNNN --build-arg LLAMA_SWAP_COMMIT=<full 40-char sha> \
-  -t crucible-llamacpp-vulkan:b10534-swapNNN llama
+  -t crucible-llamacpp-vulkan:b13002-swapNNN llama
 ```
 
 Pinned to ≥v242 (the release that fixed a TTL-unload deadlock) by tag *and* commit SHA. Bump `LLAMA_SWAP_TAG` and `LLAMA_SWAP_COMMIT` together, deliberately, never independently — resolve the new tag's full commit SHA via `git ls-remote https://github.com/mostlygeek/llama-swap.git refs/tags/vNNN` or the GitHub refs API; if `vNNN` is an annotated tag, the SHA to pin is the *commit that tag points at*, not the tag object itself, so use `git ls-remote --tags` and take the peeled `^{}` line for that tag rather than its own line. There is no checksum argument any more — the stage builds llama-swap from source under a pinned Go toolchain rather than downloading and verifying a release asset, so the audited full commit SHA is what pins the build, never a hash.

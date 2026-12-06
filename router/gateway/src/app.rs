@@ -56,10 +56,15 @@ pub fn state_with(
     }))
 }
 
-/// Production state: the catalog from `GATEWAY_CATALOG_PATH` (missing/invalid = fatal).
+/// Production state: the catalog from `GATEWAY_CATALOG_PATH` and the optional utility file from
+/// `GATEWAY_UTILITY_PATH` (missing/invalid = fatal).
 pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
     let path = catalog::path_from_env(env);
-    let holder = Holder::load(settings.providers.clone(), path)?;
+    let holder = Holder::load_with_utility(
+        settings.providers.clone(),
+        path,
+        crate::utility::path_from_env(env),
+    )?;
     let tel = telemetry::from_env(env);
     state_with(settings, Arc::new(holder), tel)
 }
@@ -71,6 +76,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/messages/count_tokens", post(relay::count_tokens))
         .route("/v1/chat/completions", post(relay::chat_completions))
         .route("/v1/systemone", post(relay::systemone))
+        .route("/v1/embeddings", post(relay::embeddings))
+        .route("/v1/rerank", post(relay::rerank))
         .route("/v1/models", get(relay::models))
         .route("/health", get(relay::health))
         .layer(DefaultBodyLimit::max(limit))

@@ -8,6 +8,7 @@ use crate::config::Kind;
 use crate::local_leg::{self, LocalLegContext};
 use crate::routing::{self, Attempt, Candidate, Ingress, Leg, Resolved, Target};
 use crate::telemetry::{Outcome, OutcomeKind, RequestStart, RequestTelemetry, Resolution};
+use crate::utility::UtilityKind;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -37,6 +38,8 @@ pub enum Route {
     CountTokens,
     ChatCompletions,
     Systemone,
+    Embeddings,
+    Rerank,
 }
 
 type St = State<Arc<AppState>>;
@@ -466,6 +469,32 @@ fn requested_model(body: &Value) -> String {
         .to_string()
 }
 
+fn kind_name(k: UtilityKind) -> &'static str {
+    match k {
+        UtilityKind::Embedding => "embedding",
+        UtilityKind::Rerank => "rerank",
+    }
+}
+
+/// `requested` names a catalog (chat) id: `provider/model` or a bare id some provider lists.
+fn is_catalog_id(cat: &Catalog, requested: &str) -> bool {
+    let requested = requested.trim();
+    let split = requested.split_once('/');
+    cat.providers.iter().any(|p| {
+        p.models.iter().any(|m| {
+            m == requested
+                || split
+                    .is_some_and(|(h, r)| h.trim().eq_ignore_ascii_case(&p.name) && r.trim() == m)
+        })
+    })
+}
+
+/// A declared utility id that is not also a catalog chat id (the catalog wins on its routes).
+fn utility_only<'a>(cat: &'a Catalog, requested: &str) -> Option<&'a crate::utility::UtilityEntry> {
+    let (_, e) = cat.utility.lookup(requested)?;
+    (!is_catalog_id(cat, requested)).then_some(e)
+}
+
 /// Ordered target resolution shared by the Messages-family and chat routes.
 #[allow(clippy::result_large_err)]
 fn resolve(
@@ -474,6 +503,16 @@ fn resolve(
     ingress: Ingress,
     requested: &str,
 ) -> Result<Vec<Target>, Response> {
+    if let Some(e) = utility_only(cat, requested) {
+        let msg = format!(
+            "Model \"{}\" is a {} model served on {}, not on this route.",
+            requested.trim(),
+            kind_name(e.kind),
+            e.kind.route()
+        );
+        let b = typed_error(&msg, "invalid_request_error", Some("wrong_route"));
+        return Err(refuse(guard, 400, "route", &b));
+    }
     match routing::resolve(&cat.providers, ingress, requested) {
         Resolved::Mismatch { model, provider } => Err(refuse(
             guard,
@@ -678,6 +717,77 @@ pub async fn systemone(State(st): St, headers: HeaderMap, raw: Bytes) -> Respons
     relay_one(&st, guard, &c, Route::Systemone, &headers, &body).await
 }
 
+pub async fn embeddings(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
+    utility(
+        &st,
+        &headers,
+        &raw,
+        Route::Embeddings,
+        UtilityKind::Embedding,
+    )
+    .await
+}
+
+pub async fn rerank(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
+    utility(&st, &headers, &raw, Route::Rerank, UtilityKind::Rerank).await
+}
+
+/// `/v1/embeddings`, `/v1/rerank`: a declared utility id of the route's kind only, relayed
+/// non-streaming to its local provider with only `model` rewritten (the `prepare` seam).
+async fn utility(
+    st: &AppState,
+    headers: &HeaderMap,
+    raw: &Bytes,
+    route: Route,
+    kind: UtilityKind,
+) -> Response {
+    let body = match preamble(st, headers, raw, route) {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let cat = st.catalog.snapshot();
+    let mut guard = start(st, &cat, route, &body);
+    let requested = requested_model(&body);
+    let path = kind.route();
+    let c = match cat.utility.lookup(&requested) {
+        Some((p, e)) if e.kind == kind => Candidate {
+            provider: p.clone(),
+            model: e.id.clone(),
+            leg: Leg::OpenAiChat,
+        },
+        Some((_, e)) => {
+            let msg = format!(
+                "Model \"{}\" is a {} model served on {}, not on {path}.",
+                requested.trim(),
+                kind_name(e.kind),
+                e.kind.route()
+            );
+            let b = typed_error(&msg, "invalid_request_error", Some("wrong_route"));
+            return refuse(&mut guard, 400, "route", &b);
+        }
+        None if is_catalog_id(&cat, &requested) => {
+            let msg = format!(
+                "Model \"{}\" is not a {} model; {path} serves only declared utility ids.",
+                requested.trim(),
+                kind_name(kind)
+            );
+            let b = typed_error(&msg, "invalid_request_error", Some("wrong_route"));
+            return refuse(&mut guard, 400, "route", &b);
+        }
+        None => {
+            let shown = if requested.is_empty() {
+                "(none)"
+            } else {
+                &requested
+            };
+            let msg = format!("Model not found for {path}: {shown}");
+            let b = typed_error(&msg, "invalid_request_error", Some("model_not_found"));
+            return refuse(&mut guard, 404, "model_resolution", &b);
+        }
+    };
+    relay_one(st, guard, &c, route, headers, &body).await
+}
+
 /// `/v1/models`: every `provider/model` id once, Anthropic or OpenAI list format.
 pub async fn models(State(st): St, headers: HeaderMap) -> Response {
     if let Err(m) = auth::check(&st.settings.gateway_keys, &headers) {
@@ -686,8 +796,9 @@ pub async fn models(State(st): St, headers: HeaderMap) -> Response {
     // Claude Code sends `anthropic-version`/`anthropic-beta`; anything else gets the OpenAI list.
     let anthropic =
         hdr(&headers, "anthropic-version").is_some() || hdr(&headers, "anthropic-beta").is_some();
+    let cat = st.catalog.snapshot();
     let mut ids: Vec<(String, String, String)> = Vec::new();
-    for p in &st.catalog.snapshot().providers {
+    for p in &cat.providers {
         for m in p.models.iter().filter(|m| !m.is_empty()) {
             let id = format!("{}/{m}", p.name);
             if !ids.iter().any(|(i, _, _)| *i == id) {
@@ -695,15 +806,30 @@ pub async fn models(State(st): St, headers: HeaderMap) -> Response {
             }
         }
     }
+    // Utility ids after the catalog ids (additive), each with its declared input limit.
+    let mut limits: Vec<Option<u64>> = vec![None; ids.len()];
+    for (p, e) in &cat.utility.entries {
+        let id = format!("{}/{}", p.name, e.id);
+        if !ids.iter().any(|(i, _, _)| *i == id) {
+            ids.push((id, e.id.clone(), p.name.clone()));
+            limits.push(e.max_input_tokens.map(std::num::NonZeroU64::get));
+        }
+    }
+    let with_limit = |mut v: Value, i: usize| {
+        if let Some(n) = limits[i] {
+            v["max_input_tokens"] = json!(n);
+        }
+        v
+    };
     let body = if anthropic {
         json!({
-            "data": ids.iter().map(|(id, m, _)| json!({"created_at": "1970-01-01T00:00:00Z", "display_name": m, "id": id, "type": "model"})).collect::<Vec<_>>(),
+            "data": ids.iter().enumerate().map(|(i, (id, m, _))| with_limit(json!({"created_at": "1970-01-01T00:00:00Z", "display_name": m, "id": id, "type": "model"}), i)).collect::<Vec<_>>(),
             "first_id": ids.first().map(|i| i.0.clone()),
             "has_more": false,
             "last_id": ids.last().map(|i| i.0.clone()),
         })
     } else {
-        json!({"object": "list", "data": ids.iter().map(|(id, _, owner)| json!({"id": id, "object": "model", "created": 0, "owned_by": owner})).collect::<Vec<_>>()})
+        json!({"object": "list", "data": ids.iter().enumerate().map(|(i, (id, _, owner))| with_limit(json!({"id": id, "object": "model", "created": 0, "owned_by": owner}), i)).collect::<Vec<_>>()})
     };
     json_response(200, &body)
 }

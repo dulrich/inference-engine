@@ -40,6 +40,8 @@ fn route_str(r: Route) -> (&'static str, &'static str) {
         Route::CountTokens => ("/v1/messages/count_tokens", "anthropic_messages"),
         Route::ChatCompletions => ("/v1/chat/completions", "openai_chat_completions"),
         Route::Systemone => ("/v1/systemone", "systemone"),
+        Route::Embeddings => ("/v1/embeddings", "openai_embeddings"),
+        Route::Rerank => ("/v1/rerank", "rerank"),
     }
 }
 

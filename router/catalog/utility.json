@@ -1,0 +1,12 @@
+{
+  "schema": "model-utility-v1",
+  "providers": {
+    "claude-local": {
+      "models": [
+        { "id": "bge-m3", "kind": "embedding", "maxInputTokens": 4096 },
+        { "id": "bge-reranker-v2", "kind": "rerank", "maxInputTokens": 4096 },
+        { "id": "bge-small", "kind": "embedding", "maxInputTokens": 512 }
+      ]
+    }
+  }
+}

@@ -72,13 +72,15 @@ pub const MODEL_KEY_PROVIDER: &str = "claude-local";
 
 /// A validated catalog: the routing providers (static provider + catalog model fields, in
 /// static config order) and the content revision.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Catalog {
     pub revision: String,
     pub providers: Vec<Arc<Provider>>,
     pub entries: Vec<(String, Vec<Entry>)>,
     /// Exposure records in file order (never routed on).
     pub exposures: Vec<(String, Exposure)>,
+    /// The utility declaration (`utility.rs`); empty without `GATEWAY_UTILITY_PATH`.
+    pub utility: crate::utility::Utility,
 }
 
 /// FNV-1a 64 over the file bytes, 16 hex digits: stable across processes and builds.
@@ -263,6 +265,7 @@ pub fn check(static_providers: &[Arc<Provider>], bytes: &[u8]) -> Result<Catalog
         providers,
         entries,
         exposures,
+        utility: crate::utility::Utility::default(),
     })
 }
 
@@ -293,6 +296,8 @@ pub struct Holder {
     status: Mutex<Status>,
     static_providers: Vec<Arc<Provider>>,
     path: Option<PathBuf>,
+    utility_path: Option<PathBuf>,
+    utility_status: Mutex<Status>,
 }
 
 impl Holder {
@@ -307,6 +312,8 @@ impl Holder {
             status: Mutex::default(),
             static_providers,
             path,
+            utility_path: None,
+            utility_status: Mutex::default(),
         }
     }
 
@@ -314,6 +321,28 @@ impl Holder {
     pub fn load(static_providers: Vec<Arc<Provider>>, path: PathBuf) -> Result<Self, String> {
         let initial = load_file(&static_providers, &path)?;
         Ok(Self::new(static_providers, initial, Some(path)))
+    }
+
+    /// Startup load with an optional utility file: missing or invalid is fatal, as for the
+    /// catalog. `None` = no utility ids, nothing read or polled.
+    pub fn load_with_utility(
+        static_providers: Vec<Arc<Provider>>,
+        path: PathBuf,
+        utility_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let mut initial = load_file(&static_providers, &path)?;
+        if let Some(u) = &utility_path {
+            let bytes = crate::utility::read(u)?;
+            initial.utility = crate::utility::check(&static_providers, &initial.providers, &bytes)
+                .map_err(|e| format!("{}: {e}", u.display()))?;
+        }
+        Ok(Self::new(static_providers, initial, Some(path)).with_utility_path(utility_path))
+    }
+
+    /// Also poll `utility_path` (its initial content is the caller's `initial.utility`).
+    pub fn with_utility_path(mut self, utility_path: Option<PathBuf>) -> Self {
+        self.utility_path = utility_path;
+        self
     }
 
     /// The per-request snapshot: clone once at request entry.
@@ -324,8 +353,10 @@ impl Holder {
         }
     }
 
+    /// The catalog rejection, else the utility rejection (`/health` `catalogError`).
     pub fn error(&self) -> Option<String> {
-        self.status.lock().map(|s| s.error.clone()).unwrap_or(None)
+        let get = |m: &Mutex<Status>| m.lock().map(|s| s.error.clone()).unwrap_or(None);
+        get(&self.status).or_else(|| get(&self.utility_status))
     }
 
     fn swap(&self, next: Catalog) {
@@ -339,6 +370,11 @@ impl Holder {
     /// One reload step: re-read the file; swap on a new valid revision; on an invalid one keep
     /// the last good catalog, set `catalogError`, and log once per distinct revision.
     pub fn poll_once(&self) {
+        self.poll_catalog();
+        self.poll_utility();
+    }
+
+    fn poll_catalog(&self) {
         let Some(path) = &self.path else { return };
         let Ok(mut st) = self.status.lock() else {
             return;
@@ -367,8 +403,9 @@ impl Holder {
             return;
         }
         match check(&self.static_providers, &bytes) {
-            Ok(next) => {
+            Ok(mut next) => {
                 eprintln!("inference-router: catalog revision {rev} live");
+                next.utility = self.snapshot().utility.clone();
                 self.swap(next);
                 st.error = None;
                 st.rejected = None;
@@ -383,10 +420,61 @@ impl Holder {
         }
     }
 
-    /// Poll the catalog file every `interval` (no-op without a path). Must run inside a tokio
+    /// The utility half of a reload step, same discipline: swap on a new valid revision (checked
+    /// against the live catalog), else keep the last good declaration and log once per revision.
+    fn poll_utility(&self) {
+        let Some(path) = &self.utility_path else {
+            return;
+        };
+        let Ok(mut st) = self.utility_status.lock() else {
+            return;
+        };
+        let bytes = match crate::utility::read(path) {
+            Ok(b) => b,
+            Err(reason) => {
+                if st.rejected.as_deref() != Some(reason.as_str()) {
+                    eprintln!(
+                        "inference-router: utility reload rejected, last good stays live: {reason}"
+                    );
+                    st.rejected = Some(reason.clone());
+                }
+                st.error = Some(reason);
+                return;
+            }
+        };
+        let rev = revision(&bytes);
+        let cur = self.snapshot();
+        if cur.utility.revision.as_deref() == Some(rev.as_str()) {
+            st.error = None;
+            st.rejected = None;
+            return;
+        }
+        if st.rejected.as_deref() == Some(rev.as_str()) {
+            return;
+        }
+        match crate::utility::check(&self.static_providers, &cur.providers, &bytes) {
+            Ok(u) => {
+                eprintln!("inference-router: utility revision {rev} live");
+                let mut next = Catalog::clone(&cur);
+                next.utility = u;
+                self.swap(next);
+                st.error = None;
+                st.rejected = None;
+            }
+            Err(reason) => {
+                eprintln!(
+                    "inference-router: utility revision {rev} rejected, last good stays live: {reason}"
+                );
+                st.error = Some(reason);
+                st.rejected = Some(rev);
+            }
+        }
+    }
+
+    /// Poll the catalog and utility files every `interval` (no-op without either path). Must run inside a tokio
     /// runtime.
     pub fn spawn_reloader(self: &Arc<Self>, interval: Duration) {
-        if self.path.is_none() {
+        if self.path.is_none() && self.utility_path.is_none() {
             return;
         }
         let me = Arc::downgrade(self);

@@ -15,7 +15,6 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE="$SCRIPT_DIR/inference-router@.service.in"
 WG_TEMPLATE="$SCRIPT_DIR/inference-router-wg.socket.in"
 STATIC_UNITS="inference-router.socket inference-router-hold.service"
-CATALOG="$SCRIPT_DIR/catalog/catalog.json"
 HEALTH_BASE="${INFERENCE_ROUTER_HEALTH_BASE:-http://127.0.0.1:4813}"
 VERIFY_TRIES="${INFERENCE_ROUTER_VERIFY_TRIES:-60}"
 RETIRE_ACK_TRIES="${INFERENCE_ROUTER_RETIRE_ACK_TRIES:-150}"
@@ -37,6 +36,8 @@ usage: install.sh [--env-file <path>] [--home <dir>] [--rust-bin <path>] [--roll
       with exactly two upstream rewrites (inference-engine-llama:4806 -> 127.0.0.1:4811,
       host.docker.internal:4877 -> 127.0.0.1:4877); any other container-only host in a
       provider baseurl is an install error;
+      the catalog and utility declaration are the files named by INFERENCE_ROUTER_CATALOG_FILE
+      and INFERENCE_ROUTER_UTILITY_FILE (else catalog/catalog.json, catalog/utility.json);
    3. writes <home>/.local/lib/inference-router/generations/<activation>/ (the binary
       and the rendered gateway.config.json) and renders inference-router@.service,
       inference-router.socket (127.0.0.1:4813), inference-router-hold.service and, only
@@ -110,6 +111,24 @@ env_has() { grep -q "^$1=" -- "$ENV_FILE"; }
 GATEWAY_KEY="$(env_value INFERENCE_ROUTER_GATEWAY_KEY)"
 [ -n "$GATEWAY_KEY" ] || env_has AUTH_STATIC_API_KEYS || die "$ENV_FILE carries no INFERENCE_ROUTER_GATEWAY_KEY (client auth is always on)"
 
+node_file() { # <env key> <default path>: the node file the env file names (absolute, or relative to the repo or router/), else the default
+  local rel path
+  rel="$(env_value "$1")"
+  case "$rel" in
+    '') path="$2" ;;
+    /*) path="$rel" ;;
+    *) path="$SCRIPT_DIR/${rel#router/}" ;;
+  esac
+  case "$path" in *[!A-Za-z0-9._/@:+,=%-]*) die "$1 path has unsupported characters: $path" ;; esac
+  [ -f "$path" ] || die "$1 file not found: $path"
+  printf '%s\n' "$path"
+}
+# Per-node catalog and utility declaration (the unit points every generation at them; a
+# previous-generation binary reads the catalog, whose schema is unchanged, and ignores
+# GATEWAY_UTILITY_PATH).
+CATALOG="$(node_file INFERENCE_ROUTER_CATALOG_FILE "$SCRIPT_DIR/catalog/catalog.json")"
+UTILITY="$(node_file INFERENCE_ROUTER_UTILITY_FILE "$SCRIPT_DIR/catalog/utility.json")"
+
 SRC_CONFIG_REL="$(env_value INFERENCE_ROUTER_CONFIG_FILE)"
 if [ -n "$SRC_CONFIG_REL" ]; then
   case "$SRC_CONFIG_REL" in
@@ -168,6 +187,8 @@ render() { # <source config> -> rendered JSON on stdout; topology lines on stder
 if [ "$PREFLIGHT" -eq 1 ]; then
   printf 'source  %s\n' "$SRC_CONFIG"
   printf 'env     %s\n' "$ENV_FILE"
+  printf 'catalog %s\n' "$CATALOG"
+  printf 'utility %s\n' "$UTILITY"
   printf 'listen  %s\n' "$LISTEN"
   { render "$SRC_CONFIG" >/dev/null; } 2>&1 || die "topology render failed for $SRC_CONFIG"
   printf 'preflight: nothing written\n'
@@ -220,6 +241,8 @@ mv -T -- "$tmp_gen" "$GEN_DIR"
 trap - EXIT
 printf 'gen     %s (activation %s)\n' "$GEN_DIR" "$ACTIVATION"
 printf 'source  %s\n' "$SRC_CONFIG"
+printf 'catalog %s\n' "$CATALOG"
+printf 'utility %s\n' "$UTILITY"
 printf 'listen  %s\n' "$LISTEN"
 mkdir -p -- "$INSTALL_HOME/.local/state/inference-router/logs"
 
@@ -249,6 +272,7 @@ put_unit "inference-router@.service" "$(sed \
   -e "s|@ENV_FILE@|$UNIT_ENV_FILE|g" \
   -e "s|@LIB_DIR@|$LIB_DIR|g" \
   -e "s|@CATALOG@|$CATALOG|g" \
+  -e "s|@UTILITY@|$UTILITY|g" \
   -e "s|@SOCKETS@|$SOCKETS|g" \
   -- "$TEMPLATE")"
 for u in $STATIC_UNITS; do

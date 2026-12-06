@@ -115,3 +115,34 @@ test("generations: current/previous pointers, prune keeps two, --rollback reuses
     prevCfg);
   assert.equal(fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim(), ids[2]);
 });
+
+test("catalog and utility files: per-node selectors, else the router/catalog defaults; rollback keeps them", t => {
+  const unitOf = home => fs.readFileSync(path.join(units(home), "inference-router@.service"), "utf8");
+  const def = fixture(t);
+  assert.equal(run(["--home", def.home, "--env-file", def.env, "--rust-bin", def.bin]).code, 0);
+  const catalogDir = path.join(import.meta.dirname, "..", "catalog");
+  assert.match(unitOf(def.home), new RegExp(`^Environment=GATEWAY_CATALOG_PATH=${path.join(catalogDir, "catalog.json")}$`, "m"));
+  assert.match(unitOf(def.home), new RegExp(`^Environment=GATEWAY_UTILITY_PATH=${path.join(catalogDir, "utility.json")}$`, "m"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-node-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const [cat, util] = ["node.catalog.json", "node.utility.json"].map(n => path.join(dir, n));
+  fs.writeFileSync(cat, "{}");
+  fs.writeFileSync(util, "{}");
+  const f = fixture(t, { envExtra: `INFERENCE_ROUTER_CATALOG_FILE=${cat}\nINFERENCE_ROUTER_UTILITY_FILE=${util}\n` });
+  const pre = run(["--preflight", "--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
+  assert.equal(pre.code, 0, pre.err);
+  assert.match(pre.out, new RegExp(`^catalog ${cat}$`, "m"));
+  assert.match(pre.out, new RegExp(`^utility ${util}$`, "m"));
+  for (let i = 0; i < 2; i++) assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  assert.match(unitOf(f.home), new RegExp(`^Environment=GATEWAY_CATALOG_PATH=${cat}$`, "m"));
+  assert.match(unitOf(f.home), new RegExp(`^Environment=GATEWAY_UTILITY_PATH=${util}$`, "m"));
+  // A rollback generation runs the same unit template, so it reads the same node files.
+  const rb = run(["--rollback", "--home", f.home, "--env-file", f.env]);
+  assert.equal(rb.code, 0, rb.err);
+  assert.match(unitOf(f.home), new RegExp(`^Environment=GATEWAY_UTILITY_PATH=${util}$`, "m"));
+  const g = fixture(t, { envExtra: `INFERENCE_ROUTER_UTILITY_FILE=${path.join(dir, "missing.json")}\n` });
+  const bad = run(["--home", g.home, "--env-file", g.env, "--rust-bin", g.bin]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /INFERENCE_ROUTER_UTILITY_FILE file not found/);
+  assert.ok(!fs.existsSync(path.join(lib(g.home), "current")));
+});

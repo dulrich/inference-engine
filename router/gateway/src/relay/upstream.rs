@@ -112,6 +112,9 @@ pub(crate) fn upstream_url(c: &Candidate, route: Route) -> Option<String> {
     };
     Some(match (c.leg, route) {
         (_, Route::Systemone) => format!("{base}/systemone"),
+        // Utility legs: the local OpenAI-kind provider's base already ends in `/v1`.
+        (_, Route::Embeddings) => format!("{base}/embeddings"),
+        (_, Route::Rerank) => format!("{base}/rerank"),
         (Leg::OpenAiChat, _) => format!("{base}/chat/completions"),
         (_, Route::CountTokens) => format!("{v1}/messages/count_tokens"),
         (Leg::LocalMessages, _) => format!("{base}/messages"),

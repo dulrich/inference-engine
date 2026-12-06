@@ -11,7 +11,7 @@ import test from "node:test";
 
 const INSTALL = path.join(import.meta.dirname, "..", "install.sh");
 
-function fixture(t, { providers, envExtra = "", extra = {} } = {}) {
+function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog", "utility"] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cfg = path.join(dir, "node.gateway.config.json");
@@ -21,8 +21,16 @@ function fixture(t, { providers, envExtra = "", extra = {} } = {}) {
     { name: "codex-a", type: "anthropic", apiKeyEnv: "K", baseurl: "http://host.docker.internal:4877/codex-a" },
     { name: "loop", type: "anthropic", baseurl: "http://127.0.0.1:9999" },
   ] }));
+  // Fixture catalog and utility files, selected through the env file (`select`), so a successful
+  // install never depends on router/catalog/ defaults (catalog.json is stripped from the public tree).
+  let selectors = "";
+  for (const kind of select) {
+    const file = path.join(dir, `node.${kind}.json`);
+    fs.writeFileSync(file, JSON.stringify({ schema: `model-${kind}-v1`, providers: {} }));
+    selectors += `INFERENCE_ROUTER_${kind.toUpperCase()}_FILE=${file}\n`;
+  }
   const env = path.join(dir, "inference-router.env");
-  fs.writeFileSync(env, `INFERENCE_ROUTER_GATEWAY_KEY=gk\nINFERENCE_ROUTER_CONFIG_FILE=${cfg}\n${envExtra}`);
+  fs.writeFileSync(env, `INFERENCE_ROUTER_GATEWAY_KEY=gk\nINFERENCE_ROUTER_CONFIG_FILE=${cfg}\n${selectors}${envExtra}`);
   const bin = path.join(dir, "stub-router");
   fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const home = path.join(dir, "home");
@@ -118,11 +126,19 @@ test("generations: current/previous pointers, prune keeps two, --rollback reuses
 
 test("catalog and utility files: per-node selectors, else the router/catalog defaults; rollback keeps them", t => {
   const unitOf = home => fs.readFileSync(path.join(units(home), "inference-router@.service"), "utf8");
-  const def = fixture(t);
-  assert.equal(run(["--home", def.home, "--env-file", def.env, "--rust-bin", def.bin]).code, 0);
+  // Default selection, one file kind at a time (the other selected by fixture): the unselected
+  // kind resolves to its router/catalog/ default. The default file is operator data that may be
+  // absent (catalog.json is stripped from the public tree), so the selection is proven either by
+  // the preflight line naming the default path or by the not-found error naming that same path.
   const catalogDir = path.join(import.meta.dirname, "..", "catalog");
-  assert.match(unitOf(def.home), new RegExp(`^Environment=GATEWAY_CATALOG_PATH=${path.join(catalogDir, "catalog.json")}$`, "m"));
-  assert.match(unitOf(def.home), new RegExp(`^Environment=GATEWAY_UTILITY_PATH=${path.join(catalogDir, "utility.json")}$`, "m"));
+  for (const [kind, other] of [["catalog", "utility"], ["utility", "catalog"]]) {
+    const def = fixture(t, { select: [other] });
+    const want = path.join(catalogDir, `${kind}.json`);
+    const pre = run(["--preflight", "--home", def.home, "--env-file", def.env]);
+    if (pre.code === 0) assert.match(pre.out, new RegExp(`^${kind} +${want}$`, "m"));
+    else assert.match(pre.err, new RegExp(`INFERENCE_ROUTER_${kind.toUpperCase()}_FILE file not found: ${want}$`, "m"));
+    assert.equal(pre.code === 0, fs.existsSync(want), pre.err);
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-node-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const [cat, util] = ["node.catalog.json", "node.utility.json"].map(n => path.join(dir, n));

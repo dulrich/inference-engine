@@ -294,6 +294,100 @@ async fn utility_reload_swaps_good_and_keeps_last_good_on_bad() {
     assert_eq!(n.holder.error(), None);
 }
 
+/// The catalog + utility pair reloads as one (SR-2): a step that would make the pair invalid
+/// keeps the last good pair live, whichever file changed.
+#[tokio::test]
+async fn pair_reload_is_atomic_and_keeps_the_last_good_pair() {
+    let up = stub().await;
+    let n = node(&up, Some(&default_utility()), &[]).await;
+    let (cpath, upath) = (n.dir.join("catalog.json"), n.dir.join("utility.json"));
+    let ids = |h: &catalog::Holder| -> (Vec<String>, Vec<String>) {
+        let s = h.snapshot();
+        (
+            s.providers.iter().flat_map(|p| p.models.clone()).collect(),
+            s.utility
+                .entries
+                .iter()
+                .map(|(_, e)| e.id.clone())
+                .collect(),
+        )
+    };
+    let health = || async {
+        let r = reqwest::get(format!("{}/health", n.url)).await.unwrap();
+        serde_json::from_str::<Value>(&r.text().await.unwrap()).unwrap()
+    };
+    let good = ids(&n.holder);
+    let rev = n.holder.snapshot().revision.clone();
+    let colliding = json!({"schema": "model-catalog-v1", "providers": {
+        "claude-local": {"models": [{"id": "qwen"}, {"id": "emb"}]},
+        "anthropic": {"models": [{"id": "claude-x"}]}
+    }})
+    .to_string();
+    // A catalog edit adding a chat id that collides with a live utility id: rejected.
+    std::fs::write(&cpath, &colliding).unwrap();
+    n.holder.poll_once();
+    assert_eq!(ids(&n.holder), good);
+    assert_eq!(n.holder.snapshot().revision, rev);
+    let h = health().await;
+    assert_eq!(h["status"], "ok", "{h}");
+    assert_eq!(h["catalogRevision"], json!(rev), "{h}");
+    assert!(
+        h["catalogError"]
+            .as_str()
+            .unwrap()
+            .contains("already a catalog chat id"),
+        "{h}"
+    );
+    // The same rejected pair is not re-checked; the error stays.
+    n.holder.poll_once();
+    assert!(n.holder.error().is_some());
+    // The pair edited together (utility drops the colliding id): one swap, both live.
+    std::fs::write(
+        &upath,
+        utility_json(json!([{"id": "rr", "kind": "rerank"}])),
+    )
+    .unwrap();
+    n.holder.poll_once();
+    assert_eq!(n.holder.error(), None);
+    let (chat, util) = ids(&n.holder);
+    assert!(chat.contains(&"emb".to_string()), "{chat:?}");
+    assert_eq!(util, ["rr"]);
+    assert_ne!(n.holder.snapshot().revision, rev);
+    let rev2 = n.holder.snapshot().revision.clone();
+    // A utility edit valid against the live catalog goes live; the catalog revision is unchanged.
+    std::fs::write(
+        &upath,
+        utility_json(json!([{"id": "rr2", "kind": "rerank"}])),
+    )
+    .unwrap();
+    n.holder.poll_once();
+    assert_eq!(n.holder.error(), None);
+    assert_eq!(ids(&n.holder).1, ["rr2"]);
+    assert_eq!(n.holder.snapshot().revision, rev2);
+    // A read error on either file is a rejection; the last good pair stays live.
+    let live = ids(&n.holder);
+    std::fs::remove_file(&upath).unwrap();
+    n.holder.poll_once();
+    assert!(n.holder.error().unwrap().contains("read utility"));
+    assert_eq!(ids(&n.holder), live);
+    std::fs::write(
+        &upath,
+        utility_json(json!([{"id": "rr2", "kind": "rerank"}])),
+    )
+    .unwrap();
+    let cat_text = std::fs::read(&cpath).unwrap();
+    std::fs::remove_file(&cpath).unwrap();
+    n.holder.poll_once();
+    assert!(n.holder.error().unwrap().contains("read catalog"));
+    assert_eq!(ids(&n.holder), live);
+    // The files return to the live good pair: the error clears without a swap.
+    std::fs::write(&cpath, cat_text).unwrap();
+    n.holder.poll_once();
+    assert_eq!(n.holder.error(), None);
+    assert_eq!(ids(&n.holder), live);
+    assert_eq!(health().await["catalogError"], Value::Null);
+}
+
 #[tokio::test]
 async fn telemetry_records_the_route_without_body_content() {
     let up = stub().await;

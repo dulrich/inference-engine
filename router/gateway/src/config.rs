@@ -337,8 +337,43 @@ pub fn load(env: Env) -> Result<Settings, String> {
 
 fn read_file(env: Env) -> Result<Value, String> {
     let path = read_str(env("GATEWAY_CONFIG_PATH")).unwrap_or_else(|| "gateway.config.json".into());
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+    read_path(&path)
+}
+
+fn read_path(path: &str) -> Result<Value, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("parse {path}: {e}"))
+}
+
+/// `--check-config`: parse the config at `path` against a placeholder environment, never the
+/// process environment or an env file. Every credential variable the config names (the gateway
+/// keys `AUTH_STATIC_API_KEYS`/`INFERENCE_ROUTER_GATEWAY_KEY`, each provider's `apiKeyEnv`, each
+/// peer's `outboundKeyEnv`/`inboundKeyEnv`) resolves to a distinct placeholder
+/// `placeholder-<NAME>`; every other variable (`PORT`, timeouts, …) is unset, so file defaults
+/// apply. A credential the config needs but does not name still fails.
+pub fn check_file(path: &str) -> Result<Settings, String> {
+    let raw = read_path(path)?;
+    let mut names: Vec<String> = vec!["AUTH_STATIC_API_KEYS".into(), GATEWAY_KEY_ENV.into()];
+    let named = |list: &str, field: &str| -> Vec<String> {
+        raw.get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get(field).and_then(Value::as_str))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    names.extend(named("providers", "apiKeyEnv"));
+    names.extend(named("peers", "outboundKeyEnv"));
+    names.extend(named("peers", "inboundKeyEnv"));
+    let env = move |k: &str| {
+        names
+            .iter()
+            .any(|n| n == k)
+            .then(|| format!("placeholder-{k}"))
+    };
+    from_json(&raw, &env).map_err(|e| format!("{path}: {e}"))
 }
 
 #[cfg(test)]

@@ -152,6 +152,19 @@ pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
     state_with(settings, Arc::new(holder), tel)
 }
 
+/// `inference-router --check-config`: the static validation `serve` runs before it builds any
+/// `AppState`, reloader or telemetry sink — the config against a placeholder credential
+/// environment (`config::check_file`), then the catalog + utility pair against it
+/// (`catalog::load_pair`). Binds nothing; reads only the three named files.
+pub fn check_config(
+    config: &str,
+    catalog_path: &std::path::Path,
+    utility: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let settings = crate::config::check_file(config)?;
+    catalog::load_pair(&settings.providers, catalog_path, utility).map(|_| ())
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     let limit = state.settings.body_limit;
     Router::new()

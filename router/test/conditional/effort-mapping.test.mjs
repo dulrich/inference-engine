@@ -2,7 +2,7 @@
 // `bun test router/test/*.test.mjs` glob, because every probe loads the LOCAL_EFFORT slot's model
 // on the GPU tier (plans/test-qwen-load-minimization.md). Trigger surface (router/AGENTS.md "Gates"
 // trigger table): `router/gateway/src/local_leg.rs` effort handling; `effortKwargs` in
-// router/catalog/catalog.json; the LOCAL_EFFORT slot model's template or recipe changes in
+// the node catalog (router/catalog/catalog.json or router/nodes/*.catalog.json); the LOCAL_EFFORT slot model's template or recipe changes in
 // llama/config.yaml; this file. Run with EFFORT_MAPPING_LOCAL=1;
 // without it the file registers one failing test naming the variable (never skip).
 //
@@ -50,6 +50,11 @@
 // router/gateway/tests/local_leg.rs
 // (`uses_the_exact_xhigh_and_max_rows_when_the_model_declares_them`,
 // `derives_max_and_xhigh_as_their_own_levels_case_and_whitespace_insensitively`) (audit M2).
+// This live check is a TEMPLATE SMOKE: its same-length (one count class) limit above is accepted
+// (plan tn-review-federation-contract-diet WP-R3). Per-level delivery of row[level], the xhigh/max
+// -> high fallback, the missing-row no-op and caller-key precedence are owned offline by
+// router/test/node-pairs.test.mjs (every installable node triple, through a recording stub) and
+// router/gateway/tests/local_leg.rs. The catalog read here is the node's own (nodeCatalogFile below).
 // Whether the model actually FOLLOWS the ladder (medium thinks longer than low) is not gated: the
 // live generation gate that tried flaked on identical code and was retired (router/AGENTS.md 0007).
 //
@@ -75,7 +80,18 @@ import test from "node:test";
 
 const OPT_IN = process.env.EFFORT_MAPPING_LOCAL === "1";
 const UPSTREAM_URL = (process.env.LLAMA_UPSTREAM_URL || "http://127.0.0.1:4811").replace(/\/$/, "");
-const CATALOG_FILE = new URL("../../catalog/catalog.json", import.meta.url);
+// The node's catalog, by smoke-lib.sh's rule (smoke_discover): $SMOKE_CATALOG_FILE, else the installed
+// user unit's GATEWAY_CATALOG_PATH (under $SMOKE_INSTALL_HOME, default $HOME), else router/catalog/catalog.json.
+function nodeCatalogFile() {
+  if (process.env.SMOKE_CATALOG_FILE) return process.env.SMOKE_CATALOG_FILE;
+  const home = process.env.SMOKE_INSTALL_HOME || process.env.HOME || "";
+  let unit = "";
+  try { unit = fs.readFileSync(`${home}/.config/systemd/user/inference-router@.service`, "utf8"); } catch { /* not installed */ }
+  const hits = [...unit.matchAll(/^Environment=GATEWAY_CATALOG_PATH=(.*)$/gm)];
+  const fromUnit = hits.at(-1)?.[1]?.trim();
+  return fromUnit || new URL("../../catalog/catalog.json", import.meta.url).pathname;
+}
+const CATALOG_FILE = nodeCatalogFile();
 const REQUEST_TIMEOUT_MS = 120000;
 
 const SYSTEM = "Be brief.";
@@ -203,7 +219,7 @@ async function routerOccupancy(extra, label) {
 
 reg("catalog: the LOCAL_EFFORT slot's effortKwargs row exists and has the shape the cases need", () => {
   assert.ok(LOCAL_EFFORT[UPSTREAM_MODEL],
-    `slot LOCAL_EFFORT=${UPSTREAM_MODEL} has no effortKwargs row in router/catalog/catalog.json claude-local `
+    `slot LOCAL_EFFORT=${UPSTREAM_MODEL} has no effortKwargs row in ${CATALOG_FILE} claude-local `
     + `(rows: ${JSON.stringify(EFFORT_MODELS)}) — edit LOCAL_EFFORT in test-slots.json`);
   const row = LOCAL_EFFORT[UPSTREAM_MODEL];
   for (const level of LEVELS) {

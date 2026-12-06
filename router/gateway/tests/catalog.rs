@@ -243,6 +243,125 @@ fn check_catalog_exit_codes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn utility_file(dir: &Path, ids: &[&str]) -> std::path::PathBuf {
+    let models: Vec<Value> = ids
+        .iter()
+        .map(|i| json!({"id": i, "kind": "embedding"}))
+        .collect();
+    let p = dir.join(format!("utility-{}.json", ids.join("-")));
+    std::fs::write(
+        &p,
+        json!({"schema": "model-utility-v1", "providers": {"claude-local": {"models": models}}})
+            .to_string(),
+    )
+    .unwrap();
+    p
+}
+
+/// A chat id of the committed fixture catalog's `claude-local` provider (read, not pinned).
+fn fixture_chat_id(committed: &Path) -> String {
+    let v: Value = serde_json::from_slice(&std::fs::read(committed).unwrap()).unwrap();
+    v["providers"]["claude-local"]["models"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn check_catalog_validates_against_the_utility_selection() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let committed = root.join("test/fixtures/catalog.router.fixture.json");
+    let dir = tmpdir("check-u");
+    let good = utility_file(&dir, &["emb-only"]);
+    let clash = utility_file(&dir, &[&fixture_chat_id(&committed)]);
+    let run = |utility: Option<&Path>| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_inference-router"));
+        c.arg("check-catalog").arg(&committed).env_clear().env(
+            "GATEWAY_CONFIG_PATH",
+            root.join("test/fixtures/gateway.config.fixture.json"),
+        );
+        if let Some(u) = utility {
+            c.env("GATEWAY_UTILITY_PATH", u);
+        }
+        c.output().unwrap()
+    };
+    let expected = catalog::revision(&std::fs::read(&committed).unwrap());
+    // Unset (catalog only), set-empty (no utility file) and a valid utility: same stdout.
+    for out in [run(None), run(Some(Path::new(""))), run(Some(&good))] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+    let out = run(Some(&clash));
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already a catalog chat id"));
+    let out = run(Some(&dir.join("absent.json")));
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("read utility"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_config_validates_the_triple_without_binding() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let config = root.join("test/fixtures/gateway.config.fixture.json");
+    let committed = root.join("test/fixtures/catalog.router.fixture.json");
+    let dir = tmpdir("check-config");
+    let good = utility_file(&dir, &["emb-only"]);
+    let clash = utility_file(&dir, &[&fixture_chat_id(&committed)]);
+    let run = |config: &Path, utility: &Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_inference-router"))
+            .arg("--check-config")
+            .arg("--config")
+            .arg(config)
+            .arg("--catalog")
+            .arg(&committed)
+            .arg("--utility")
+            .arg(utility)
+            // No credential and no port: the placeholder environment supplies the keys, and
+            // PORT names the fixture's own port, which must stay unbound.
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let ok = |o: &std::process::Output| {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    ok(&run(&config, Path::new("")));
+    ok(&run(&config, &good));
+    let fail = |o: std::process::Output, want: &str| {
+        assert_eq!(o.status.code(), Some(1));
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(e.contains(want), "{want}: {e}");
+    };
+    fail(run(&config, &clash), "already a catalog chat id");
+    fail(run(&config, &dir.join("absent.json")), "read utility");
+    fail(run(&dir.join("absent.json"), &good), "read ");
+    let bad_schema = dir.join("bad-schema.json");
+    std::fs::write(
+        &bad_schema,
+        r#"{"schema":"model-utility-v0","providers":{}}"#,
+    )
+    .unwrap();
+    fail(run(&config, &bad_schema), "schema");
+    // A credential the config needs but names no variable for.
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    raw["peers"] = json!([{"name": "p", "baseurl": "http://127.0.0.1:1", "outboundKeyEnv": "",
+        "inboundKeyEnv": "IN"}]);
+    let no_env = dir.join("no-env.json");
+    std::fs::write(&no_env, raw.to_string()).unwrap();
+    fail(run(&no_env, &good), "name environment variables");
+    // Named peer key variables resolve to distinct placeholders, never the gateway key's.
+    raw["peers"][0]["outboundKeyEnv"] = json!("OUT");
+    std::fs::write(&no_env, raw.to_string()).unwrap();
+    ok(&run(&no_env, &good));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn shutdown_trigger_lets_serve_return_and_finishes_idle_cleanly() {
     let dir = tmpdir("shutdown");

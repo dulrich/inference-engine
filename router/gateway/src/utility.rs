@@ -247,17 +247,4 @@ mod tests {
             assert!(e.contains(want), "{want}: {e}");
         }
     }
-
-    #[test]
-    fn shipped_utility_file_loads() {
-        // Shape only (root gate 6): the shipped default parses against the shipped config and
-        // catalog, never which ids it declares.
-        let config = include_str!("../../gateway.config.json");
-        let env = |k: &str| (k == "AUTH_STATIC_API_KEYS").then(|| "gk".to_string());
-        let s = from_json(&serde_json::from_str(config).unwrap(), &env).unwrap();
-        let cat = include_str!("../../catalog/catalog.json");
-        let cat = crate::catalog::check(&s.providers, cat.as_bytes()).unwrap();
-        let u = include_str!("../../catalog/utility.json");
-        check(&s.providers, &cat.providers, u.as_bytes()).unwrap();
-    }
 }

@@ -6,6 +6,7 @@ All notable changes to the inference-engine `router` component, released as `rou
 
 - Routing: one id classifier decides both whether this node declares a model id and what the local answer is (plan `tn-review-federation-contract-diet` WP-R1). Which requests stay local and which go to a peer is unchanged. A bare id that only a non-default provider declares still gets its `model_resolution` 400, and the message now names the `provider/model` form that routes it. Peer advertisements match the provider prefix case-insensitively.
 - Internal: `relay.rs` split into `relay/{tap,reply,admit}.rs`, `federation.rs` and `listing.rs`, and the gateway tests share one harness (plan `tn-review-federation-contract-diet` WP-R2). No behaviour change. The federation cells of `smoke-router.sh` moved to the new `smoke-federation.sh`, which `smoke-router.sh --federation` calls once with its baseline results; the CLI is unchanged.
+- Catalog reload: the catalog and utility files reload as one pair with one status, so a catalog edit that collides with a live utility id is rejected and the last good pair stays live (plan `tn-review-federation-contract-diet` WP-R3). `check-catalog` also validates against `GATEWAY_UTILITY_PATH` when it is set and non-empty. New `inference-router --check-config [--config P --catalog P --utility P]` validates a whole config, catalog and utility triple against a placeholder credential environment, without binding a port or starting telemetry.
 
 ## 0.4.0 — 2026-12-06
 

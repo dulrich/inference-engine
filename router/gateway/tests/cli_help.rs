@@ -13,6 +13,7 @@ fn help_prints_usage_and_touches_nothing() {
         &["serve", "--help"][..],
         &["healthcheck", "--help"][..],
         &["check-catalog", "--help"][..],
+        &["--check-config", "--help"][..],
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_inference-router"))
             .args(args)

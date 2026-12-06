@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -279,12 +279,6 @@ pub fn path_from_env(env: Env) -> PathBuf {
         .into()
 }
 
-/// Read + check one file (startup and `check-catalog`).
-pub fn load_file(static_providers: &[Arc<Provider>], path: &PathBuf) -> Result<Catalog, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("read catalog {}: {e}", path.display()))?;
-    check(static_providers, &bytes).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 // ---------------------------------------------------------------- the id classifier
 
 /// `requested` is `provider/model` with a case-folded provider prefix (the one prefix
@@ -540,22 +534,65 @@ impl Catalog {
 struct Status {
     /// The current rejection reason (`/health` `catalogError`).
     error: Option<String>,
-    /// The last rejected revision (or read error), so a bad file is checked and logged once.
+    /// The last rejected pair revision (or read error), so a bad pair is checked and logged once.
     rejected: Option<String>,
 }
 
-/// The live catalog holder: an atomically swapped `Arc<Catalog>` plus the reload status.
+/// Check a catalog + optional utility pair together: the catalog first, then the utility
+/// declaration against that catalog's chat ids (`utility::check`'s collision rule). The one
+/// validation behind startup, the reload step, `check-catalog` and `--check-config`.
+pub fn check_pair(
+    static_providers: &[Arc<Provider>],
+    catalog: &[u8],
+    utility: Option<&[u8]>,
+) -> Result<Catalog, String> {
+    let mut cat = check(static_providers, catalog)?;
+    if let Some(u) = utility {
+        cat.utility = crate::utility::check(static_providers, &cat.providers, u)?;
+    }
+    Ok(cat)
+}
+
+/// The pair's bytes, read from the selected files (a read error names the file).
+type PairBytes = (Vec<u8>, Option<Vec<u8>>);
+
+fn read_pair(path: &Path, utility: Option<&Path>) -> Result<PairBytes, String> {
+    let c = std::fs::read(path).map_err(|e| format!("read catalog {}: {e}", path.display()))?;
+    let u = match utility {
+        Some(u) => Some(crate::utility::read(&u.to_path_buf())?),
+        None => None,
+    };
+    Ok((c, u))
+}
+
+/// Read + check a pair from files, errors prefixed with the offending file (startup,
+/// `check-catalog`, `--check-config`).
+pub fn load_pair(
+    static_providers: &[Arc<Provider>],
+    path: &Path,
+    utility: Option<&Path>,
+) -> Result<Catalog, String> {
+    let (c, u) = read_pair(path, utility)?;
+    let mut cat = check(static_providers, &c).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let (Some(up), Some(ub)) = (utility, u) {
+        cat.utility = crate::utility::check(static_providers, &cat.providers, &ub)
+            .map_err(|e| format!("{} (against {}): {e}", up.display(), path.display()))?;
+    }
+    Ok(cat)
+}
+
+/// The live catalog holder: an atomically swapped `Arc<Catalog>` (the catalog + utility pair)
+/// plus the one reload status.
 pub struct Holder {
     current: RwLock<Arc<Catalog>>,
     status: Mutex<Status>,
     static_providers: Vec<Arc<Provider>>,
     path: Option<PathBuf>,
     utility_path: Option<PathBuf>,
-    utility_status: Mutex<Status>,
 }
 
 impl Holder {
-    /// A holder that reloads from `path` (see `spawn_reloader`).
+    /// A holder that reloads the catalog from `path` (no utility file; see `spawn_reloader`).
     pub fn new(
         static_providers: Vec<Arc<Provider>>,
         initial: Catalog,
@@ -567,36 +604,25 @@ impl Holder {
             static_providers,
             path,
             utility_path: None,
-            utility_status: Mutex::default(),
         }
     }
 
     /// Startup load: a missing or invalid catalog is a fatal error.
     pub fn load(static_providers: Vec<Arc<Provider>>, path: PathBuf) -> Result<Self, String> {
-        let initial = load_file(&static_providers, &path)?;
-        Ok(Self::new(static_providers, initial, Some(path)))
+        Self::load_with_utility(static_providers, path, None)
     }
 
-    /// Startup load with an optional utility file: missing or invalid is fatal, as for the
-    /// catalog. `None` = no utility ids, nothing read or polled.
+    /// Startup load of the pair: a missing or invalid catalog or utility file is fatal. `None` =
+    /// no utility ids, nothing read or polled for it.
     pub fn load_with_utility(
         static_providers: Vec<Arc<Provider>>,
         path: PathBuf,
         utility_path: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let mut initial = load_file(&static_providers, &path)?;
-        if let Some(u) = &utility_path {
-            let bytes = crate::utility::read(u)?;
-            initial.utility = crate::utility::check(&static_providers, &initial.providers, &bytes)
-                .map_err(|e| format!("{}: {e}", u.display()))?;
-        }
-        Ok(Self::new(static_providers, initial, Some(path)).with_utility_path(utility_path))
-    }
-
-    /// Also poll `utility_path` (its initial content is the caller's `initial.utility`).
-    pub fn with_utility_path(mut self, utility_path: Option<PathBuf>) -> Self {
-        self.utility_path = utility_path;
-        self
+        let initial = load_pair(&static_providers, &path, utility_path.as_deref())?;
+        let mut h = Self::new(static_providers, initial, Some(path));
+        h.utility_path = utility_path;
+        Ok(h)
     }
 
     /// The per-request snapshot: clone once at request entry.
@@ -607,10 +633,9 @@ impl Holder {
         }
     }
 
-    /// The catalog rejection, else the utility rejection (`/health` `catalogError`).
+    /// The pair's rejection reason (`/health` `catalogError`).
     pub fn error(&self) -> Option<String> {
-        let get = |m: &Mutex<Status>| m.lock().map(|s| s.error.clone()).unwrap_or(None);
-        get(&self.status).or_else(|| get(&self.utility_status))
+        self.status.lock().map(|s| s.error.clone()).unwrap_or(None)
     }
 
     fn swap(&self, next: Catalog) {
@@ -621,25 +646,22 @@ impl Holder {
         }
     }
 
-    /// One reload step: re-read the file; swap on a new valid revision; on an invalid one keep
-    /// the last good catalog, set `catalogError`, and log once per distinct revision.
+    /// One reload step over the pair: re-read the catalog and utility files, check them together
+    /// and swap only when the pair is valid. An invalid pair or a read error on either file keeps
+    /// the last good pair live, sets `catalogError`, and logs once per distinct pair revision
+    /// (`<catalog revision>+<utility revision, or ->`). `Catalog.revision` stays the catalog
+    /// file's own byte revision.
     pub fn poll_once(&self) {
-        self.poll_catalog();
-        self.poll_utility();
-    }
-
-    fn poll_catalog(&self) {
         let Some(path) = &self.path else { return };
         let Ok(mut st) = self.status.lock() else {
             return;
         };
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) => {
-                let reason = format!("read catalog {}: {e}", path.display());
+        let (cbytes, ubytes) = match read_pair(path, self.utility_path.as_deref()) {
+            Ok(p) => p,
+            Err(reason) => {
                 if st.rejected.as_deref() != Some(reason.as_str()) {
                     eprintln!(
-                        "inference-router: catalog reload rejected, last good stays live: {reason}"
+                        "inference-router: catalog reload rejected, last good pair stays live: {reason}"
                     );
                     st.rejected = Some(reason.clone());
                 }
@@ -647,88 +669,39 @@ impl Holder {
                 return;
             }
         };
-        let rev = revision(&bytes);
-        if rev == self.snapshot().revision {
-            st.error = None;
-            st.rejected = None;
-            return;
-        }
-        if st.rejected.as_deref() == Some(rev.as_str()) {
-            return;
-        }
-        match check(&self.static_providers, &bytes) {
-            Ok(mut next) => {
-                eprintln!("inference-router: catalog revision {rev} live");
-                next.utility = self.snapshot().utility.clone();
-                self.swap(next);
-                st.error = None;
-                st.rejected = None;
-            }
-            Err(reason) => {
-                eprintln!(
-                    "inference-router: catalog revision {rev} rejected, last good stays live: {reason}"
-                );
-                st.error = Some(reason);
-                st.rejected = Some(rev);
-            }
-        }
-    }
-
-    /// The utility half of a reload step, same discipline: swap on a new valid revision (checked
-    /// against the live catalog), else keep the last good declaration and log once per revision.
-    fn poll_utility(&self) {
-        let Some(path) = &self.utility_path else {
-            return;
-        };
-        let Ok(mut st) = self.utility_status.lock() else {
-            return;
-        };
-        let bytes = match crate::utility::read(path) {
-            Ok(b) => b,
-            Err(reason) => {
-                if st.rejected.as_deref() != Some(reason.as_str()) {
-                    eprintln!(
-                        "inference-router: utility reload rejected, last good stays live: {reason}"
-                    );
-                    st.rejected = Some(reason.clone());
-                }
-                st.error = Some(reason);
-                return;
-            }
-        };
-        let rev = revision(&bytes);
+        let crev = revision(&cbytes);
+        let urev = ubytes.as_deref().map(revision);
         let cur = self.snapshot();
-        if cur.utility.revision.as_deref() == Some(rev.as_str()) {
+        if cur.revision == crev && cur.utility.revision == urev {
             st.error = None;
             st.rejected = None;
             return;
         }
-        if st.rejected.as_deref() == Some(rev.as_str()) {
+        let pair = format!("{crev}+{}", urev.as_deref().unwrap_or("-"));
+        if st.rejected.as_deref() == Some(pair.as_str()) {
             return;
         }
-        match crate::utility::check(&self.static_providers, &cur.providers, &bytes) {
-            Ok(u) => {
-                eprintln!("inference-router: utility revision {rev} live");
-                let mut next = Catalog::clone(&cur);
-                next.utility = u;
+        match check_pair(&self.static_providers, &cbytes, ubytes.as_deref()) {
+            Ok(next) => {
+                eprintln!("inference-router: catalog pair {pair} live");
                 self.swap(next);
                 st.error = None;
                 st.rejected = None;
             }
             Err(reason) => {
                 eprintln!(
-                    "inference-router: utility revision {rev} rejected, last good stays live: {reason}"
+                    "inference-router: catalog pair {pair} rejected, last good pair stays live: {reason}"
                 );
                 st.error = Some(reason);
-                st.rejected = Some(rev);
+                st.rejected = Some(pair);
             }
         }
     }
 
-    /// Poll the catalog and utility files every `interval` (no-op without either path). Must run inside a tokio
+    /// Run `poll_once` every `interval` (no-op without a catalog path). Must run inside a tokio
     /// runtime.
     pub fn spawn_reloader(self: &Arc<Self>, interval: Duration) {
-        if self.path.is_none() && self.utility_path.is_none() {
+        if self.path.is_none() {
             return;
         }
         let me = Arc::downgrade(self);
@@ -835,7 +808,7 @@ mod tests {
         let cat = check(&s.providers, CATALOG.as_bytes()).unwrap();
         // Invariants only, never live catalog visibility (precedent 04a0511): every committed
         // exposure record parses, and no exposure key is a provider model -- the set both routing
-        // and `/v1/models` (`relay::models`, `provider/model`) are built from.
+        // and `/v1/models` (`listing::models`, `provider/model`) are built from.
         let raw: Value = serde_json::from_str(CATALOG).unwrap();
         let raw_len = raw["exposures"].as_object().map_or(0, |m| m.len());
         assert_eq!(cat.exposures.len(), raw_len);

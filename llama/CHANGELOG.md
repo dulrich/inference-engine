@@ -2,7 +2,7 @@
 
 All notable changes to the inference-engine `llama` component, released as `llama-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.3.0 — 2026-12-06
 
 - Retired six aliases from serving (plan `qwen4-serve-retire-gemma` WP-6, user-directed): `qwen36-a3b`, `qwen38-27b-iq3s`, `qwen38-27b-iq3s-off`, `qwen38-27b-iq3s-low`, `qwen38-27b-iq3s-medium` and `qwen38-27b-iq3s-high`. This is a removal: their model entries, matrix vars and solo sets are removed, requests for those names now fail, and each name is tombstoned in the consumer registry (reserved forever, never reused). The replacement alias is `qwen4-35b-a3b-iq2xxs-kvq8`; the weights stay in the model store. The alias contract text now states the tombstone rule: a retirement is a user-directed removal from serving, recorded as a TOMBSTONE row.
 - New alias `qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3): Qwen4-35B-A3B UD-IQ2_XXS on Vulkan with the BF16 vision projector on the GPU, `-c 131072`, q8_0 KV, `-fa on`, `--image-min-tokens 1024`, the per-layer token embedding on CPU through mmap, no MTP. It is resident beside `bge-m3`, `bge-reranker-v2` and `bge-small` in the new set `q4_retrieval`, admitted by the headless fit gate on 2026-12-06: deepest request 124,504 prompt tokens with 21 image requests around it, minimum free VRAM 600 MiB against the 512 MiB floor.

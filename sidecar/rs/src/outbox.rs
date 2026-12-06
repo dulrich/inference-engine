@@ -130,6 +130,7 @@ pub fn prune(log_dir: &Path, now_ms: f64, older_than_ms: f64) -> std::io::Result
 pub struct OutboxWriter {
     path: String,
     log_dir: Option<PathBuf>,
+    no_prune: bool,
 }
 
 impl OutboxWriter {
@@ -137,7 +138,16 @@ impl OutboxWriter {
         Self {
             path: path.to_string(),
             log_dir: None,
+            no_prune: false,
         }
+    }
+
+    /// Disables the random retention prune: a deterministic seam for tests that write
+    /// fixed-date rows, which retention would otherwise delete once they age past it.
+    #[must_use]
+    pub fn without_prune(mut self) -> Self {
+        self.no_prune = true;
+        self
     }
 
     pub fn path(&self) -> &str {
@@ -210,7 +220,7 @@ impl OutboxWriter {
         let draw = crate::sidecar::random_bytes(8)
             .ok()
             .map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
-        if draw.is_some_and(|d| d % PRUNE_ODDS == 0) {
+        if !self.no_prune && draw.is_some_and(|d| d % PRUNE_ODDS == 0) {
             let _ = prune(&log_dir, crate::logging::now_ms(), PRUNE_AFTER_MS);
         }
         Some(file)

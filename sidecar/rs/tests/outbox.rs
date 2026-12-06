@@ -34,7 +34,8 @@ fn rows_are_byte_identical_to_context_control_serialize_row_in_0600_day_files() 
     let _ = std::fs::remove_dir_all(&dir);
     let file = dir.join("outbox").join("events.db");
     let file_s = file.to_string_lossy().into_owned();
-    let mut w = OutboxWriter::new(&file_s);
+    // fixed 2026-10 rows are past retention: a random prune would delete them mid-test
+    let mut w = OutboxWriter::new(&file_s).without_prune();
     for e in events() {
         assert!(w.record(&e).is_some());
     }

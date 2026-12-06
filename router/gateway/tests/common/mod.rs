@@ -210,10 +210,13 @@ impl Stub {
 }
 
 pub fn tmpdir(tag: &str) -> PathBuf {
+    // a per-process counter, never the clock: parallel test threads read identical
+    // nanosecond timestamps and would share (and clobber) one directory
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let p = std::env::temp_dir().join(format!(
-        "ir-test-{tag}-{}-{:?}",
+        "ir-test-{tag}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&p).unwrap();
     p

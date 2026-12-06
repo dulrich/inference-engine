@@ -1,5 +1,5 @@
 #!/bin/sh
-# Refuse to start without a CUDA device (entrypoint of the CUDA image flavour, llama/Dockerfile.cuda).
+# Refuse to start without a CUDA device (entrypoint of the CUDA image flavour, llama/Dockerfile --target cuda).
 #
 # The failure this guards against is a success that is quietly worthless: llama-server built with GGML_BACKEND_DL still starts and
 # answers every request when the CUDA backend plugin fails to load or the card is not passed through (no `--device

@@ -1,3 +1,4 @@
+# build.rs is a deliberate byte-identical copy of router/gateway/build.rs: the gateway Docker context is router/gateway/ (cannot reach sidecar/), and a shared file under router/gateway/ would sit outside this crate's build-id tool root (sidecar/), so a change there would not move codex-sidecar --build.
 [package]
 name = "codex-sidecar"
 version = "0.1.0"

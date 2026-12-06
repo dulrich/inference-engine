@@ -39,7 +39,7 @@ case "${1:-}" in --help|-h)
   exit 0;; esac
 
 # `--build`/`--version` answer the fleet build id as the first argument (later arguments belong to the exec'd command). The helper
-# is not copied into the image, where there is no checkout: `unknown` (plan fleet-build-version-gate).
+# is not copied into the image, where there is no checkout: the image's baked source commit (build arg GIT_SHA), or `unknown`.
 case "${1:-}" in --build|--version)
   _bi="$(dirname "$(readlink -f "$0")")/../scripts/lib/build-id.sh"
   if [ -r "$_bi" ]; then
@@ -47,7 +47,7 @@ case "${1:-}" in --build|--version)
     . "$_bi"
     build_flags "$0" "$1"
   fi
-  echo unknown
+  echo "${LLAMA_IMAGE_GIT_SHA:-unknown}"
   exit 0;; esac
 
 set -eu

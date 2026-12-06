@@ -1,3 +1,4 @@
+# build.rs is a deliberate byte-identical copy of sidecar/rs/build.rs: the gateway Docker context is router/gateway/ (cannot reach sidecar/), and a shared file under router/gateway/ would sit outside the sidecar build-id tool root (sidecar/).
 [package]
 name = "inference-router"
 version = "0.4.0"

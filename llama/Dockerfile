@@ -44,6 +44,15 @@
 # The same movement is what makes the libc6 pin in the runtime stage necessary — read that
 # comment before editing any apt line in this file.
 
+# CUDA target build args (global: a FROM line can only read ARGs declared before the first FROM). Used only by the
+# `cuda-build` / `cuda` stages below; the Vulkan and fork targets never read them.
+ARG UBUNTU_VERSION=22.04
+# This needs to generally match the container host's environment: driver 550.x supports at most CUDA 12.4.
+ARG CUDA_VERSION=12.4.1
+ARG GCC_VERSION=12
+ARG BASE_CUDA_DEV_CONTAINER=docker.io/nvidia/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION}
+ARG BASE_CUDA_RUN_CONTAINER=docker.io/nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION}
+
 # ── Build stage ──────────────────────────────────────────────────────────────────────────────
 FROM debian:sid-slim AS build
 
@@ -264,5 +273,106 @@ COPY --from=hip-payload fork-commit /opt/llama-hip/fork-commit
 RUN cmp /opt/llama-hip/fork-commit /usr/local/share/llama-hip/fork-commit
 USER app
 
+# Build id baked last (after every RUN, so a per-commit GIT_SHA never invalidates the apt/payload layers): the fleet view's
+# revision label and the id `--build` answers inside the image (no checkout here).
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=${GIT_SHA}
+ENV LLAMA_IMAGE_GIT_SHA=${GIT_SHA}
+
+# ── CUDA targets (`cuda-build`, `cuda`): du-host-c's GTX 1050 flavour (plan host-c-serving-tier WP-1) ─────────────
+#
+# The GPU there is a GTX 1050 (Pascal, compute capability 6.1, sm_61). Its NVIDIA driver (550.x, Debian 13 host packages)
+# tops out at CUDA 12.4, so neither upstream's stock CUDA image (CUDA 12.8) nor the Vulkan image runs on it (there is no Vulkan
+# ICD on that host). These two stages are upstream's `.devops/cuda.Dockerfile` at tag v1.1.1 reduced to the server target and
+# built with `UBUNTU_VERSION=22.04 CUDA_VERSION=12.4.1 GCC_VERSION=12 CUDA_DOCKER_ARCH=61` (the global ARG defaults at the top),
+# plus the shared `swap` stage above and `entrypoint-cuda.sh`. Until plan tn-review-federation-contract-diet WP-R7 they were a
+# separate `Dockerfile.cuda` with its own copy of the swap stage; the llama-swap pins now live only in the one `swap` stage.
+#
+# Build (context is this directory; the host's driver ceiling is why the three CUDA args are not upstream's defaults):
+#   docker build --target cuda --build-arg GIT_SHA=<commit> -t <tag> .
+#
+# Run: the card is passed as the CDI device (`--device nvidia.com/gpu=all`); the container listens on :4806 like the Vulkan
+# image and takes the llama-swap config at /app/config.yaml and the GGUF library read-only at /models.
+
+# ── CUDA build stage ───────────────────────────────────────────────────────────────────────────────
+FROM ${BASE_CUDA_DEV_CONTAINER} AS cuda-build
+
+ARG GCC_VERSION
+# Pinned to a release tag, not master, as in `Dockerfile`: bump deliberately and re-run the utility agreement check.
+ARG LLAMA_CPP_TAG=v1.1.1
+# CUDA architecture to build for: 61 is the GTX 1050 (Pascal). Upstream's default builds every architecture.
+ARG CUDA_DOCKER_ARCH=61
+
+RUN apt-get update && \
+    apt-get install -y gcc-${GCC_VERSION} g++-${GCC_VERSION} build-essential cmake python3 git ca-certificates libssl-dev libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV CC=gcc-${GCC_VERSION} CXX=g++-${GCC_VERSION} CUDAHOSTCXX=g++-${GCC_VERSION}
+
+WORKDIR /app
+RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" https://github.com/ggml-org/llama.cpp.git .
+
+# Same cmake line as upstream's cuda.Dockerfile, with the web UI left out exactly as `Dockerfile` leaves it out (nothing in the
+# fleet uses llama-server's own UI; children sit behind llama-swap): LLAMA_BUILD_UI=OFF is upstream's default and
+# LLAMA_USE_PREBUILT_UI=OFF stops the build fetching the prebuilt UI bundle.
+RUN cmake -B build -DGGML_NATIVE=OFF -DGGML_CUDA=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DLLAMA_BUILD_TESTS=OFF \
+      -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF \
+      -DCMAKE_CUDA_ARCHITECTURES=${CUDA_DOCKER_ARCH} -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined . && \
+    cmake --build build --config Release --target llama-server -j"$(nproc)"
+
+RUN mkdir -p /app/lib && \
+    find build -name "*.so*" -exec cp -P {} /app/lib \;
+
+# ── CUDA runtime stage ─────────────────────────────────────────────────────────────────────────────
+FROM ${BASE_CUDA_RUN_CONTAINER} AS cuda
+
+# Source commit baked in for the fleet view (same convention as onnx/Dockerfile and the fleet's other images). Declared before
+# the apt layer deliberately so a new commit busts the cache from here down and base-package security fixes are picked up.
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=${GIT_SHA}
+
+# libgomp1 for the CPU backend variants; curl for the compose healthcheck.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends libgomp1 curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Some hosts only mount the driver here; the CDI path puts libcuda in the ld cache, so this is belt-and-braces (upstream's line).
+ENV LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/nvidia/lib:${LD_LIBRARY_PATH}
+
+# The build id `entrypoint-cuda.sh --build` answers inside the image (no checkout here).
+ENV LLAMA_IMAGE_GIT_SHA=${GIT_SHA}
+
+# GGML_BACKEND_DL: the backend plugins (libggml-cuda.so, libggml-cpu-*.so) are found next to the executable, so llama-server
+# stays in /app beside them; /usr/local/bin/llama-server is a symlink for llama-swap's `/usr/local/bin/llama-server` cmd lines
+# (the executable path is resolved through /proc/self/exe, so the plugins are still found in /app).
+COPY --from=cuda-build /app/lib/ /app/
+COPY --from=cuda-build /app/build/bin/llama-server /app/llama-server
+RUN ln -s /app/llama-server /usr/local/bin/llama-server
+
+COPY --from=swap /src/llama-swap /usr/local/bin/llama-swap
+
+COPY entrypoint-cuda.sh /usr/local/bin/entrypoint-cuda.sh
+RUN chmod +x /usr/local/bin/entrypoint-cuda.sh
+
+# Read-only mount point for the GGUF library. Nothing in this image ever writes to it.
+VOLUME ["/models"]
+
+# /app/config.yaml is where the compose service bind-mounts the node config read-only; it is NEVER COPYed into the image.
+RUN groupadd -g 1001 app && useradd -m -u 1001 -g app app
+USER app
+WORKDIR /app
+
+ENTRYPOINT ["/usr/local/bin/entrypoint-cuda.sh"]
+
+# Same default as the Vulkan image: llama-swap spawns llama-server children per its config; a bare `llama-server ...` command
+# also runs (the entrypoint's tail is `exec "$@"`).
+CMD ["llama-swap", "-config", "/app/config.yaml", "-listen", ":4806"]
+
 # ── Default target: the Vulkan-only image (Docker builds the last stage when no --target is given) ──
 FROM runtime AS vulkan
+
+# Build id baked last (after every RUN, so a per-commit GIT_SHA never invalidates the apt/payload layers): the fleet view's
+# revision label and the id `--build` answers inside the image (no checkout here).
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=${GIT_SHA}
+ENV LLAMA_IMAGE_GIT_SHA=${GIT_SHA}

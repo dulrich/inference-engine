@@ -250,19 +250,23 @@ class EffortLadderTest(unittest.TestCase):
         with self.assertRaises(sync.SyncError):
             sync.load_effort_levels(Path(tempfile.gettempdir()) / "no-catalog-3b91.json")
 
-    def test_the_shipped_catalog_yields_the_qwen_ladder(self):
+    def test_the_shipped_catalog_yields_well_formed_ladders(self):
+        # Structural only: which gateway ids carry a ladder, and its levels, are operator data
+        # that changes without a code change, so they are never pinned here. The derivation
+        # itself (level order, collapsing, a key with no ladder) is tested on the fixtures above.
         path = sync.default_catalog_path()
         levels = sync.load_effort_levels(path)
-        self.assertEqual(levels["qwen38-27b-iq3s"], ["none", "low", "medium", "xhigh"])
+        self.assertIsInstance(levels, dict)
+        for gateway_id, ladder in levels.items():
+            with self.subTest(gateway_id=gateway_id):
+                self.assertIsInstance(gateway_id, str)
+                self.assertIsInstance(ladder, list)
+                self.assertEqual(ladder[:1], ["none"])
+                self.assertTrue(all(isinstance(level, str) for level in ladder))
         visibility = sync.load_visibility(path)
-        self.assertEqual(
-            sync.effort_levels_for(visibility, levels, "Qwen3.8-27B-UD-IQ3_S"),
-            ["none", "low", "medium", "xhigh"],
-        )
-        # The four `-reasoning-*` keys map to gateway ids with no `effortKwargs` entry.
-        self.assertEqual(
-            sync.effort_levels_for(visibility, levels, "Qwen3.8-27B-UD-IQ3_S-reasoning-low"), []
-        )
+        for key in visibility:
+            with self.subTest(model=key):
+                self.assertIsInstance(sync.effort_levels_for(visibility, levels, key), list)
 
 
 if __name__ == "__main__":

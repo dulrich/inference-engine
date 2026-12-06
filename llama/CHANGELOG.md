@@ -2,7 +2,7 @@
 
 All notable changes to the inference-engine `llama` component, released as `llama-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.2.0 — 2026-12-05
 
 - CUDA build flavour (plan `host-c-serving-tier`): `Dockerfile.cuda` builds llama.cpp at tag v1.1.1 against CUDA 12.4.1 for architecture 61 (a Pascal card on a driver that tops out at CUDA 12.4) and carries the same llama-swap `swap` stage as `Dockerfile` (the two move in lockstep); it takes a `GIT_SHA` build argument for the OCI revision label. `entrypoint-cuda.sh` answers `--help`/`--build`/`--version` first and refuses to start unless `llama-server --list-devices` reports a CUDA device (by output body, not exit status).
 - `smoke-inference.sh --profile du-host-c` (with `--url`, `--config`, `--only`) smokes a node that serves only the four du-host-c models: embedding dimensions, a rerank order, a chat reply with no think tag, and `/v1/models` `context_length` against the node config's `-c`; every selected probe must run. Without `--profile` the run is unchanged.

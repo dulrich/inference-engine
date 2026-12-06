@@ -2,6 +2,13 @@
 //! systemd socket hand-over, readiness, and the SIGUSR1 retire, local to this crate beside the
 //! fleetkit `shutdown` handle (fleetkit is vendored and not edited). Copied from the
 //! codex-sidecar's WP-1 implementation (`sidecar/rs/src/sidecar.rs`).
+//!
+//! Deliberately a copy, not a shared file (plan `tn-review-federation-contract-diet`, audit E3):
+//! the gateway's Docker build context is `router/gateway/`, so it cannot include a file outside
+//! it; and a file under `router/gateway/` included by the sidecar would sit outside the
+//! sidecar's build-id tool root (`sidecar/`), so a change to it would not move
+//! `codex-sidecar --build` (a stale build id). A fix to the socket hand-over, `sd_notify` or
+//! the retire path here is applied to `sidecar/rs/src/sidecar.rs` too, and the other way round.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};

@@ -456,7 +456,7 @@ async fn healthcheck_contract() {
         ),
         (
             "INFERENCE_ROUTER_HEALTHCHECK_SIDECAR_URL",
-            "http://host.docker.internal:4877/healthz"
+            "http://127.0.0.1:4877/healthz"
         )
     );
 }
@@ -943,12 +943,16 @@ async fn healthcheck_probes_the_sidecar_only_when_the_config_routes_to_it() {
             .providers
     };
     let tower = parse(json!([
+        {"name": "codex-a", "type": "anthropic", "apiKeyEnv": "K", "baseurl": "http://127.0.0.1:4877/codex-a"}]));
+    let container_era = parse(json!([
         {"name": "codex-a", "type": "anthropic", "apiKeyEnv": "K", "baseurl": "http://host.docker.internal:4877/codex-a"}]));
     let laptop = parse(json!([
         {"name": "claude-local", "type": "anthropic", "credential": "upstream-gateway", "apiKeyEnv": "K", "baseurl": "http://203.0.113.3:4813"},
         {"name": "codex-a", "type": "anthropic", "credential": "upstream-gateway", "apiKeyEnv": "K", "baseurl": "http://203.0.113.3:4813"}]));
     let side = healthcheck::DEFAULT_SIDECAR_URL;
+    // The committed loopback sidecar provider (127.0.0.1:4877/<persona>) is probed by default.
     assert!(healthcheck::probes_sidecar(Some(&tower), side));
+    assert!(!healthcheck::probes_sidecar(Some(&container_era), side));
     assert!(!healthcheck::probes_sidecar(Some(&laptop), side));
     assert!(
         healthcheck::probes_sidecar(None, side),

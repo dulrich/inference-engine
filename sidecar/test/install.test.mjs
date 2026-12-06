@@ -225,6 +225,21 @@ test("generations: current + previous kept, older pruned; --rollback starts a ne
   assert.ok(!fs.readdirSync(lib).some(n => n.startsWith(".")), "no temp dirs left behind");
 });
 
+test("a failed staging leaves no .new.* residue (trap) and no generation", () => {
+  const r = setup({ noRun: true });
+  // Executable but unreadable: the -x check passes, the copy into the staged directory fails.
+  const bad = path.join(r.root, "unreadable-sidecar");
+  fs.writeFileSync(bad, "#!/bin/sh\nexit 0\n", { mode: 0o111 });
+  const out = spawnSync("bash", [INSTALL, "--home", r.home, "--rust-bin", bad, "--personas", "codex-a"], {
+    encoding: "utf8",
+    env: { PATH: `${path.join(r.root, "bin")}:/usr/bin:/bin`, HOME: r.root, FLEET_ENV_BIN: path.join(r.root, "bin", "fleet-env") },
+  });
+  assert.notEqual(out.status, 0, out.stdout);
+  const lib = path.join(r.home, ".local", "lib", "codex-sidecar");
+  assert.deepEqual(fs.readdirSync(path.join(lib, "generations")), []);
+  assert.ok(!fs.existsSync(path.join(lib, "current")));
+});
+
 test("docker0: a test home deletes a leftover codex-sidecar-docker0.socket file and touches no systemd", () => {
   const units = (home) => path.join(home, ".config", "systemd", "user");
   const r = setup({
@@ -266,7 +281,10 @@ case "$1" in
   show) case "$*" in *StatusText*) echo retiring ;; *LoadState*) echo loaded ;; esac ;;
 esac
 exit 0`);
-    stub("curl", `case "$*" in *http_code*) echo 200 ;; *) echo '{"status":"ok","activation":"${ACT}"}' ;; esac`);
+    // curl records its argv and its stdin: the key must reach it on stdin (-H @-), never argv.
+    stub("curl", `printf "%s\\n" "$*" >> "${r.root}/curl.argv"
+cat >> "${r.root}/curl.stdin"
+case "$*" in *http_code*) echo 200 ;; *) echo '{"status":"ok","activation":"${ACT}"}' ;; esac`);
     stub("date", `echo 20261118T000000Z`);
     stub("od", `echo " de ad be ef"`);
     stub("sleep", "exit 0");
@@ -275,7 +293,8 @@ exit 0`);
       encoding: "utf8",
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: r.root, FLEET_ENV_BIN: path.join(bin, "fleet-env"), SIDECAR_DOCKER0_WAIT_TRIES: "2" },
     });
-    return { ...out, calls: r.readCalls(), file: path.join(units, "codex-sidecar-docker0.socket") };
+    const read = (n) => (fs.existsSync(path.join(r.root, n)) ? fs.readFileSync(path.join(r.root, n), "utf8") : "");
+    return { ...out, calls: r.readCalls(), curlArgv: read("curl.argv"), curlStdin: read("curl.stdin"), lib: path.join(r.root, ".local", "lib", "codex-sidecar"), file: path.join(units, "codex-sidecar-docker0.socket") };
   };
   for (const oldActive of [true, false]) {
     const r = live(oldActive);
@@ -283,6 +302,10 @@ exit 0`);
     assert.match(r.stdout, new RegExp(`verify  /healthz answered ok from activation ${ACT}`));
     assert.doesNotMatch(r.calls, /(restart|stop|reload-or-restart) codex-sidecar\.socket|(restart|stop) codex-sidecar-hold\.service/);
     assert.doesNotMatch(r.calls, /enable --now codex-sidecar\.socket codex-sidecar-docker0/);
+    assert.match(r.curlArgv, /-H @-/);
+    assert.ok(!r.curlArgv.includes(DUMMY), "the key is never on curl's argv");
+    assert.match(r.curlStdin, new RegExp(`^authorization: Bearer ${DUMMY}$`, "m"));
+    assert.deepEqual(fs.readdirSync(r.lib).sort(), ["current", "generations"], "no pointer temp residue");
     if (oldActive) {
       assert.ok(fs.existsSync(r.file), "kept while a generation that inherited it runs");
       assert.match(r.stdout, /^docker0 codex-sidecar-docker0\.socket kept: .*still running/m);

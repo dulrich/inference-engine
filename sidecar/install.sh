@@ -83,6 +83,19 @@ usage: install.sh [--personas <a,b>] [--env-file <path>] [--home <dir>] [--rust-
                     (also SIDECAR_RUST_BIN; tests use a stub).
   --rollback        Start a new generation from the previous generation's directory
                     (binary and pinned files as they were); no build.
+
+  The key reaches curl on stdin (-H @-), never on a command line.
+
+  Pointers: <lib>/previous and then <lib>/current are each written to a temp file and
+  renamed into place. An interruption between the two renames is a known interrupted-switch
+  state (previous already names the old current, current still does too). Recovery: write
+  the enabled generation's activation id into <lib>/current; find it with
+  systemctl --user list-unit-files 'codex-sidecar@*' (or systemctl --user is-enabled
+  codex-sidecar@<id>.service). <lib> is <home>/.local/lib/codex-sidecar.
+
+  Rollback: --rollback starts a NEW activation from the directory <lib>/previous names;
+  afterwards current = the new activation and previous = the generation that was current,
+  so a second --rollback returns to the pre-rollback build.
 USAGE
 }
 
@@ -91,6 +104,8 @@ die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 # shellcheck source=/dev/null
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../scripts/lib/build-id.sh"
 build_flags "${BASH_SOURCE[0]}" "$@"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/../scripts/lib/generation.sh"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -218,10 +233,10 @@ UNIT_PATH_VALUE="$WRAPPER_DIR:/usr/local/bin:/usr/bin:/bin"
 # A generation directory holds everything the binary reads at startup: the binary and the
 # pinned files beside it (rs/src/config.rs pinned_dir prefers the executable's directory).
 LIB_DIR="$INSTALL_HOME/.local/lib/codex-sidecar"
-GEN_ROOT="$LIB_DIR/generations"
 ACTIVATION="$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-GEN_DIR="$GEN_ROOT/$ACTIVATION"
 PREVIOUS="$(cat -- "$LIB_DIR/current" 2>/dev/null || true)"
+gen_init codex-sidecar "$LIB_DIR" "$ACTIVATION" "$PREVIOUS" "$REAL_HOME"
+GEN_DIR="$GEN_ROOT/$ACTIVATION"
 
 if [ "$ROLLBACK" -eq 1 ]; then
   rb="$(cat -- "$LIB_DIR/previous" 2>/dev/null || true)"
@@ -253,12 +268,14 @@ fi
 
 mkdir -p -- "$GEN_ROOT"
 tmp_gen="$(mktemp -d -- "$GEN_ROOT/.new.XXXXXX")"
+trap 'rm -rf -- "$tmp_gen"' EXIT
 cp -- "$src_bin" "$tmp_gen/codex-sidecar"
 chmod 0755 -- "$tmp_gen/codex-sidecar"
 cp -- "$pinned_src/preamble.txt" "$pinned_src/thread-config.json" "$tmp_gen/"
 chmod 0644 -- "$tmp_gen/preamble.txt" "$tmp_gen/thread-config.json"
 chmod 0755 -- "$tmp_gen"
 mv -T -- "$tmp_gen" "$GEN_DIR"
+trap - EXIT
 printf 'gen     %s (activation %s)\n' "$GEN_DIR" "$ACTIVATION"
 
 # --- render the units ---------------------------------------------------------------
@@ -274,20 +291,8 @@ else
   unit_deps=(-e 's|^@FLEET_ENV_UNIT@$|After=fleet-env-project.service\nRequires=fleet-env-project.service|')
 fi
 
-put_unit() { # <name> <content>
-  local file="$UNIT_DIR/$1" state
-  if [ -f "$file" ] && [ "$2" = "$(cat -- "$file")" ]; then
-    state="unchanged"
-  else
-    if [ -f "$file" ]; then state="updated"; else state="created"; fi
-    printf '%s\n' "$2" > "$file"
-    chmod 0644 -- "$file"
-  fi
-  printf 'unit    %s (%s)\n' "$file" "$state"
-}
-
 mkdir -p -- "$UNIT_DIR"
-put_unit "codex-sidecar@.service" "$(sed \
+gen_put_unit "$UNIT_DIR" "codex-sidecar@.service" "$(sed \
   "${unit_deps[@]}" \
   -e "s|@ENV_FILE@|$UNIT_ENV_FILE|g" \
   -e "s|@LIB_DIR@|$LIB_DIR|g" \
@@ -297,7 +302,7 @@ put_unit "codex-sidecar@.service" "$(sed \
   -- "$TEMPLATE")"
 for u in $STATIC_UNITS; do
   [ -f "$SCRIPT_DIR/$u" ] || die "missing unit file: $SCRIPT_DIR/$u"
-  put_unit "$u" "$(cat -- "$SCRIPT_DIR/$u")"
+  gen_put_unit "$UNIT_DIR" "$u" "$(cat -- "$SCRIPT_DIR/$u")"
 done
 
 # --- credentials ------------------------------------------------------------------
@@ -311,34 +316,13 @@ fi
 
 # Keep the current and the previous generation (and any still running); drop the rest.
 prune() { # <keep...>
-  local d name k keep
-  for d in "$GEN_ROOT"/*/; do
-    [ -d "$d" ] || continue
-    name="$(basename -- "$d")"
-    keep=0
-    for k in "$@"; do [ "$name" != "$k" ] || keep=1; done
-    if [ "$keep" -eq 0 ] && [ "$REAL_HOME" -eq 1 ] &&
-      systemctl --user is-active --quiet "codex-sidecar@$name.service" 2>/dev/null; then
-      keep=1
-    fi
-    if [ "$keep" -eq 0 ]; then
-      rm -rf -- "$d"
-      printf 'prune   generation %s\n' "$name"
-    fi
-  done
+  gen_prune "$@"
   rm -f -- "$LIB_DIR/codex-sidecar" "$LIB_DIR/codex-sidecar.prev" # pre-generation layout
-}
-
-record() { # the boot generation and its predecessor
-  if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$ACTIVATION" ]; then
-    printf '%s\n' "$PREVIOUS" > "$LIB_DIR/previous"
-  fi
-  printf '%s\n' "$ACTIVATION" > "$LIB_DIR/current"
 }
 
 if [ "$REAL_HOME" -ne 1 ]; then
   # A test home never touches systemd: the files above are the whole install.
-  record
+  gen_record
   prune "$ACTIVATION" "$PREVIOUS"
   if [ -f "$UNIT_DIR/$DOCKER0_UNIT" ]; then
     rm -f -- "$UNIT_DIR/$DOCKER0_UNIT"
@@ -351,12 +335,20 @@ fi
 # --- live cutover (real home) ----------------------------------------------------------
 command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
 command -v curl >/dev/null 2>&1 || die "curl not found (the verify reads /healthz)"
-sc() { systemctl --user "$@"; }
+sc() { gen_sc "$@"; }
 
 key="$(sed -n 's/^SIDECAR_KEY=//p' -- "$KEY_FILE" | tail -n 1)"
 [ -n "$key" ] || die "SIDECAR_KEY missing from $KEY_FILE"
+# The key reaches curl on stdin (-H @-), never on its command line.
+# shellcheck disable=SC2317  # called by name from gen_start_verify
 health() { # body on stdout; empty when unreachable
-  curl -sS --max-time 3 -H "authorization: Bearer ${key}" "$HEALTH_URL" 2>/dev/null || true
+  printf 'authorization: Bearer %s\n' "$key" |
+    curl -sS --max-time 3 -H @- "$HEALTH_URL" 2>/dev/null || true
+}
+# shellcheck disable=SC2317  # called by name from gen_admission
+admission() { # HTTP code of the running generation for the projected key
+  printf 'authorization: Bearer %s\n' "$key" |
+    curl -sS --max-time 3 -o /dev/null -w '%{http_code}' -H @- "$HEALTH_URL" 2>/dev/null || true
 }
 
 sc daemon-reload
@@ -371,73 +363,17 @@ if [ -f "$UNIT_DIR/$LEGACY_UNIT" ] || sc is-active --quiet "$LEGACY_UNIT" 2>/dev
   sc daemon-reload
 fi
 
-# Sockets before the hold unit: systemd refuses to start a socket whose Service= unit is
-# already active ("Socket service ... already active, refusing"). A socket that is not yet
-# listening therefore needs the hold unit stopped first; generations keep their inherited
-# sockets across that.
 # A still-present docker0 socket is left exactly as it is here (retire_docker0 handles it).
-if ! sc is-active --quiet codex-sidecar.socket 2>/dev/null; then
-  sc stop codex-sidecar-hold.service 2>/dev/null || true
-fi
-sc enable --now codex-sidecar.socket
-sc start codex-sidecar-hold.service
-printf 'sockets codex-sidecar.socket active\n'
+gen_sockets_up codex-sidecar-hold.service codex-sidecar.socket
 
-mapfile -t OLD < <(sc list-units --plain --no-legend --state=active,activating,reloading \
-  'codex-sidecar@*.service' | awk '{print $1}' | grep -vx "codex-sidecar@$ACTIVATION.service" || true)
-
-# Admission: two generations overlap safely only when both accept the same key.
-if [ "${#OLD[@]}" -gt 0 ]; then
-  pre="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' -H "authorization: Bearer ${key}" "$HEALTH_URL" 2>/dev/null || true)"
-  if [ "$pre" = "401" ]; then
-    printf 'KEY ROTATION: the running generation refuses the projected SIDECAR_KEY. This switch is a key rotation with a short failure window (requests may fail until the router carries the new key), not a zero-failure cutover.\n' >&2
-  fi
-fi
-
-NEW_UNIT="codex-sidecar@$ACTIVATION.service"
-fail_new() {
-  printf 'install.sh: %s; retiring %s, the old generation keeps serving\n' "$1" "$NEW_UNIT" >&2
-  sc kill -s SIGUSR1 --kill-whom=main "$NEW_UNIT" 2>/dev/null || sc stop "$NEW_UNIT" 2>/dev/null || true
-  rm -rf -- "$GEN_DIR"
-  exit 1
-}
-
-# Type=notify: `start` returns once the generation's startup checks passed (READY=1).
-sc start "$NEW_UNIT" || fail_new "systemctl --user start $NEW_UNIT failed"
-verified=0
-for _ in $(seq 1 "$VERIFY_TRIES"); do
-  body="$(health)"
-  case "$body" in
-    *'"activation":"'"$ACTIVATION"'"'*)
-      case "$body" in *'"status":"ok"'*) verified=1; break ;; esac ;;
-  esac
-  sleep 0.5
-done
-[ "$verified" -eq 1 ] || fail_new "verify: /healthz never answered ok from activation $ACTIVATION"
-printf 'verify  /healthz answered ok from activation %s\n' "$ACTIVATION"
-
-# The boot generation is the one enabled.
-sc enable "$NEW_UNIT" >/dev/null 2>&1
-for u in "${OLD[@]+"${OLD[@]}"}"; do sc disable "$u" >/dev/null 2>&1 || true; done
-record
-printf 'boot    %s enabled\n' "$NEW_UNIT"
+gen_running
+OLD=("${GEN_OLD[@]+"${GEN_OLD[@]}"}")
+gen_admission admission 'KEY ROTATION: the running generation refuses the projected SIDECAR_KEY. This switch is a key rotation with a short failure window (requests may fail until the router carries the new key), not a zero-failure cutover.'
+gen_start_verify health "$VERIFY_TRIES" /healthz
+gen_switch
 
 rc=0
-for u in "${OLD[@]+"${OLD[@]}"}"; do
-  sc kill -s SIGUSR1 --kill-whom=main "$u"
-  acked=0
-  for _ in $(seq 1 "$RETIRE_ACK_TRIES"); do
-    if ! sc is-active --quiet "$u" 2>/dev/null; then acked=1; break; fi
-    if [ "$(sc show -p StatusText --value "$u" 2>/dev/null)" = "retiring" ]; then acked=1; break; fi
-    sleep 0.2
-  done
-  if [ "$acked" -eq 1 ]; then
-    printf 'retire  %s stopped accepting (finishing in-flight requests, then exits 0)\n' "$u"
-  else
-    printf 'install.sh: %s did not acknowledge SIGUSR1; it may still accept (check sidecar/status.sh)\n' "$u" >&2
-    rc=1
-  fi
-done
+gen_retire_old "$RETIRE_ACK_TRIES" 'check sidecar/status.sh' || rc=1
 
 prune "$ACTIVATION" "$PREVIOUS"
 
@@ -470,9 +406,6 @@ retire_docker0() {
 }
 retire_docker0
 
-if command -v loginctl >/dev/null 2>&1 &&
-  [ "$(loginctl show-user "${USER:-$(id -un)}" -p Linger --value 2>/dev/null || true)" != "yes" ]; then
-  printf 'linger  NOT enabled: the generation will not start at boot (loginctl enable-linger %s)\n' "${USER:-$(id -un)}"
-fi
+gen_linger
 printf 'status  %s/status.sh\n' "$SCRIPT_DIR"
 exit "$rc"

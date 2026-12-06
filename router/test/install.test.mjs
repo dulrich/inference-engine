@@ -16,9 +16,9 @@ function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog",
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cfg = path.join(dir, "node.gateway.config.json");
   fs.writeFileSync(cfg, JSON.stringify({ host: "0.0.0.0", port: 4813, ...extra, providers: providers ?? [
-    { name: "local", type: "openai_chat_completions", apikey: "x", baseurl: "http://inference-engine-llama:4806/v1" },
+    { name: "local", type: "openai_chat_completions", apikey: "x", baseurl: "http://127.0.0.1:4811/v1" },
     { name: "hosted", type: "anthropic", baseurl: "https://api.example.com" },
-    { name: "codex-a", type: "anthropic", apiKeyEnv: "K", baseurl: "http://host.docker.internal:4877/codex-a" },
+    { name: "codex-a", type: "anthropic", apiKeyEnv: "K", baseurl: "http://127.0.0.1:4877/codex-a" },
     { name: "loop", type: "anthropic", baseurl: "http://127.0.0.1:9999" },
   ] }));
   // Fixture catalog and utility files, selected through the env file (`select`), so a successful
@@ -31,10 +31,18 @@ function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog",
   }
   const env = path.join(dir, "inference-router.env");
   fs.writeFileSync(env, `INFERENCE_ROUTER_GATEWAY_KEY=gk\nINFERENCE_ROUTER_CONFIG_FILE=${cfg}\n${selectors}${envExtra}`);
+  // The stub binary records its argv (one line per invocation) so the staged check is observable.
+  const argv = path.join(dir, "argv.log");
   const bin = path.join(dir, "stub-router");
-  fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  fs.writeFileSync(bin, stubBinary(argv, false), { mode: 0o755 });
   const home = path.join(dir, "home");
-  return { dir, env, bin, home };
+  return { dir, env, bin, home, argv, cfg, catalog: path.join(dir, "node.catalog.json"), utility: path.join(dir, "node.utility.json") };
+}
+
+function stubBinary(argv, rejectCheck) {
+  return `#!/bin/sh\nprintf '%s\\n' "$*" >> '${argv}'\n` +
+    (rejectCheck ? `case "$1" in --check-config) echo 'config: first line' >&2; echo 'catalog: provider x is unknown' >&2; exit 1 ;; esac\n` : "") +
+    "exit 0\n";
 }
 
 function run(args) {
@@ -45,17 +53,23 @@ function run(args) {
 
 const lib = home => path.join(home, ".local/lib/inference-router");
 const units = home => path.join(home, ".config/systemd/user");
+const current = home => fs.readFileSync(path.join(lib(home), "current"), "utf8").trim();
+const genFile = (home, id, name) => path.join(lib(home), "generations", id, name);
+const libEntries = home => fs.readdirSync(lib(home)).sort();
+const genEntries = home => fs.readdirSync(path.join(lib(home), "generations")).sort();
 
-test("render rewrites exactly the two container upstreams and writes the generation", t => {
+test("the generation config is a byte copy of the committed config; units and selection are written", t => {
   const f = fixture(t);
+  // Odd formatting survives: the generation gets the file's bytes, never a re-encoding.
+  const raw = `{"host":"0.0.0.0",   "port":4813,\n  "providers":[{"name":"loop","type":"anthropic","baseurl":"http://127.0.0.1:9999"}]}\n`;
+  fs.writeFileSync(f.cfg, raw);
   const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
   assert.equal(r.code, 0, r.err);
-  const cur = fs.readFileSync(path.join(lib(f.home), "current"), "utf8").trim();
+  const cur = current(f.home);
   assert.match(cur, /^\d{8}T\d{6}Z-[0-9a-f]{8}$/);
-  const cfg = JSON.parse(fs.readFileSync(path.join(lib(f.home), "generations", cur, "gateway.config.json"), "utf8"));
-  assert.deepEqual(cfg.providers.map(p => p.baseurl), [
-    "http://127.0.0.1:4811/v1", "https://api.example.com", "http://127.0.0.1:4877/codex-a", "http://127.0.0.1:9999",
-  ]);
+  assert.equal(fs.readFileSync(genFile(f.home, cur, "gateway.config.json"), "utf8"), raw);
+  assert.equal(fs.readFileSync(genFile(f.home, cur, "selection"), "utf8"), `catalog=${f.catalog}\nutility=${f.utility}\n`);
+  assert.equal(fs.statSync(genFile(f.home, cur, "selection")).mode & 0o777, 0o644);
   const unit = fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8");
   assert.match(unit, /^Sockets=inference-router\.socket$/m);
   assert.match(unit, new RegExp(`^EnvironmentFile=${f.env}$`, "m"));
@@ -63,15 +77,76 @@ test("render rewrites exactly the two container upstreams and writes the generat
   assert.ok(fs.existsSync(path.join(units(f.home), "inference-router.socket")));
   assert.ok(!fs.existsSync(path.join(units(f.home), "inference-router-wg.socket")));
   assert.match(r.out, /systemd skipped/);
+  assert.deepEqual(libEntries(f.home), ["current", "generations"], "no pointer temp residue");
 });
 
-test("a container-only upstream other than the two rewrites is an install error", t => {
-  const f = fixture(t, { providers: [{ name: "x", type: "anthropic", baseurl: "http://some-compose-service:8080/v1" }] });
-  const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
-  assert.equal(r.code, 1);
-  assert.match(r.err, /container-only upstream some-compose-service:8080/);
-  assert.ok(!fs.existsSync(path.join(lib(f.home), "current")));
+test("container-only provider hosts are refused and nothing is written", t => {
+  for (const baseurl of ["http://host.docker.internal:4877/codex-a", "http://inference-engine-llama:4806/v1", "http://some-compose-service:8080/v1"]) {
+    const f = fixture(t, { providers: [{ name: "x", type: "anthropic", baseurl }] });
+    const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
+    assert.equal(r.code, 1, baseurl);
+    assert.match(r.err, /provider x: container-only upstream host .* commit the loopback host/);
+    assert.ok(!fs.existsSync(path.join(lib(f.home), "current")));
+    assert.deepEqual(genEntries(f.home), [], "no generation and no .new.* residue");
+    assert.ok(!fs.existsSync(units(f.home)));
+    const pre = run(["--preflight", "--home", f.home, "--env-file", f.env]);
+    assert.equal(pre.code, 1);
+  }
 });
+
+test("a forward install runs the staged --check-config on the staged config, catalog and utility", t => {
+  const f = fixture(t);
+  const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
+  assert.equal(r.code, 0, r.err);
+  const cur = current(f.home);
+  const staged = fs.readFileSync(f.argv, "utf8").trim().split("\n");
+  assert.equal(staged.length, 1);
+  assert.match(staged[0], new RegExp(
+    `^--check-config --config ${lib(f.home)}/generations/\\.new\\.[A-Za-z0-9]+/gateway\\.config\\.json --catalog ${f.catalog} --utility ${f.utility}$`));
+  assert.match(r.out, /^check {3}--check-config passed \(config, catalog, utility\)$/m);
+  assert.ok(fs.existsSync(genFile(f.home, cur, "inference-router")));
+});
+
+test("a failed staged check fails the install with its reason and changes nothing", t => {
+  const f = fixture(t);
+  assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  const before = { cur: current(f.home), prev: fs.readFileSync(path.join(lib(f.home), "previous"), "utf8"), gens: genEntries(f.home) };
+  const unitBefore = fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8");
+  const bad = path.join(f.dir, "stub-reject");
+  fs.writeFileSync(bad, stubBinary(f.argv, true), { mode: 0o755 });
+  const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", bad]);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /staged check failed: catalog: provider x is unknown$/m);
+  assert.equal(current(f.home), before.cur);
+  assert.equal(fs.readFileSync(path.join(lib(f.home), "previous"), "utf8"), before.prev);
+  assert.deepEqual(genEntries(f.home), before.gens, "no new generation, no .new.* residue");
+  assert.equal(fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8"), unitBefore);
+  assert.deepEqual(libEntries(f.home), ["current", "generations", "previous"]);
+});
+
+test("rollback skips the staged check and completes with a previous binary that rejects it; selection is the current one", t => {
+  const f = fixture(t);
+  assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  const prev = fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim();
+  const was = current(f.home);
+  fs.writeFileSync(genFile(f.home, prev, "inference-router"), stubBinary(f.argv, true), { mode: 0o755 });
+  // A different selection now: the rollback generation records what the unit points at.
+  const cat2 = path.join(f.dir, "other.catalog.json");
+  fs.writeFileSync(cat2, "{}");
+  fs.appendFileSync(f.env, `INFERENCE_ROUTER_CATALOG_FILE=${cat2}\n`);
+  const calls = fs.readFileSync(f.argv, "utf8");
+  const rb = run(["--rollback", "--home", f.home, "--env-file", f.env]);
+  assert.equal(rb.code, 0, rb.err);
+  assert.match(rb.out, /^check {3}skipped: rollback/m);
+  assert.equal(fs.readFileSync(f.argv, "utf8"), calls, "no --check-config on rollback");
+  const now = current(f.home);
+  assert.equal(fs.readFileSync(genFile(f.home, now, "selection"), "utf8"), `catalog=${cat2}\nutility=${f.utility}\n`);
+  assert.equal(fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim(), was, "previous = the generation that was current");
+  assert.deepEqual(libEntries(f.home), ["current", "generations", "previous"], "no pointer temp residue");
+});
+
 
 test("the WireGuard socket is opt-in and refuses a wildcard address", t => {
   const f = fixture(t, { envExtra: "INFERENCE_ROUTER_WG_BIND_ADDRESS=192.0.2.1\nWG_BIND_ADDRESS=198.51.100.9\n" });
@@ -163,14 +238,14 @@ test("catalog and utility files: per-node selectors, else the router/catalog def
   assert.ok(!fs.existsSync(path.join(lib(g.home), "current")));
 });
 
-test("federation keys pass the render unchanged, a peer baseurl is left alone, preflight names node and peers", t => {
+test("federation keys are copied unchanged, a peer baseurl is never checked, preflight names node and peers", t => {
   const extra = {
     nodeName: "node-a",
     peerConcurrencyCap: 2,
     localKeyOffLoopback: false,
     peers: [
       { name: "node-b", baseurl: "http://192.0.2.2:4813", outboundKeyEnv: "OUT_B", inboundKeyEnv: "IN_B" },
-      { name: "node-c", baseurl: "http://inference-engine-llama:4806", outboundKeyEnv: "OUT_C", inboundKeyEnv: "IN_C", allowProviders: ["codex-a"] },
+      { name: "node-c", baseurl: "http://127.0.0.2:4813", outboundKeyEnv: "OUT_C", inboundKeyEnv: "IN_C", allowProviders: ["codex-a"] },
     ],
   };
   const f = fixture(t, { extra });
@@ -186,10 +261,10 @@ test("federation keys pass the render unchanged, a peer baseurl is left alone, p
   const cfg = JSON.parse(fs.readFileSync(path.join(lib(f.home), "generations", cur, "gateway.config.json"), "utf8"));
   assert.deepEqual({ nodeName: cfg.nodeName, peerConcurrencyCap: cfg.peerConcurrencyCap, localKeyOffLoopback: cfg.localKeyOffLoopback, peers: cfg.peers },
     { nodeName: extra.nodeName, peerConcurrencyCap: extra.peerConcurrencyCap, localKeyOffLoopback: extra.localKeyOffLoopback, peers: extra.peers });
-  assert.equal(cfg.providers[0].baseurl, "http://127.0.0.1:4811/v1", "providers are still rewritten");
+  assert.equal(cfg.providers[0].baseurl, "http://127.0.0.1:4811/v1", "providers are copied unchanged");
   // A container-only provider host is still refused when peers are configured.
   const g = fixture(t, { extra, providers: [{ name: "x", type: "anthropic", baseurl: "http://some-compose-service:8080/v1" }] });
   const bad = run(["--home", g.home, "--env-file", g.env, "--rust-bin", g.bin]);
   assert.equal(bad.code, 1);
-  assert.match(bad.err, /container-only upstream some-compose-service:8080/);
+  assert.match(bad.err, /container-only upstream host some-compose-service/);
 });

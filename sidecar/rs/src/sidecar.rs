@@ -200,6 +200,13 @@ impl axum::serve::Listener for Counted {
 /// `LISTEN_FDS` is n > 0, fds 3..3+n are listening sockets handed over by the socket unit.
 /// The three variables are removed from the environment so no child inherits them, and
 /// each fd is marked close-on-exec. Call before any thread starts (it edits the environment).
+///
+/// `router/gateway/src/generation.rs` carries a deliberate copy of this socket hand-over, the
+/// `sd_notify` helpers and the retire path (plan `tn-review-federation-contract-diet`, audit
+/// E3): the gateway's Docker build context is `router/gateway/` and cannot reach `sidecar/`,
+/// and a shared file under `router/gateway/` would sit outside this crate's build-id tool root
+/// (`sidecar/`), so a change to it would not move `codex-sidecar --build` (a stale build id).
+/// A fix here is applied there too, and the other way round.
 pub fn take_inherited_listeners() -> Vec<std::net::TcpListener> {
     let pid = std::env::var("LISTEN_PID").ok();
     let n = std::env::var("LISTEN_FDS").ok();

@@ -19,7 +19,7 @@ fn client(timeout: Duration) -> Result<reqwest::Client, String> {
 }
 
 pub const SIDECAR_URL_ENV: &str = "INFERENCE_ROUTER_HEALTHCHECK_SIDECAR_URL";
-pub const DEFAULT_SIDECAR_URL: &str = "http://host.docker.internal:4877/healthz";
+pub const DEFAULT_SIDECAR_URL: &str = "http://127.0.0.1:4877/healthz";
 pub const TIMEOUT: Duration = Duration::from_secs(4);
 
 async fn status_ok(

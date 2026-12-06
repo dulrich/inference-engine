@@ -216,5 +216,5 @@ sidecar/status.sh
 
 - A sidecar runs per machine that holds codex logins; a router on another machine can route the personas logged in there to its local sidecar and send the rest to the sidecar elsewhere.
 - Logins are independent per machine: `codex login --device-auth` on each, never a copied `auth.json` (see `docs/codex-multi-node-login-spike.md`).
-- A node router whose config points a provider at the local sidecar (`http://host.docker.internal:4877/<persona>`) health-checks it, so that router's health depends on the local sidecar.
+- A node router whose config points a provider at the local sidecar (`http://127.0.0.1:4877/<persona>`) health-checks it, so that router's health depends on the local sidecar.
 - On a machine where only some personas are logged in, all configured personas still start; one that is not logged in is simply unauthenticated and never routed to. The outbox writer creates its `log/` directory on first use and writes node-local day-files.

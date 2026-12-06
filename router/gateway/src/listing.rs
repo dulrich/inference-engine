@@ -159,6 +159,7 @@ pub async fn health(State(st): St) -> Response {
         "catalogError": st.catalog.error(),
         "activation": st.settings.activation,
         "build": env!("FLEET_BUILD_ID"),
+        "telemetry": st.telemetry.status(),
     });
     // Federation (additive, only when peers are configured): name, state, age, id count.
     if !st.peers.is_empty() {

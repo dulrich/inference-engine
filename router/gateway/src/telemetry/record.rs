@@ -383,6 +383,10 @@ struct JsonlRequest {
 }
 
 impl Telemetry for JsonlTelemetry {
+    fn status(&self) -> Value {
+        self.sink.snapshot().to_json()
+    }
+
     fn request_start(&self, s: &RequestStart<'_>) -> Box<dyn RequestTelemetry> {
         let (route, key) = route_str(s.route);
         let body = s.body.unwrap_or(&Value::Null);
@@ -420,7 +424,7 @@ impl Telemetry for JsonlTelemetry {
             state: Mutex::new(state),
         });
         // Progress cadence from request start (before upstream headers), streaming only.
-        let ticker = (s.streaming && !self.sink.is_disabled())
+        let ticker = (s.streaming && !self.sink.is_retrying())
             .then(tokio::runtime::Handle::try_current)
             .and_then(Result::ok)
             .map(|rt| {

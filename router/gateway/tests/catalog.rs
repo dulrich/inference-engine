@@ -79,6 +79,11 @@ async fn rename_into_directory_reloads_and_invalid_keeps_last_good() {
     assert_eq!(rev1, catalog::revision(catalog_json(&["a"]).as_bytes()));
     assert_eq!(h["catalogError"], Value::Null);
     assert_eq!(h["status"], "ok");
+    // Telemetry off (env above): the object is present with the pinned shape.
+    assert_eq!(
+        h["telemetry"],
+        json!({"state": "off", "lastError": null, "droppedLines": 0})
+    );
     assert_eq!(model_ids(&gw).await, ["or-anthropic/a"]);
 
     replace(&dir, &catalog_json(&["a", "b"]));

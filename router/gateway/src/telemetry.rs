@@ -83,6 +83,12 @@ pub trait RequestTelemetry: Send + 'static {
 
 pub trait Telemetry: Send + Sync + 'static {
     fn request_start(&self, start: &RequestStart<'_>) -> Box<dyn RequestTelemetry>;
+
+    /// The `/health` `telemetry` object: `{state, lastError, droppedLines}`; `state` is `ok`,
+    /// `retrying` (sink writes failing) or `off` (the default, and the no-op's).
+    fn status(&self) -> Value {
+        serde_json::json!({"state": "off", "lastError": null, "droppedLines": 0})
+    }
 }
 
 /// The 0006 jsonl sink, or the zero-cost no-op when `ROUTER_TELEMETRY_ENABLED` is false.

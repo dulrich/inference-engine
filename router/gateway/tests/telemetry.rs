@@ -8,7 +8,7 @@ use inference_router::telemetry::{
 };
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -441,20 +441,130 @@ fn drops_lines_over_the_64k_cap() {
     assert_eq!(lines(&d.0), vec![json!({"small": 1})]);
 }
 
+/// A settable clock for retry-after tests (epoch ms, mid-day so no UTC rotation happens).
+fn fake_clock() -> (Arc<AtomicU64>, Clock) {
+    let ms = Arc::new(AtomicU64::new(1_800_000_000_000));
+    let m = ms.clone();
+    (
+        ms,
+        Arc::new(move || UNIX_EPOCH + Duration::from_millis(m.load(Ordering::Relaxed))),
+    )
+}
+
 #[tokio::test]
-async fn unwritable_dir_disables_fail_open() {
+async fn unwritable_dir_fails_open_then_recovers() {
     let d = TempDir::new();
     let blocker = d.0.join("not-a-directory");
     std::fs::write(&blocker, "x").unwrap();
-    let s = Sink::new(opts(&blocker.join("logs"), 1024, 2), sink::system_clock());
+    let logs = blocker.join("logs");
+    let (now, clock) = fake_clock();
+    let t0 = now.load(Ordering::Relaxed);
+    let s = Sink::new(opts(&logs, 1 << 20, 2), clock);
     let t = JsonlTelemetry::new(s.clone());
+    assert_eq!(t.status()["state"], "ok");
+
+    // Fail: the real error is recorded, the batch is dropped and counted, the state flips.
     let r = start(&t, &body(), true);
     r.finalize(&outcome(OutcomeKind::Completed, 200, None));
     s.flush();
-    assert!(s.is_disabled());
+    let st = s.snapshot();
+    assert!(st.retrying && s.is_retrying());
+    assert_eq!(st.dropped_lines, 1);
+    assert_eq!(st.retry_after_ms, Some(t0 + 1000));
+    assert!(st.last_error.as_deref().is_some_and(|e| !e.is_empty()));
+    assert_eq!(t.status()["state"], "retrying");
+    assert_eq!(t.status()["droppedLines"], 1);
+    assert_eq!(files(&d.0), vec!["not-a-directory"]);
+
+    // Fix the directory: retry-after still in force, so the next batch is dropped unprobed.
+    std::fs::remove_file(&blocker).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
     s.write(&json!({"k": 1}));
     s.flush();
-    assert_eq!(files(&d.0), vec!["not-a-directory"]);
+    assert_eq!(s.snapshot().dropped_lines, 2);
+    assert!(files(&logs).is_empty());
+
+    // Past retry-after the next batch is the probe: it succeeds, the state returns to ok.
+    now.store(t0 + 1000, Ordering::Relaxed);
+    s.write(&json!({"k": 2}));
+    s.flush();
+    let st = s.snapshot();
+    assert!(!st.retrying && st.last_error.is_none() && st.retry_after_ms.is_none());
+    assert_eq!(st.dropped_lines, 2, "cumulative, not reset by recovery");
+    assert_eq!(lines(&logs), vec![json!({"k": 2})]);
+    assert_eq!(
+        t.status(),
+        json!({"state": "ok", "lastError": null, "droppedLines": 2})
+    );
+}
+
+#[test]
+fn failed_probes_double_the_backoff_to_a_cap() {
+    assert_eq!(sink::next_backoff_ms(None), 1_000);
+    let mut v = vec![sink::next_backoff_ms(None)];
+    for _ in 0..12 {
+        v.push(sink::next_backoff_ms(v.last().copied()));
+    }
+    assert_eq!(&v[..4], &[1_000, 2_000, 4_000, 8_000]);
+    assert_eq!(v[8], 256_000);
+    assert!(v[9..].iter().all(|&x| x == 300_000), "{v:?}");
+    assert_eq!(sink::next_backoff_ms(Some(u64::MAX)), 300_000);
+
+    // The writer applies it: each failed probe at the retry time doubles the delay.
+    let d = TempDir::new();
+    let blocker = d.0.join("not-a-directory");
+    std::fs::write(&blocker, "x").unwrap();
+    let (now, clock) = fake_clock();
+    let s = Sink::new(opts(&blocker.join("logs"), 1 << 20, 2), clock);
+    let mut t = now.load(Ordering::Relaxed);
+    for expect in [1_000, 2_000, 4_000] {
+        s.write(&json!({"k": 1}));
+        s.flush();
+        assert_eq!(s.snapshot().retry_after_ms, Some(t + expect));
+        t += expect;
+        now.store(t, Ordering::Relaxed);
+    }
+    assert_eq!(s.snapshot().dropped_lines, 3);
+}
+
+#[test]
+fn full_queue_drops_and_counts() {
+    let d = TempDir::new();
+    // The clock blocks the writer thread inside its first batch, so the queue state is exact.
+    let block = Arc::new(AtomicBool::new(true));
+    let entered = Arc::new(AtomicBool::new(false));
+    let (b, e) = (block.clone(), entered.clone());
+    let clock: Clock = Arc::new(move || {
+        e.store(true, Ordering::SeqCst);
+        while b.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        SystemTime::now()
+    });
+    let s = Sink::with_capacity(opts(&d.0, 1 << 20, 14), clock, 2);
+    s.write(&json!({"n": 1}));
+    let t = Instant::now();
+    while !entered.load(Ordering::SeqCst) {
+        assert!(t.elapsed() < Duration::from_secs(5), "writer never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for n in 2..=6 {
+        s.write(&json!({"n": n}));
+    }
+    assert_eq!(
+        s.snapshot().dropped_lines,
+        3,
+        "lines 4, 5, 6 found the queue full"
+    );
+    assert!(!s.snapshot().retrying);
+    block.store(false, Ordering::SeqCst);
+    s.flush();
+    let got: Vec<i64> = lines(&d.0)
+        .iter()
+        .map(|l| l["n"].as_i64().unwrap())
+        .collect();
+    assert_eq!(got, vec![1, 2, 3]);
+    assert_eq!(s.snapshot().dropped_lines, 3);
 }
 
 #[test]
@@ -585,6 +695,6 @@ fn two_writers_share_rotation_and_retention() {
         s.flush();
     }
     assert_eq!(files(&d2.0).len(), 2, "{:?}", files(&d2.0));
-    assert!(!a.is_disabled() && !b.is_disabled());
+    assert!(!a.is_retrying() && !b.is_retrying());
     assert_eq!(lines(&d2.0).last().unwrap()["reqId"], "req-39");
 }

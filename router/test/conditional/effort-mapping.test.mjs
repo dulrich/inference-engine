@@ -53,7 +53,7 @@
 // This live check is a TEMPLATE SMOKE: its same-length (one count class) limit above is accepted
 // (plan tn-review-federation-contract-diet WP-R3). Per-level delivery of row[level], the xhigh/max
 // -> high fallback, the missing-row no-op and caller-key precedence are owned offline by
-// router/test/node-pairs.test.mjs (every installable node triple, through a recording stub) and
+// the fleet-only node-pair test (every installable node triple, through a recording stub) and
 // router/gateway/tests/local_leg.rs. The catalog read here is the node's own (nodeCatalogFile below).
 // Whether the model actually FOLLOWS the ladder (medium thinks longer than low) is not gated: the
 // live generation gate that tried flaked on identical code and was retired (router/AGENTS.md 0007).

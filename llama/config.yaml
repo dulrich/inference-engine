@@ -23,6 +23,14 @@
 #
 # ── Consumer registry — who stores which alias, and where ──────────────────────────────────────
 #
+# Rows are alias-first. Every TOMBSTONE row is an explicit, user-directed removal from serving, never
+# a silent repoint: requests for the name fail, the name stays reserved forever and is never reused
+# for different backing weights (append-only contract), and the weights stay in the model store
+# unless the row says otherwise. Per-model history of retired entries: `docs/models/*.md`
+# "Serving-config history". `obsidian-crucible` is the pre-migration name of the vault consumer; the
+# provider ids crucible-vault stores were not verified (its `crates/cv-providers` holds only test
+# fixtures that name `bge-m3` and `gemma-4-12b`), so those rows are left unchanged, unverified.
+#
 #   alias             consumer            stored where
 #   bge-m3            obsidian-crucible   vault data.json provider modelId (embeddings; the
 #                                         index's embedding_space key `bge-m3/f16` derives
@@ -31,98 +39,48 @@
 #   gemma-4-12b       obsidian-crucible   vault data.json provider modelId (chat, vision)
 #                     seven-afterlives    --llm-model launch flag + docs/llm-disclosure.md
 #                                         backend entry (optional validated backend)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-08-25 (user-directed,
-#                        plans/mtp-serving-rollout.md WP-2) — an explicit removal decision, NOT a
-#                        silent repoint. The consumers above still store `gemma-4-12b` and will
-#                        error until the user repoints them to `gemma-4-12b-qat` (now the full
-#                        replacement: chat + vision + MTP — see its entry below). The removal
-#                        decision is durably recorded at plans/mtp-serving-rollout.md WP-2 above;
-#                        the consumer repoint itself is the user's call and is no longer tracked in
-#                        INITIATIVE.md (that entry was added at `55cac32` 2026-08-25 and retired by
-#                        the user at `cf0220d`). The alias name stays reserved forever — never
-#                        reuse it for different backing weights (append-only contract).
-#                     ── 2026-12-06: `gemma-4-12b-qat` was itself retired from serving
-#                        (plans/qwen4-serve-retire-gemma.md WP-7; TOMBSTONE row below). The
-#                        replacement is now `qwen4-35b-a3b-iq2xxs-kvq8`.
+#                     ── TOMBSTONE 2026-08-25 (user-directed, plans/mtp-serving-rollout.md WP-2).
+#                        The consumers above still store it and error until the user repoints
+#                        them; chain: `gemma-4-12b-qat` (itself retired 2026-12-06), now
+#                        `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   nemotron-4b       obsidian-crucible   vault data.json provider modelId (chat)
 #                     seven-afterlives    same as gemma-4-12b
-#                     ── 2026-08-25 weights upgrade (user-directed, same alias,
-#                        plans/long-context-serving-default.md WP-2): backing file swapped
-#                        lmstudio-community Q4_K_M → unsloth UD-Q4_K_XL (same base model,
-#                        same wire behavior — deliberately NOT the gemma-style
-#                        remove+new-alias path). Model key renamed to match the quant
-#                        (key had no consumer; the alias is what consumers store).
+#                     ── 2026-08-25 weights upgrade, same alias (plans/long-context-serving-default.md
+#                        WP-2): Q4_K_M → unsloth UD-Q4_K_XL, same base model and wire behavior
+#                        (deliberately not the remove+new-alias path).
 #   qwen38-27b-iq3s  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-6) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumer: the Claude Code picker row (router `claude-local.models[]`),
-#                        moved to Qwen4 by the same plan's WP-3. Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-6). Former consumer: the Claude Code picker row (router
+#                        `claude-local.models[]`), moved to Qwen4 by WP-3. Replacement:
+#                        `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   qwen38-27b-iq3s-off  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-6) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumer: router-internal only (a server-enforced
-#                        reasoning hard-cap id; no picker row). Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-6). Former consumer: router-internal only (a server-enforced reasoning
+#                        hard-cap id; no picker row). Replacement: `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   qwen38-27b-iq3s-low  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-6) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumer: router-internal only (a server-enforced
-#                        reasoning hard-cap id; no picker row). Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-6). Former consumer: router-internal only (a server-enforced reasoning
+#                        hard-cap id; no picker row). Replacement: `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   qwen38-27b-iq3s-medium  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-6) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumer: router-internal only (a server-enforced
-#                        reasoning hard-cap id; no picker row). Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-6). Former consumer: router-internal only (a server-enforced reasoning
+#                        hard-cap id; no picker row). Replacement: `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   qwen38-27b-iq3s-high  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-6) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumer: router-internal only (a server-enforced
-#                        reasoning hard-cap id; no picker row). Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
-#                     History of the five (kept, no longer served): registered 2026-09-12
-#                     (plans/local-leg-claude-code-serving-fit.md WP-2), retagged the same day
-#                     (plans/router-effort-mapping-claude-local.md WP-3). Effort was chosen PER
-#                     REQUEST by the router since patch `0007` (`effortKwargs` → upstream
-#                     `chat_template_kwargs`; patch `0009` made `xhigh`/`max` distinct levels);
-#                     the four suffixed ids were the server-enforced hard-cap surface over the same
-#                     UD-IQ3_S weights. A 2026-12-04 engine move to the HIP fork
-#                     (plans/fork-serve-trio.md WP-2) was reverted the same day; they stayed on
-#                     Vulkan until removal.
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-6). Former consumer: router-internal only (a server-enforced reasoning
+#                        hard-cap id; no picker row). Replacement: `qwen4-35b-a3b-iq2xxs-kvq8`.
+#                        History of the five: docs/models/qwen3.8-27b.md.
 #   qwen36-a3b  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-6) — an explicit removal decision, NOT a
-#                        silent repoint. Never had a consumer (bake-off alias, no registry row until
-#                        this tombstone). Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-6). Never had a consumer (bake-off alias). Replacement:
+#                        `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   gemma-4-12b-qat  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
-#                        plans/qwen4-serve-retire-gemma.md WP-7) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumers: the router catalog row (`openwebui`,
-#                        removed by WP-7; the Open WebUI stack is parked); crucible-datapad's
-#                        `annotate` default and fleet-tools's `owui-tools` vision default
-#                        (repointed to `qwen4-35b-a3b-iq2xxs-kvq8` by WP-4 and WP-5); the user's
-#                        vault (repointed by the user to the Qwen4 model key); the `LOCAL_VISION`
-#                        test slot (WP-3). seven-afterlives still stores the alias and errors until
-#                        its agent repins it (user decision 2026-12-06). Replacement alias:
-#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
-#                        name stays reserved forever — never reuse it for different backing weights
-#                        (append-only contract). History: served on the HIP fork from 2026-12-04
-#                        (plans/fork-serve-trio.md WP-2) until this removal.
+#                     ── TOMBSTONE 2026-12-06 (user-directed, plans/qwen4-serve-retire-gemma.md
+#                        WP-7). Former consumers repointed to `qwen4-35b-a3b-iq2xxs-kvq8`:
+#                        crucible-datapad `annotate`, fleet-tools `owui-tools` vision (WP-4,
+#                        WP-5), the user's vault, the `LOCAL_VISION` test slot (WP-3), the router
+#                        catalog row `openwebui` (removed). seven-afterlives still stores the alias
+#                        and errors until its agent repins it (user decision 2026-12-06).
 #   inkling-2-mini-q2kxl-kvq8   router claude-local   NEW 2026-12-04 (plans/fork-serve-trio.md
 #                                                     WP-2): a routed `claude-local.models[]` id in
 #                                                     router/catalog/catalog.json; fork-only.
@@ -134,10 +92,9 @@
 #                                                     `claude-local.models[]` with
 #                                                     `consumers: ["cc", "openwebui"]` (the Claude
 #                                                     Code picker row and Open WebUI).
-#                               crucible-datapad      PENDING WP-4: crucible-datapad
-#                                                     `DEFAULT_LLM_MODEL` moves to this alias.
-#                               fleet-tools       PENDING WP-5: `EXTRACT_VISION_MODEL` of the
-#                                                     parked `owui-tools` service moves to it.
+#                               crucible-datapad      `DEFAULT_LLM_MODEL` (WP-4, landed).
+#                               fleet-tools       `EXTRACT_VISION_MODEL` of the parked
+#                                                     `owui-tools` service (WP-5, landed).
 #   bge-small         news-ingestion      Postgres `PRIMARY KEY (event_id, model)` in the
 #                                         `crisis24_enrich` schema. The wire alias and the
 #                                         stored id DIFFER on purpose: `bge-small` on the wire,
@@ -150,43 +107,22 @@
 #                                         is what makes serving these vectors from llama.cpp
 #                                         instead of sentence-transformers safe — enrich has no
 #                                         embedding-space guard of its own.
-#   gemma-4-26b-a4b   crucible-datapad    annotator default from 2026-11-15 (its plan datapad-away-curation); alias added 2026-09-13
-#                                         (plans/gemma4-26b-a4b-qat-mtp-ladder.md WP-4), the
-#                                         served 128k rung of the QAT+MTP context ladder. Listed
-#                                         here from landing so the append-only contract covers it
-#                                         before anything stores it; this row gains a consumer the
-#                                         day one actually does.
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
-#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
-#                        silent repoint. Former consumer: crucible-datapad (the annotator default,
-#                        repointed to `gemma-4-12b-qat` by the same plan's WP-2; that alias was
-#                        itself retired 2026-12-06, see its tombstone). The weights were
-#                        deleted from the model store. The alias name stays reserved forever —
-#                        never reuse it for different backing weights (append-only contract).
+#   gemma-4-26b-a4b   crucible-datapad    annotator default from 2026-11-15 (plan datapad-away-curation)
+#                     ── TOMBSTONE 2026-12-05 (user-directed, plans/model-store-cleanup.md WP-1).
+#                        Datapad was repointed to `gemma-4-12b-qat` (WP-2; itself retired
+#                        2026-12-06). Weights deleted. History: docs/models/gemma-4-26b-a4b.md.
 #   qwen38-27b-iq3xxs  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
-#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
-#                        silent repoint. Bake-off quant (Qwen3.8-27B UD-IQ3_XXS); weights deleted. Never had a consumer. The alias name stays
-#                        reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-05 (user-directed, plans/model-store-cleanup.md WP-1).
+#                        Bake-off quant (Qwen3.8-27B UD-IQ3_XXS); weights deleted. No consumer.
 #   qwen38-27b-q3kxl  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
-#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
-#                        silent repoint. Bake-off quant (Qwen3.8-27B UD-Q3_K_XL); weights deleted. Never had a consumer. The alias name stays
-#                        reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-05 (user-directed, plans/model-store-cleanup.md WP-1).
+#                        Bake-off quant (Qwen3.8-27B UD-Q3_K_XL); weights deleted. No consumer.
 #   ling-3-tiny-ud-q6-xl  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
-#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
-#                        silent repoint. Bake-off quant (Ling-3.0-tiny UD-Q6_K_XL); weights deleted. Never had a consumer. The alias name stays
-#                        reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-05 (user-directed, plans/model-store-cleanup.md WP-1).
+#                        Bake-off quant (Ling-3.0-tiny UD-Q6_K_XL); weights deleted. No consumer.
 #   ling-3-tiny-q8  (none)
-#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
-#                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
-#                        silent repoint. Bake-off quant (Ling-3.0-tiny Q8_0); weights deleted. Never had a consumer. The alias name stays
-#                        reserved forever — never reuse it for different backing weights
-#                        (append-only contract).
+#                     ── TOMBSTONE 2026-12-05 (user-directed, plans/model-store-cleanup.md WP-1).
+#                        Bake-off quant (Ling-3.0-tiny Q8_0); weights deleted. No consumer.
 #   minicpm5-2b-q6k-c32k-kvf16  (none yet)  NO EXTERNAL CONSUMER — added 2026-10-19
 #   minicpm5-2b-q6k-c64k-kvq8               (plans/minicpm5-2b-q6k-serving.md); Open WebUI only,
 #   minicpm5-2b-q6k-c128k-kvq4              which keys rows by model key (row below).
@@ -215,130 +151,42 @@
 #                                         (unlike the stored-alias consumers above, whose state
 #                                         is NOT regenerable). Capability field contract:
 #                                         docs/model-capabilities.md.
-#                                         ── 2026-09-14 (user decision,
-#                                            plans/bench-dashboard-serving-control.md WP-3): the
-#                                            sync now also OWNS `is_active` for every served key,
-#                                            driven by router/catalog/catalog.json — desired-true iff
-#                                            `openwebui` is in that key's declared `consumers`.
-#                                            Every served key gets a row (created if absent); the
-#                                            router-only and embed/rerank keys get one held
-#                                            INACTIVE rather than no row at all. Every other Open
-#                                            WebUI setting stays admin-owned, and the script still
-#                                            never deletes — hiding is deactivation.
-#                                         ── 2026-09-14 (plans/owui-effort-rows-and-arming.md):
-#                                            the sync also owns DERIVED effort rows, one Open WebUI
-#                                            row per reasoning level with the stored id
-#                                            `<model key>--effort-<none|low|medium|xhigh>`
-#                                            (`base_model_id` = the model key, `params.
-#                                            reasoning_effort` = the level). The id family is a
-#                                            stored identifier in Open WebUI's DB — append-only
-#                                            under this contract from the first row landed
-#                                            (`Qwen3.8-27B-UD-IQ3_S--effort-low`, WP-1). Levels come
-#                                            from router/gateway.config.json `effortKwargs` (+ none);
-#                                            a key with no entry gets no derived rows.
-#                                         ── 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6):
-#                                            the `Qwen3.8-27B-UD-IQ3_S--effort-*` rows have no
-#                                            backing model since its removal; the ids stay
-#                                            reserved. The Open WebUI stack is parked and its
-#                                            bring-back list moves saved defaults off them
-#                                            (fleet-tools `open_webui/AGENTS.md` "Parked").
-#                                            Derived rows now come from whichever catalog row
-#                                            carries `effortKwargs` (the Qwen4 row).
+#                                         The sync also OWNS `is_active` for every served key
+#                                         (router/catalog/catalog.json: active iff `openwebui` is in
+#                                         the key's `consumers`; router-only and embed/rerank keys
+#                                         are held INACTIVE, never deleted) and DERIVED effort rows
+#                                         with the stored id `<model key>--effort-<none|low|medium|
+#                                         xhigh>` (`base_model_id` = the model key,
+#                                         `params.reasoning_effort` = the level, from
+#                                         `effortKwargs` + none). That id family is a stored
+#                                         identifier, append-only from the first row landed; the
+#                                         `Qwen3.8-27B-UD-IQ3_S--effort-*` ids stay reserved with no
+#                                         backing model since 2026-12-06 (the Open WebUI stack is
+#                                         parked; fleet-tools `open_webui/AGENTS.md`).
 #
 # The onnx tier next door keeps its own registry with the same rules and the same header:
 # `onnx/models.yaml` (aliases `gliner2-base`, `gliner2-pii`).
 #
 # ── Bake-off / testing aliases (no external consumer yet) ──────────────────────────────────────
 #
-# `ling-3-tiny-ud-q4-xl`, `ling-3-tiny-ud-q6-xl` (retired 2026-12-05), `ling-3-tiny-q8` (retired
-# 2026-12-05) (the `ling-bakeoff` group
-# below) — quants of Ling-3.0-tiny (bloomer010/Ling-3.0-tiny-GGUF, BailingMoE3 architecture)
-# added for an internal bake-off, not yet adopted by any consumer. Originally four quants;
-# `ling-3-tiny-q4-m` (Q4_K_M) was removed from serving 2026-08-25 (user-directed,
-# plans/mtp-serving-rollout.md WP-2: serve only the dynamic 4-bit/6-bit + the Q8_0 reference). Not
-# a full registry row above because there is nothing to protect yet — these are still subject to
-# rename/removal without the append-only consumer-registry guarantee until a consumer actually
-# adopts one. Move whichever quant wins the bake-off into the table above (with its own row) if
-# and when a consumer starts storing its alias. See
-# `plans/ling-3-tiny-bakeoff-and-gpu-hang-watchdog.md` for how these were validated (llama.cpp
-# version-gated to a BailingMoE3-capable build, canary-first live load order, per-alias
-# save-work-gated probing) — the plan covers getting these four aliases downloaded, configured,
-# and reachable; it does not cover running or judging the bake-off itself.
+# `ling-3-tiny-ud-q4-xl` (the `ling-bakeoff` quant of Ling-3.0-tiny, bloomer010/Ling-3.0-tiny-GGUF,
+# BailingMoE3) is a bake-off alias with no external consumer: it stays subject to rename/removal
+# without the append-only guarantee until a consumer stores it, and moves into the registry above
+# (with its own row) when one does. Its retired siblings are tombstoned above.
 #
-# `gemma-4-12b-qat` — RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-7; tombstoned
-# above, entry removed; the history below is kept). Formerly the `gemma-qat-bakeoff` group —
-# unsloth/gemma-4-12B-it-qat-GGUF's
-# only published quant (UD-Q4_K_XL, QAT = quantization-aware-trained weights), added
-# plans/serving-harness-round-2.md WP-2 as a new no-consumer-yet testing alias, deliberately NOT
-# a repoint of the live `gemma-4-12b` alias above (append-only contract; a same-alias
-# backing-weights swap would be a silent, consumer-facing behavior change — see that plan's
-# Decisions locked). Upgraded 2026-08-25 (plans/mtp-serving-rollout.md WP-2, after the
-# user-directed removal of `gemma-4-12b`): now the full replacement — `--mmproj` (vision, the
-# repo's own mmproj-BF16) and `-md` + `--spec-type draft-mtp` (the repo's 0.24 GiB MTP sidecar,
-# lossless target-verified speculative decode measured +66% tg on this card at temp 0). Still
-# awaiting the user-side consumer repoint recorded in the `gemma-4-12b` tombstone above.
+# Retired bake-off and serving narrative (Gemma 12B QAT, Qwen3.6, Qwen3.8, Ling quants) lives in
+# `docs/models/{gemma-4-12b,qwen3.6-35b-a3b,qwen3.8-27b,ling-3-tiny}.md` "Serving-config history".
 #
-# `qwen36-a3b` — RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6; tombstoned above,
-# entry removed; the history below is kept). Formerly the `qwen36-a3b-bakeoff` group — unsloth/Qwen3.6-35B-A3B-GGUF (`qwen35moe`
-# architecture: a hybrid of attention + SSM/recurrent layers, 256 fine-grained routed experts +
-# 1 shared expert, 8 active per token), added plans/serving-harness-round-2.md WP-4. MoE
-# expert-offload placement search (configs A/B/C: `-ncmoe` layer count on the same maximal
-# `-ngl 99`) landed config B (`-ncmoe 32`, 8 of 40 layers' routed experts GPU-resident) as the
-# winner — config A (`-ncmoe 24`) left an unsafe VRAM margin at moderate/long context; config C
-# (`-cmoe`, all experts CPU-resident) had superior VRAM/RAM headroom but FAILED near-ceiling
-# (~55K token) needle recall reproducibly on two independent probes (degenerate haystack-token
-# regurgitation instead of reasoning, not merely a truncated-but-on-track reasoning trace) — see
-# the group's own fit-math comment below for the full placement-search record. `-c 100000`: the
-# live-verified "useful long-context target" test point from the plan's own scope, not this
-# model's real ceiling (GGUF header reports `qwen35moe.context_length=262144`) — not pushed
-# further this WP, matching "push further only if cheap and justified."
-# Recipe change 2026-08-25 (plans/mtp-serving-rollout.md WP-2): `qwen36-a3b` repointed to the
-# unsloth Qwen3.6-35B-A3B-MTP-GGUF variant (same UD quant recipe + embedded `blk.40.nextn.*` MTP
-# heads) with `--spec-type draft-mtp` — measured +64% tg (29.0 → 47.6 t/s at `-ncmoe 32`),
-# lossless/target-verified; bake-off records from before this date measured the plain non-MTP
-# file. `qwen36-a3b-q5` / `qwen36-a3b-q6` (UD-Q5_K_XL / UD-Q6_K_XL, config B propagated per WP-4
-# step 5: `-ncmoe 34`/`-ncmoe 35`) were REMOVED from serving the same date (user-directed: hold
-# on Q4 only; their MTP-variant downloads were cancelled) — testing-only aliases, no consumer;
-# re-adding them later is a download + config re-add on ask.
-# Recipe change 2026-09-08 (plans/moe-offload-load-mode-and-qwen4exp-fit-math.md WP-1): qwen36-a3b
-# adds --load-mode none (+80% prefill measured, decode flat); -ub 512 dropped from the chat macro
-# (default, was double-specified).
+# :4811 is the node-internal upstream; consumers use the router `:4813` (127.0.0.1:4813 on every
+# node). Crucible vaults still store http://127.0.0.1:4811/v1. :4806 is the
+# container-internal listen port only.
 #
-# `qwen38-27b-iq3xxs` (retired 2026-12-05) / `qwen38-27b-iq3s` (retired 2026-12-06, with its four
-# effort ids; plans/qwen4-serve-retire-gemma.md WP-6) / `qwen38-27b-q3kxl` (retired
-# 2026-12-05) (the former `qwen38-27b-bakeoff` group) — unsloth/Qwen3.8-27B-GGUF (`qwen35` architecture: a DENSE sibling of Qwen3.6-35B-A3B's
-# `qwen35moe`, same hybrid attention+SSM/recurrent layer mix, `full_attention_interval=4`),
-# added plans/serving-harness-round-2.md WP-5. Full `-ngl 99` (no MoE, no `-ncmoe`). VRAM is the
-# binding constraint on this 16 GiB card, not RAM: the `-c 100000` target from this plan's own
-# scope proved unsafe (0.10 GiB free) for even the smallest weights (canary UD-IQ3_S) — live
-# fit-testing (scratch port, exact linear KV-growth rate measured directly) found real safe
-# ceilings well below that target with f16 KV cache: `-c 40960` for UD-IQ3_XXS (2.76 GiB free),
-# `-c 24576` for UD-Q3_K_XL (1.83 GiB free, the largest quant needing the most headroom back).
-# See the group's own fit-math comment below for the full f16-cache record, including a genuine
-# accumulated-page-cache confound this WP found and fixed (`POST /api/models/unload` + a
-# `--force-recreate` for a truly fresh cgroup — see that comment for when each applies).
-# UD-IQ3_S alone was later revisited by plans/qwen38-27b-kv-cache-quantization.md WP-2/3
-# (2026-08-21/22): its `-c 40960`-f16 entry from this WP was superseded by a live-verified
-# q4_0/q4_0 KV-cache-quantization win reaching `-c 120000` at near-parity throughput — see that
-# model's own entry below for the ladder and the decision record; UD-IQ3_XXS/UD-Q3_K_XL were not
-# re-tested (out of that plan's scope) and remain on this WP's original f16-cache config.
-#
-# One base-URL note: consumers reach this router at http://127.0.0.1:4811 (Crucible vaults
-# store http://127.0.0.1:4811/v1). The transitional 4806 host publish was retired 2026-07-27;
-# :4806 survives only as the container-internal listen port.
-#
-# One always-on router replaces the old per-model systemd socket-activation apparatus entirely:
-# llama-swap already does spawn-on-first-request plus `ttl`-based unload, so there's no separate
-# idle/wake layer to maintain, and the idle cost is a few MB of resident Go process, not a
-# full inference server.
+# llama-swap spawns each model on first request and unloads it on `ttl`; there is no separate
+# idle/wake layer.
 
 healthCheckTimeout: 120  # seconds llama-swap waits for a freshly spawned child's checkEndpoint
                          # to go healthy before giving up on the request that triggered the spawn
-startPort: 15800         # first ${PORT} handed to a spawned child; never published outside the
-                         # container — only llama-swap's own :4806 listener is reachable.
-                         # 15800, not 5800: the old value collided (cosmetically — it was
-                         # container-internal) with the fleet's 57X0/5800 dev-port convention,
-                         # and a new repo should not inherit that coincidence.
+startPort: 15800         # first ${PORT} handed to a spawned child; container-internal only
 
 macros:
   # The flags below are carried over verbatim from the compose invocations this service
@@ -368,12 +216,10 @@ macros:
   # size (default: 2048)") and `-ub 512` ("physical maximum batch size (default: 512)"); `-b 2048`
   # stays explicit here (rather than inheriting 8192) so the compute/graph buffer stays small and
   # the VRAM budget is dominated by weights + KV cache, which is what the fit math below is
-  # computed against. `-ub` is deliberately NOT set in this macro (2026-09-08,
-  # plans/moe-offload-load-mode-and-qwen4exp-fit-math.md WP-1) so a per-entry `-ub` override
-  # (the retired `qwen36-a3b`'s `-ub 2048`, removed 2026-12-06) does not double-specify it — llama-server `b10534` warns
-  # `DEPRECATED: argument '-ub' specified multiple times … only last value will be used`
-  # (harmless, last wins, but llama-swap never surfaces the warning — see the `qwen36-a3b` entry
-  # comment below); a consumer that does not override `-ub` runs at the 512 default. `-c`
+  # computed against. `-ub` is deliberately NOT set in this macro, so a per-entry `-ub` override
+  # does not double-specify it (llama-server warns `DEPRECATED: argument '-ub' specified multiple
+  # times`, last wins, and llama-swap never surfaces the warning); an entry that does not override
+  # `-ub` runs at the 512 default. `-c`
   # (context) is set per model below, not in this shared macro, because the safe context size
   # differs per model (see the fit math on each entry and on the `chat` group).
   llama_server_chat_common: >
@@ -384,9 +230,7 @@ macros:
   # The HIP chat macro (plans/fork-serve-trio.md WP-2): the same chat shape as the Vulkan macro
   # above, but through the fork's HIP llama-server via the `hip-llama-server` launcher (WP-1; it
   # fails loud in the default Vulkan-only image target and never falls back to the Vulkan
-  # binary). Only Inkling uses it today (the trio's other members are retired: gemma-4-12b-qat
-  # 2026-12-06, plans/qwen4-serve-retire-gemma.md WP-7; the qwen38-27b-iq3s family was reverted
-  # to Vulkan, then retired 2026-12-06) — backend choice is by measured speed per model (root
+  # binary). Only Inkling uses it today — backend choice is by measured speed per model (root
   # AGENTS.md). `-dev ROCm0` pins
   # the RX 9070: the fork also enumerates the Raphael iGPU as ROCm1. `-np 1` and `-fit off` are the
   # measured fork recipe's (the Qwen long-context fork spike): the fork's `--fit` defaults
@@ -486,9 +330,7 @@ models:
   # is 167 MiB of extra VRAM, noise against the fit math below. Vision requests from Crucible
   # carry `reasoning_effort: "none"`, a correctness requirement: without it the model spends the
   # completion budget on reasoning_content and returns empty `content`.
-  # gemma-4-12B-it-Q4_K_M (alias `gemma-4-12b`) was removed here 2026-08-25 — see the tombstone
-  # in the consumer-registry header above. Its replacement `gemma-4-12b-qat` was itself retired
-  # 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-7).
+  # Gemma 12B QAT was retired 2026-12-06 (tombstoned above; docs/models/gemma-4-12b.md).
   nemotron-3-nano-4B-UD-Q4_K_XL:
     name: "NVIDIA Nemotron 3 Nano 4B (UD-Q4_K_XL)"
     aliases:
@@ -531,25 +373,11 @@ models:
     checkEndpoint: /health
 
   # ── Ling-3.0-tiny bake-off (bloomer010/Ling-3.0-tiny-GGUF), testing only, no external consumer
-  # yet — see plans/ling-3-tiny-bakeoff-and-gpu-hang-watchdog.md (original load-in) and
-  # plans/ling-3-tiny-context-ceiling.md (this -c bump, WP-1). BailingMoE3 architecture (a hybrid
-  # Kimi-Delta-Attention + Multi-head-Latent-Attention MoE, first landed upstream 2026-08-17, PR
-  # #26608) — only 6 of 24 layers carry a conventional KV cache (the other 18 are KDA/linear-
-  # attention layers, no conventional KV cache, no sliding_window metadata), which is why the VRAM
-  # fit math for the `ling-bakeoff` group below was deferred to a live measurement rather than a
-  # static extrapolation from the `chat` group's dense-model math above. `-c 131072` is this
-  # model's real, hard context ceiling — confirmed two independent ways (base model
-  # `inclusionAI/Ling-3.0-tiny`'s HF `config.json`: `max_position_embeddings: 131072`,
-  # `rope_scaling: null`, no extension trick; and a direct GGUF-header parse of all four local
-  # quant files: every one carries `bailingmoe3.context_length = 131072`) — not a round-number
-  # guess. Landed after live needle-in-haystack probes at moderate (32768) and near-ceiling
-  # (~110-120K token) prompt sizes confirmed both correct recall and safe VRAM headroom; see the
-  # `ling-bakeoff` group's fit-math comment below for the live numbers. No `--draft`/`-md`/
-  # speculative-decoding flag on any entry — settled 2026-08-25 (gfx1201-kv-fa-mtp spike
-  # research, docs/gfx1201-kv-fa-mtp-findings.md): Ling-3.0-tiny ships NO MTP heads upstream
-  # (`inclusionAI/Ling-3.0-tiny` config.json: `num_nextn_predict_layers: 0` — not a conversion
-  # strip), so MTP is impossible for this model, not merely deferred. The Q4_K_M entry (alias
-  # `ling-3-tiny-q4-m`) was removed the same date — see the bake-off registry comment above.
+  # yet (plans/ling-3-tiny-bakeoff-and-gpu-hang-watchdog.md, plans/ling-3-tiny-context-ceiling.md).
+  # BailingMoE3 hybrid KDA/MLA MoE: `-c 131072` is the model's hard context ceiling (HF
+  # `max_position_embeddings` and every local GGUF header). No `--draft`/`-md`/MTP flag: the model
+  # ships no MTP heads (`num_nextn_predict_layers: 0`). Fit and ceiling record, and the original
+  # comment: docs/models/ling-3-tiny.md "Serving-config history".
   Ling-3.0-tiny-UD-Q4_K_XL:
     name: "Ling-3.0-tiny (UD-Q4_K_XL)"
     aliases:
@@ -714,11 +542,6 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
-  # ── Gemma4-12B QAT (`gemma-4-12b-qat`) — RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md
-  # WP-7): entry, matrix var `gqat` and set `gqat_retrieval` removed; alias tombstoned in the
-  # registry above. Measured history is kept in the former `gemma-qat-bakeoff` block below the
-  # matrix comments.
-
   # ── Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF, UD-IQ2_XXS + BF16 projector), the local Claude
   # Code model and the vision replacement for gemma-4-12b-qat (plans/qwen4-serve-retire-gemma.md
   # WP-3). Vulkan b13002 (`qwen4exp`). Recipe from the plan's fit spike: all layers on GPU except
@@ -776,190 +599,9 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
-  # RETIRED 2026-12-06: entry removed from serving (plans/qwen4-serve-retire-gemma.md WP-6; alias
-  # tombstoned above). This block stays as the measured record of the entry.
-  # ── Qwen3.6-35B-A3B bake-off (unsloth/Qwen3.6-35B-A3B-GGUF), testing only, no external consumer
-  # yet — see plans/serving-harness-round-2.md WP-4. `-ncmoe 32` (keep the routed-MoE-expert
-  # weights of the first 32 of 40 layers in CPU RAM, the last 8 layers' experts + all non-expert
-  # tensors GPU-resident via the macro's own `-ngl 99`) is the winning placement from the live
-  # A/B/C search — see the `qwen36-a3b-bakeoff` group comment below for the full record and the
-  # registry comment above for why A and C were rejected.
-  # Recipe change 2026-08-25 (plans/mtp-serving-rollout.md WP-2): `-m` repointed from the plain
-  # Qwen3.6-35B-A3B-GGUF file to the MTP-GGUF variant (same unsloth UD-Q4_K_XL recipe + embedded
-  # `blk.40.nextn.*` heads, verified by header scan) with `--spec-type draft-mtp` — embedded-heads
-  # MTP, no sidecar needed. Measured at `-ncmoe 32`: 29.0 → 47.6 t/s tg (+64%), acceptance
-  # 0.65–0.78, lossless at temp 0; batched verification amortizes the per-token CPU-expert
-  # streaming that dominates this `-ncmoe` split's decode cost. VRAM fit re-verified live at this
-  # entry's real `-c 100000` on landing — see the group comment below. The UD-Q5_K_XL/UD-Q6_K_XL
-  # entries that used to follow this one were removed the same date (see the registry comment
-  # above — user-directed hold on Q4 only).
-  # Recipe change 2026-09-08 (plans/moe-offload-load-mode-and-qwen4exp-fit-math.md WP-1): the cmd
-  # below adds a load-mode override. It answers a loader warning that had never been seen —
-  # llama-swap never surfaces a child's stdout (comment above the Qwen3.8-27B-UD-IQ3_S entry) — `W llama_model_loader:
-  # tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for
-  # better performance`, emitted because `-ncmoe 32` puts CPU-resident tensors under mmap by
-  # default. Measured this session: scratch `llama-server` in this container
-  # (`inference-engine-llama`, `crucible-llamacpp-vulkan:b10534-swap243`), production flags
-  # verbatim, 2013-token prefill + 150-token decode, temp 0, two runs, router unloaded first —
-  # default (mmap) 877/959 pp t/s, tg 45.5/45.5; with the override, 1590/1738 pp t/s (+~80%), tg
-  # 44.6/44.4 (decode flat within noise). The dense `qwen38-27b-iq3s` control (all-GPU, no
-  # CPU-resident tensors) saw 771/812 → 768/789 pp, tg flat — the win is specific to CPU-resident
-  # weight tensors under `-ncmoe`, so this is an MoE-offload recipe, not a fleet rollout (only
-  # this entry qualifies today). RAM
-  # consequence: the 32 CPU layers' routed experts (15,363 MiB) become an anonymous pinned
-  # `Vulkan_Host` buffer instead of evictable page cache, for the 1800 s ttl this entry already
-  # carries below (62 GB host RAM).
-
-  # RETIRED 2026-12-06: the Qwen3.8-27B-UD-IQ3_S entry and its four effort entries were removed
-  # from serving (plans/qwen4-serve-retire-gemma.md WP-6; aliases tombstoned above). The blocks
-  # below stay as their measured record.
-  # ── Qwen3.8-27B dense bake-off (unsloth/Qwen3.8-27B-GGUF), testing only, no external consumer
-  # yet — see plans/serving-harness-round-2.md WP-5. Full -ngl 99 (dense, no MoE offload). Per-quant
-  # -c set to each quant's own live-verified safe VRAM ceiling — see registry comment above and
-  # the group's own fit-math comment below for why these are lower than the plan's 100K target.
-  #
-  # ── q4q4 KV ladder landing (host-verified 2026-08-25, plans/long-context-serving-default.md
-  # WP-3, user-directed) ── IQ3_S's proven `-ctk q4_0 -ctv q4_0 -fa on` recipe propagated to
-  # ALL THREE quants (supersedes the 2026-08-21/22 "IQ3_S only" decision below — f16 KV cannot
-  # reach the 128k+ goal on any of these: 0.0625 MiB/token × 131072 ≈ 8 GiB beside 10-12 GiB
-  # weights). Live numbers, all needle-at-depth at ~89-90% real fill, temp 0, recall exact,
-  # fused-fa confirmed by VRAM arithmetic (f16 KV would not have loaded; per-quant residual
-  # non-weight overhead matches the measured ~17.6 KB/token q4q4 rate + a small fused buffer):
-  # - UD-IQ3_XXS: -c 40960 f16 → 131072 q4q4. Footprint 13.5 GB, 2.50 GiB free at peak; recall
-  #   exact at 116,863 real tokens; pp 370 t/s at scale, tg 26.8. 256k test: -c 262144 LOADS
-  #   but leaves ~142 MB free — decisive fit-FAIL, recorded from a live load, reverted.
-  # - UD-IQ3_S: -c 120000 → 131072 (same recipe as before). 1.59 GiB free at peak — holds the
-  #   ~1.5 GiB gate, barely; recall exact at 116,863 real tokens; pp 366 t/s, tg 25.6.
-  # - UD-Q3_K_XL: -c 24576 f16 → 65536 q4q4 — its max-safe rung: 1.73 GiB free at peak (the
-  #   next rung, 81920, predicts ≈1.48 GiB — under the gate); recall exact at 58,422 real
-  #   tokens; pp 512 t/s, tg 27.9. 131072 is analytically impossible for this quant's 12.2 GiB
-  #   weights; recorded as the plan's expected step-down, with numbers.
-  # 262144 fits NO qwen38 quant (XXS measured above; S/Q3_K_XL strictly worse by weights).
-  # ── KV-cache-quantization decision (host-verified 2026-08-21/22, plans/qwen38-27b-kv-cache-
-  # quantization.md, WP-2) — UD-IQ3_S only, not propagated to its sibling quants above/below.
-  # Ladder tested via scratch llama-server, journalctl -k -f watched throughout, zero hang
-  # signature: A (f16/f16, the prior `-c 40960` baseline) -> B (q8_0/q8_0): correct, flash_attn
-  # fused, but fails the fit bar -- safe real-token ceiling ~62-65K under the 1.5-2 GiB
-  # VRAM-margin convention (c=90000 measured only 1.38 GiB free), short of the ~100K target ->
-  # D (q4_0 K/f16 V): rejected analytically without a live probe -- its measured cache footprint
-  # (1640 MiB @ c=40960, 42.0 KB/cell) is LARGER than B's (1360 MiB, 34.8 KB/cell), since V stays
-  # f16 and dominates cache size; quantizing only K cannot fix a fit problem B already had ->
-  # landed: q4_0/q4_0 (both K and V quantized -- NOT the plan's literal "mixed q4/q8" candidate
-  # E, which was expected per the plan's own audit disposition to hit the
-  # plans/ling-3-tiny-context-ceiling.md-documented non-fused-attention-fallback penalty for a
-  # mismatched quantized pair; symmetric q4_0/q4_0 avoids that risk category entirely and was
-  # confirmed live, not assumed, to keep flash_attn fused with zero fallback on every one of 4
-  # loads that WP -- see runs/dispatch/wp-2-report.md for the full deviation rationale). Clears
-  # every desired-result-bar axis: prompt_tokens=96,578 real at a c=120000 probe (calibrated
-  # target 100,000, within the +/-10% tolerance band), hot-median decode 34.37 tok/s (0.5% off
-  # the 34.55 tok/s f16 baseline, well inside the 15% band), zero correctness regression across
-  # an 8/12-prompt quality-corpus subset (all 8 categories) vs. the f16 baseline, VRAM margin
-  # 2.14-2.18 GiB. Full cold/warm/hot sweep (genuine per-round scratch-process restarts):
-  # (former llama/bakeoff/records, now in eval-harness inference_research) records/qwen38-27b-iq3s-kv-e-alt-q4q4-c120000/.
-  #
-  # Live verification of the router-managed alias's actual KV/FA state (WP-3, post-landing):
-  # `-v` was tried and then REMOVED -- it does make llama-server emit the `type_k`/`type_v`/
-  # `flash_attn` lines (confirmed via WP-2's scratch-server A/B test), but `fetch_router_logs`/
-  # `docker logs` never surface a router-managed child's own stdout AT ALL, verbose or not --
-  # confirmed directly post-restart: `/logs` and `docker logs` show only llama-swap's own
-  # request/health lines and the container entrypoint banner, zero lines from the llama-server
-  # child itself, `-v` present or absent. This is a harder limit than WP-2's Step-0 finding
-  # diagnosed (it blamed the missing `-v` flag; the real cause is llama-swap's own log capture
-  # never forwarding child stdout for router-managed processes, full stop) -- corrected here
-  # rather than left standing. Verified instead via VRAM arithmetic, quantitatively, not just a
-  # "did it load" check: fresh cold load measured 13.720 GiB total (weights 11.214 GiB + 2.506
-  # GiB non-weight overhead); the scratch-verified q4_0/q4_0 cache at this exact context
-  # (2110.50 MiB) accounts for all but ~456 MiB of that overhead (a plausible compute/graph
-  # buffer) -- and f16/f16 KV at this context would need ~7.34 GiB (this WP's own measured
-  # linear 0.0625 MiB/token rate), which would put total VRAM at ~18.99 GiB against a 15.92 GiB
-  # card -- i.e. it would not have loaded at all. The clean load at 13.720 GiB is itself
-  # quantitative proof the intended quantized cache is active, not an assumption from the
-  # request flags. Full results: docs/qwen38-27b-bakeoff-results.md.
-  # (Retired entry note, kept as history: the backstop the Qwen3.8-27B-UD-IQ3_S entry carried.)
-  # ── Runaway-output backstop (plans/local-leg-claude-code-serving-fit.md WP-2, 2026-09-12) ──
-  # This is the id Claude Code's local leg runs on by default, and an unbounded reasoning run on
-  # it reached 22,159 output tokens against Claude Code's 32,000-token CLIENT ceiling (the
-  # session died on `exceeded the 32000 output token maximum`). `--reasoning-budget 8192` caps
-  # the thinking segment at about a quarter of that ceiling so the remaining budget is always
-  # available for `content`; `--reasoning-budget-message` is what the server injects before the
-  # end-of-thinking tag when the cap is hit, so a truncated trace ends deliberately instead of
-  # mid-sentence. Neither flag is request-overridable (WP-1 probe 1: a request-level
-  # `reasoning_budget` field is silently ignored — it exists only as a server flag), which is
-  # exactly why this is a backstop and not a preference.
-  #
-  # THE VALUE 8192 IS GATED, NOT PROVEN HERE. docs/test-matrix-results.md records this exact
-  # cell (qwen38-27b-iq3s, q4_0/131072) FAILING three needle probes at `--reasoning-budget 128`
-  # — all at position 0.45 with `finish_reason: stop`, i.e. a genuine recall regression, not a
-  # length artifact — so any bounded budget has to be re-measured against the unbudgeted
-  # baseline before it can be trusted. 8192 is 64x that failing value and far above the
-  # reasoning length of every probe that passed, but the number stands or falls on the
-  # baseline-vs-budget needle regression run at go-live (both `--size moderate` and
-  # `near_ceiling --context-ceiling 131072`; invocations in
-  # runs/dispatch/local-leg-claude-code-serving-fit-wp-2-report.md). If it regresses, drop these
-  # two flags again rather than shipping a recall loss — the effort ids below are unaffected
-  # either way, since the client opts into those explicitly.
-
-  # RETIRED 2026-12-06 with the entries it describes (plans/qwen4-serve-retire-gemma.md WP-6).
-  # ── Reasoning-effort surface for Claude Code's local leg ─────────────────────────────────────
-  # (plans/local-leg-claude-code-serving-fit.md WP-2 landed the entries, 2026-09-12;
-  #  plans/router-effort-mapping-claude-local.md WP-3 re-scoped them, 2026-09-12.)
-  #
-  # Effort on this leg is chosen PER REQUEST by the router (patch `0007`,
-  # plans/router-effort-mapping-claude-local.md WP-2, 2026-09-12): the Anthropic->OpenAI
-  # conversion leg maps the harness's `output_config.effort` / `thinking` onto
-  # `chat_template_kwargs` on the upstream body, from the per-model `effortKwargs` table in
-  # router/gateway.config.json -- no model-id rewrite and no swap. (The earlier reading, from
-  # plans/local-leg-claude-code-serving-fit.md WP-1's spike
-  # (the fleet's local-leg-serving-fit spike record, probe 3) -- that the
-  # conversion leg forwards NO effort/thinking field of any shape, so the model id is the only
-  # effort surface that reaches the model -- was measured on the pre-`0007` router and is
-  # superseded.) The four entries below remain the explicit SERVER-ENFORCED HARD-CAP surface:
-  # a caller that wants a ceiling llama-server itself enforces asks for the id, and no
-  # per-request kwarg can raise it. They are the SAME UD-IQ3_S weights and the same
-  # `-c 131072 / -ctk q4_0 / -ctv q4_0 / -fa on / --jinja` as `Qwen3.8-27B-UD-IQ3_S` above,
-  # differing ONLY in the reasoning flags. Consumer: router-internal -- `consumers: ["router"]`
-  # in router/gateway.config.json (no Claude Code picker row, no Open WebUI row; only the
-  # unsuffixed `qwen38-27b-iq3s` is a picker row), registry header above; append-only like every
-  # other alias here.
-  #
-  # They join the existing `qwen38-27b-bakeoff` group rather than a new `qwen38-27b-serving`
-  # group on purpose: identical weights (11.21 GiB) at an identical context and cache type, so
-  # that group's own VRAM fit-math record applies to them verbatim, and its `swap: true` +
-  # `exclusive: true` already produce exactly the wanted behaviour -- selecting a different
-  # effort id swaps the resident model (one reload; only one of these fits on a 15.92 GiB card
-  # regardless). A second exclusive group would restate that invariant in two places without
-  # changing any behaviour. Group membership is not a consumer marker here: the unsuffixed
-  # `qwen38-27b-iq3s` has had a stored consumer for weeks while living in the same group, and the
-  # registry header above is what records consumer status.
-  #
-  # Flag semantics, quoted verbatim from `llama-server --help` in this image (b13002; identical on b10534):
-  #   -rea, --reasoning [on|off|auto]   "Use reasoning/thinking in the chat ('on', 'off', or
-  #                                      'auto', default: 'auto' (detect from template))"
-  #   --reasoning-budget N              "token budget for thinking: -1 for unrestricted, 0 for
-  #                                      immediate end, N>0 for token budget (default: -1)"
-  #   --reasoning-budget-message MSG    "message injected before the end-of-thinking tag when
-  #                                      reasoning budget is exhausted (default: none)"
-  #
-  # `--reasoning off` is used for the `-off` entry in preference to
-  # `--chat-template-kwargs '{"enable_thinking":false}'`: it is the server-level,
-  # template-agnostic expression of "no reasoning in this chat", which is the flag's whole
-  # documented job, whereas `--chat-template-kwargs` injects a raw template variable whose NAME
-  # (`enable_thinking`) is specific to the Qwen3.8 template -- if that template ever stopped
-  # reading the variable the flag would go silently inert (no error, reasoning quietly back on),
-  # which is the exact "guard passes and the thing is wrong" failure family this directory's
-  # AGENTS.md is about. The underlying suppression is spike-verified on these very weights: probe
-  # 1 sent `chat_template_kwargs:{"enable_thinking":false}` per request and got zero reasoning
-  # characters back (vs 74 by default). If the go-live smoke shows `--reasoning off` NOT
-  # suppressing the trace on this build, the measured fallback is that `--chat-template-kwargs`
-  # form -- swap the flag, do not add a second mechanism on top.
-  #
-  # `-off` and `-high` are the two ends: `-off` emits no reasoning at all, `-high` is exactly
-  # today's unbudgeted behaviour (`--reasoning-budget -1` is the server default, stated
-  # explicitly so the entry is self-describing and its metadata is a true projection of `cmd:`).
-  # `-low` (1024) and `-medium` (4096) are bounded traces. None of these four carries the
-  # unsuffixed entry's 8192 backstop value, so the recall gate on that value does not transfer to
-  # them -- `-low`/`-medium` are an explicit client choice to trade trace length for latency, and
-  # the same needle probes should be re-run against them before any of them is made a default.
+  # Retired from serving 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6/WP-7): Qwen3.6-35B-A3B,
+  # Qwen3.8-27B IQ3_S with its four effort entries, and Gemma 12B QAT. Their entry comments live in
+  # docs/models/{qwen3.6-35b-a3b,qwen3.8-27b,gemma-4-12b}.md "Serving-config history".
 
   # ── Fork-served addition (plans/fork-serve-trio.md WP-2, 2026-12-04): on the HIP macro, a solo
   # matrix set admitted by the headless fit gate (reading on its set below). The planned long Qwen
@@ -1019,452 +661,26 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
-# Residency: one `matrix` (replaced the nine `groups:` 2026-10-19, plans/serving-control-redesign.md
-# WP-5; semantics measured in docs/serving-control-spikes-2026-10.md, rule in llama/AGENTS.md).
-# Each `sets:` entry names models allowed to be resident together (`&`); loading a model moves
-# residency to a permitted set containing it and stops every model outside that set. Invariant
-# (headless fit gate, user 2026-12-04, plans/fork-serve-trio.md): a set is permitted when its
-# deepest served request, measured live in the served container with every set member loaded,
-# leaves >= 512 MiB free on the card (dGPU mem_info_vram_used/total, sampled through the request).
-# Fail-closed: a repointed key that fails stays on its previous recipe, a new key that fails is
-# not added. Basis per set: the fork-served set (ink; gqat_retrieval was too until its removal
-# 2026-12-06, plans/qwen4-serve-retire-gemma.md WP-7) is
-# admitted under the headless gate with its reading on the set; every other set was admitted
-# under the former ~12.8 GiB desktop-shared budget (2026-07-26 basis, fit math below) and keeps
-# its measured footprint, not re-measured. Retrieval models coexist with each other and with one small live chat model; chat
-# models never coexist with each other; the 27B, the MoE-offload models and every research-only
-# alias are solo sets (the quiet-GPU eviction the bake-off relies on). A model with no measured
-# fit beside retrieval is solo (fail safe). Every model key appears in at least one set. ttl
-# still unloads every model individually. Footprints: retrieval trio ≈1.5 GiB; nemotron-4b
-# ≈5.5 GB; gemma-4-12b-qat (retired 2026-12-06) ≈11.5 GB (10.7 GiB); MiniCPM5-2B ≤3536 MiB;
-# the 27B 13.72 GiB.
+# Residency: one `matrix` (rule in llama/AGENTS.md "Residency"; semantics measured in
+# docs/serving-control-spikes-2026-10.md). Each `sets:` entry names models allowed to be resident
+# together (`&`); loading a model moves residency to a permitted set containing it and stops every
+# model outside that set. A set is permitted when its deepest served request, measured live in the
+# served container with every set member loaded, leaves >= 512 MiB free on the card (headless fit
+# gate, user 2026-12-04, plans/fork-serve-trio.md; dGPU mem_info_vram_used/total sampled through
+# the request). Fail-closed: a repointed key that fails stays on its previous recipe, a new key that
+# fails is not added. Each set carries its basis and reading. Sets admitted before the gate keep
+# their measured footprints (desktop-shared 2026-07-26 basis: docs/test-matrix-results.md "Fit
+# basis"). Retrieval models coexist with each other and with one small live chat model; chat models
+# never coexist with each other; a model with no measured fit beside retrieval is solo (fail safe).
+# Every model key appears in at least one set. ttl still unloads every model individually.
 #
-# ── Measurement history (carried over from the former groups' comments) ──
+# Fit basis and measurement history of the retired and bake-off entries: docs/test-matrix-results.md
+# "Fit basis" and the per-model dossiers' "Serving-config history" (docs/models/).
 #
-# ── Former `chat` group history ── Under the old `groups:` layout a chat request evicted the
-# retrieval models (exclusive: true). The eviction-and-restore cycle was tested at cutover
-# (2026-07-26, gemma-4-12B Q4_K_M as the chat member, RX 9070/RADV): two full evict→reload
-# cycles, embeddings byte-identical after each reload, ~1.3s retrieval reloads warm, no amdgpu
-# errors in the kernel log. Under the matrix a small chat model sits beside retrieval instead.
-#
-# ── VRAM fit math (host-verified 2026-07-26, no container/model touched to get these numbers) ──
-#
-# GPU VRAM: `cat /sys/class/drm/card1/device/mem_info_vram_total` = 17,095,983,104 bytes
-# = 15.92 GiB / 17.10 GB (RX 9070, matches its 16G nameplate). This is a machine with an active
-# interactive desktop session on the SAME gpu, not a headless inference box: at measurement
-# time `mem_info_vram_used` = 3,327,463,424 bytes (~3.1 GiB / 3.3 GB), and `fuser /dev/dri/*`
-# showed ghostty, firefox, LM Studio, obsidian, and nvtop all holding the render node. So real
-# free VRAM at request time is ~12.8 GiB / 13.8 GB, not the full nameplate figure — and
-# matrix eviction only stops THIS router's own children; it cannot and does not free VRAM held
-# by other GPU clients on the host. The math below uses both figures: nameplate total (an upper
-# bound assuming nothing else is using the GPU) and the measured free-now figure (the realistic
-# bound on this desktop-shared host).
-#
-# Per-model weights are exact file sizes (`stat -c %s`) on the candidate GGUFs already on disk
-# (paths below mapped at measurement time to `~/.lmstudio/models/<publisher>/<repo>/…`; the
-# GGUF-home move has since completed, and the host layout is now
-# `$MODELS_DIR/<publisher>/<repo>/…`). KV cache is computed from each GGUF's own
-# header metadata (block count, per-layer attention.head_count_kv,
-# attention.key_length/value_length, attention.sliding_window — read directly, no model
-# loaded) at f16 KV (llama.cpp's default cache type, unquantized) and is SWA-aware: gemma4
-# declares a per-layer sliding_window (1024
-# tokens) and llama.cpp allocates the reduced cache size for the majority of layers that use it,
-# not the full requested context — only the minority "global" layers (the ones with a markedly
-# smaller head_count_kv in the GGUF metadata) scale with the full context size.
-#
-# - gemma-4-12B-it-Q4_K_M (IN, cutover-tested): weights 7,381,384,864 B = 6.87 GiB / 7.38 GB.
-#   48 layers (40 local @ head_count_kv=8 capped at the 1024-token sliding window, 8 global @
-#   head_count_kv=1 scaling with context), key/value head dim 512. At the configured -c 32768,
-#   SWA-aware KV ≈ 1.12 GiB / 1.21 GB → weights+KV ≈ 8.0 GiB / 8.6 GB. Comfortably under BOTH
-#   the nameplate total and the measured ~12.8 GiB free-now, leaving ~4.8 GiB for the
-#   compute/graph buffer even on this desktop-shared host.
-# - NVIDIA-Nemotron-3-Nano-4B-UD-Q4_K_XL (IN, small/fast option; weights upgraded 2026-08-25
-#   from lmstudio Q4_K_M — see the registry note, plans/long-context-serving-default.md WP-2):
-#   weights 3,133,118,624 B = 2.92 GiB / 3.13 GB. `nemotron_h` is a hybrid Mamba/attention
-#   architecture — only 4 of its 42 layers are real attention (head_count_kv=8, head dim 128,
-#   blocks 12/17/24/32); the other 38 are SSM/conv state layers whose per-token state is
-#   ~constant in sequence length, not a KV cache in the usual sense, and this arch carries no
-#   sliding_window metadata. KV ≈ 16 KiB/token (4 layers × 8 heads × 256 dims × f16).
-#   Live-measured 2026-08-25 at the landed -c 131072: total footprint ≈5.5 GB used
-#   (weights+KV+buffers), >9 GB free — needle-at-depth recall exact at a real 117,982-token
-#   prompt (90% fill), prefill 2,353 t/s. 256k VALID: at -c 262144 footprint ≈7.9 GB,
-#   >7 GB free, recall exact at a real 234,542-token prompt (89.5%), prefill 1,649 t/s —
-#   262144 is a valid config for this alias; 131072 is the serving default per plan. The GGUF
-#   header claims context_length=1048576 (both lmstudio and unsloth conversions); the NVIDIA
-#   base config says max_position_embeddings=262144 — targets clamped to the smaller. Note:
-#   this model routinely returns its answer in `reasoning_content` with empty `content` on
-#   terse factual asks — count both channels before calling a response empty.
-# - gemma-4-26B-A4B-it-QAT-Q4_0 (OUT — for now): weights 14,439,362,752 B = 13.45 GiB /
-#   14.44 GB. That number ALONE already exceeds the measured ~12.8 GiB free-now on this
-#   desktop-shared host, before any KV cache or compute/graph buffer is added. Even against the
-#   full 15.92 GiB nameplate total (i.e. only if every other GPU client on the host were closed
-#   first), weights + SWA-aware KV at a modest -c 8192 land around 14.0 GiB, leaving well under
-#   2 GiB for the compute buffer — too thin a margin to add blind. Revisit if this box becomes
-#   dedicated/headless (removing the ~3.3 GB desktop baseline), or under a more aggressive quant
-#   (Q2_K/Q3) that shrinks the weights figure materially.
-# - 27B (Qwen3.6-27B-Q4_K_M, 16,547,398,784 B = 15.41 GiB/16.55 GB), 31B
-#   (gemma-4-31B-it-QAT-Q4_0, 17,651,000,768 B = 16.44 GiB/17.65 GB), 35B-A3B
-#   (Qwen3.6-35B-A3B-Q4_K_M, 21,166,757,728 B = 19.71 GiB/21.17 GB) — all OUT, per the plan's
-#   expectation, but on measured weight sizes rather than an assumed 16G ceiling: 27B's weights
-#   alone leave only 0.5 GiB against the full 15.92 GiB nameplate before any KV/compute buffer;
-#   31B's and 35B-A3B's weights alone already exceed the card's total nameplate capacity, i.e.
-#   they cannot load fully-offloaded on this GPU regardless of context size or what else is
-#   running.
-# ── Ling-3.0-tiny (former `ling-bakeoff` group) — quant bake-off, testing only, canary-first
-# (see plans/ling-3-tiny-bakeoff-and-gpu-hang-watchdog.md). Each quant is a solo matrix set: no
-# quant needs to coexist with anything during testing, and solo is also a safety property —
-# only one untrusted-on-this-host-architecture process resident at a time. Each model entry
-# above carries its own `ttl: 1800`.
-#
-# ── VRAM fit math (host-verified 2026-08-20, live single- + multi-turn canary probes, two of
-# the four bake-off quants — the other two land in WP-3) ──
-#
-# Not extrapolated from the `chat` group's dense-model math above — deliberately measured live
-# instead, since this architecture's 6-of-24-layers-have-KV-cache shape (the other 18 are
-# KDA/linear-attention, no conventional KV cache, no sliding_window metadata) makes a static
-# extrapolation unreliable. `mem_info_vram_used` read directly before/after each load, at
-# -c 8192, after both a single-turn and a ≥3-turn (5-message) exchange per model, watched
-# against `journalctl -k -f` throughout with zero MES/wedged/reset signature.
-#
-# Baseline (nothing from this group loaded, desktop session active): 1,204,256,768 B
-# = 1.12 GiB / 1.20 GB. (Lower than the `chat` group's older 2026-07-26 desktop-baseline
-# measurement of ~3.1 GiB — a snapshot of whatever else happened to be holding the render node
-# that day, not a fixed floor; re-measure at request time rather than assuming either figure.)
-#
-# - Ling-3.0-tiny-Q4_K_M: weights 4,823,894,880 B = 4.49 GiB / 4.82 GB. Peak `mem_info_vram_used`
-#   after load + single-turn + multi-turn: 6,148,374,528 B = 5.73 GiB / 6.15 GB → weights+KV+
-#   buffer delta from baseline ≈ 4.60 GiB / 4.94 GB, i.e. only ~0.11 GiB of KV+compute-buffer
-#   overhead beyond the weights alone — small, consistent with only 6/24 layers carrying a real
-#   KV cache and the conservative `-c 8192`. Comfortably under the 15.92 GiB nameplate total.
-# - Ling-3.0-tiny-UD-Q4_K_XL: weights 5,340,611,328 B = 4.97 GiB / 5.34 GB. Peak
-#   `mem_info_vram_used` after load + single-turn + multi-turn (measured after `exclusive: true`
-#   fully evicted Q4_K_M first): 6,602,141,696 B = 6.15 GiB / 6.60 GB → weights+KV+buffer delta
-#   from baseline ≈ 5.03 GiB / 5.40 GB, ~0.05 GiB overhead beyond weights alone. Also
-#   comfortably under the nameplate total.
-#
-# - Ling-3.0-tiny-UD-Q6_K_XL: weights 7,274,546,528 B = 6.77 GiB / 7.27 GB. Peak
-#   `mem_info_vram_used` after load + single-turn + multi-turn (baseline re-measured at
-#   1,295,380,480 B / 1.21 GiB just before this load — a few hundred MB higher than the Q4
-#   pair's baseline above, ordinary desktop-VRAM fluctuation, not a fixed floor):
-#   8,540,147,712 B = 7.95 GiB / 8.54 GB → delta from baseline ≈ 6.75 GiB / 7.24 GB, i.e.
-#   essentially weights-alone (the ~0.03 GiB "negative overhead" against the raw weights figure
-#   is baseline-measurement noise, not a real effect — two `mem_info_vram_used` reads taken
-#   minutes apart on a shared desktop session routinely differ by a few hundred MB). Comfortably
-#   under the 15.92 GiB nameplate total.
-# - Ling-3.0-tiny-Q8_0: weights 8,408,187,968 B = 7.83 GiB / 8.41 GB — the largest single file
-#   in this group. Note: its first single-turn probe (`max_tokens: 128`) hit `finish_reason:
-#   "length"` with EMPTY `content` — this model's reasoning trace is more verbose than
-#   Q4_K_M/UD-Q4_K_XL/UD-Q6_K_XL's, similar in shape to gemma-4's own `max_tokens >= 128`
-#   requirement (see the `chat` group's macro comment) but needing more headroom still;
-#   `max_tokens: 512` got a real answer. Not a hang, not a config defect — a bake-off/testing
-#   finding worth carrying into whatever `max_tokens` the eventual bake-off evaluation uses; no
-#   change made here since this group's `cmd` doesn't set `max_tokens` (that's a per-request
-#   field, not a server flag). Peak `mem_info_vram_used` after load + both probes:
-#   9,657,081,856 B = 8.99 GiB / 9.66 GB → delta from baseline ≈ 7.79 GiB / 8.36 GB, again
-#   essentially weights-alone within the same measurement-noise band as UD-Q6_K_XL above.
-#   Comfortably under the 15.92 GiB nameplate total — even this largest quant leaves several
-#   GiB of headroom on this card.
-#
-# All four bake-off quants now load individually within nameplate VRAM with no compute-buffer
-# surprises; none were tested loaded simultaneously (each quant is a solo set by design —
-# see above — so that was never the point).
-#
-# ── Context ceiling raised to 131072 (host-verified 2026-08-21, see
-# plans/ling-3-tiny-context-ceiling.md) ──
-#
-# `-c 8192` above was deliberately conservative pending a live measurement of this hybrid
-# KDA/MLA architecture's per-token KV cost; that measurement is now in. GGUF-header geometry
-# (all four quants, byte-identical across quants): `block_count=24`,
-# `attention.head_count_kv` nonzero at exactly 6 of 24 positions (the MLA layers) with
-# `attention.key_length=576` = `attention.kv_lora_rank(512) + rope.dimension_count(64)` — a
-# single compressed latent cached once per token per real-KV layer, not per-attention-head
-# (`attention.head_count=16`), which is the mechanism (not a guess) behind MLA's cache being far
-# smaller than a dense model's at the same head count/context. Assuming f16 storage of that
-# 576-element latent on both the K and V side across the 6 real-KV layers predicts ≈13.5
-# KB/token of KV overhead — matches the already-measured Q4_K_M `-c 8192` delta above (≈0.11
-# GiB) almost exactly, and extrapolated linearly to 131072 tokens predicts only ≈1.7-1.8 GiB of
-# KV overhead even at max context, against the ~12.8 GiB realistic free-VRAM budget below.
-#
-# Live needle-in-haystack probes (moderate ~32768 and near-ceiling ~110-120K prompt tokens,
-# correct recall required, `journalctl -k -f` watched throughout, zero MES/wedged/reset
-# signature) at `-c 131072`:
-#
-# - Ling-3.0-tiny-Q4_K_M (canary, WP-1 Part A, f16 cache): baseline 1,739,743,232 B (1.62 GiB).
-#   Single-turn ping: 7,624,044,544 B (7.10 GiB). Moderate probe (29,463 real prompt tokens,
-#   correct recall): 7,698,051,072 B (7.17 GiB). Near-ceiling probe (111,272 real prompt tokens,
-#   correct recall, 62.2s wall): PEAK 8,013,406,208 B (7.46 GiB) → 1.35 GiB overhead beyond the
-#   4.49 GiB weights (KV + compute buffer combined, at the full -c 131072 pre-allocation) —
-#   under the ≈1.7-1.8 GiB a-priori estimate above. Real measured KV growth rate between the two
-#   probes ≈3.85 KB/token (vs the ≈13.5 KB/token worst-case estimate — the gap is explained
-#   below). Zero journal signature either probe. Comfortably under nameplate.
-# - KV cache type test (WP-1 Part B): a hard-gated symmetric q8_0/q8_0 + `-fa on` compatibility
-#   test was run on the canary given two upstream risk signals for this architecture+backend
-#   combination (BailingMoE3's own merge PR reported "freezes on Vulkan"; the closely-related
-#   DeepSeek MLA family has an open llama.cpp issue where quantized K-cache produces "confident
-#   gibberish" while the server stays healthy). **Result: REJECTED, not landed.** A scratch
-#   verbose-logged load confirmed flash_attn=enabled and real quantization took effect (K cache
-#   14.34 MiB at q8_0 vs 27.00 MiB at f16, same 4096-token context) — and confirmed MLA caches
-#   only ONE side (`V (q8_0): 0.00 MiB` — a single shared latent, not separate K/V caches, which
-#   is why the real KV rate above is ~3.5x smaller than the dual-sided worst-case estimate).
-#   The moderate probe (29,463 tokens) recalled correctly, matching the f16 baseline exactly
-#   (GLiNER2 exact-entity-match + bge-m3 cosine similarity 1.0, both trivial since the completion
-#   text was byte-identical). But the near-ceiling probe (111,272 tokens, identical prompt to the
-#   f16 baseline) FAILED both times it was run: `finish_reason: "length"`, empty `content`, the
-#   full 1024-token budget spent on `reasoning_content` that never located the embedded fact —
-#   reproduced on a second attempt (10.4s wall, 111,268/111,272 tokens cache-hit, so not a
-#   prefill-timing fluke) with the model's own reasoning trace showing it searching the wrong
-#   region of the prompt. No hang, no journal signature, container stayed healthy throughout —
-#   this is a correctness regression specific to quantized cache at large context, not a Vulkan
-#   freeze. Per the plan's Part B decision rule, `ling-3-tiny-q4-m` (and, transitively, all four
-#   quants — WP-2 stays f16-only) keep the f16 default; `-ctk`/`-ctv`/`-fa` are NOT added to any
-#   entry in this group. Worth a separate, narrower follow-up if throughput ever motivates
-#   revisiting this — not attempted again in this plan.
-# - Ling-3.0-tiny-UD-Q4_K_XL (WP-2, f16 cache): weights 5,340,611,328 B = 4.97 GiB / 5.34 GB.
-#   Near-ceiling probe (111,269 real prompt tokens, correct recall, `finish_reason: "stop"`,
-#   62.15s wall): PEAK 8,366,440,448 B = 7.79 GiB / 8.37 GB → ≈1.20 GiB overhead beyond weights
-#   (using WP-1's clean empty-group baseline of 1,739,743,232 B / 1.62 GiB — see methodology
-#   note below). Zero journal signature. Comfortably under nameplate.
-# - Ling-3.0-tiny-UD-Q6_K_XL (WP-2, f16 cache): weights 7,274,546,528 B = 6.77 GiB / 7.27 GB.
-#   Near-ceiling probe (111,271 real prompt tokens, correct recall, 61.93s wall): PEAK
-#   10,316,177,408 B = 9.61 GiB / 10.32 GB → ≈1.21 GiB overhead beyond weights, in line with
-#   UD-Q4_K_XL above. Zero journal signature. Comfortably under nameplate.
-# - Ling-3.0-tiny-Q8_0 (WP-2, f16 cache): weights 8,408,187,968 B = 7.83 GiB / 8.41 GB — the
-#   largest quant in this group. Single-turn ping needed `max_tokens: 512` (18 completion
-#   tokens used; a shorter budget is not enough for this quant's more verbose reasoning trace —
-#   same finding as the original -c 8192 bake-off, still true at -c 131072). Near-ceiling probe
-#   (111,270 real prompt tokens, correct recall, `finish_reason: "stop"`, 61.09s wall): PEAK
-#   10,913,460,224 B = 10.16 GiB / 10.91 GB → ≈0.71 GiB overhead beyond weights — lower than the
-#   other two quants above; within the baseline-measurement noise band already documented in
-#   this group's original VRAM-fit-math section (a few hundred MB of drift between reads on a
-#   shared desktop session is ordinary here, not a real quant-dependent effect, since KV-cache
-#   size is a function of context length and cache dtype, not weight quantization). No hang,
-#   zero journal signature, container stayed healthy throughout. Comfortably under nameplate —
-#   even the largest quant leaves several GiB of headroom at full -c 131072.
-#
-# Methodology note: a `mem_info_vram_used` reading taken as a "baseline" immediately before a
-# load of a solo-set model can be misleading — eviction of the previous
-# resident model is triggered by the *incoming* request, not proactively, so a read taken right
-# before firing that request can still capture the prior model mid-teardown or fully resident,
-# producing an inflated apparent baseline (hit once during WP-2's live measurement). All three
-# WP-2 overhead figures above therefore use WP-1's own verified empty-group baseline
-# (1,739,743,232 B / 1.62 GiB, re-observed in the 1.62-1.94 GiB range across this plan) rather
-# than a live pre-load reading.
-#
-# All four bake-off quants now verified individually at -c 131072, f16 cache only (no
-# -ctk/-ctv/-fa on any entry — see the Part B rejection above), correct recall at both moderate
-# and near-ceiling prompt sizes, zero hang signature throughout either WP-1 or WP-2.
 # ── MiniCPM5-2B Q6_K (former `minicpm5-2b` group), Open WebUI only
 # (plans/minicpm5-2b-q6k-serving.md). Each variant is a set beside retrieval. Measured VRAM loaded/peak (docs/test-matrix-results.md
 # "minicpm5-2b-4gb-fit spike", Q6_K follow-up): c32k f16 3229/3270 MiB, c64k q8_0 3346/3391 MiB,
 # c128k q4_0 3494/3536 MiB — all inside a 4 GB card's envelope.
-# ── Gemma4-12B QAT (former `gemma-qat-bakeoff` group; see plans/serving-harness-round-2.md
-# WP-2). Originally exclusive while its canary load was verified; it was then a live chat model
-# and sat beside retrieval in the matrix (≈11.5 GB footprint at -c 131072, below). Only quant
-# unsloth published for this model (see registry comment above).
-# RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-7): entry, var `gqat` and set
-# `gqat_retrieval` removed; the record below is kept. The removed set's headless fit gate
-# (2026-12-04, fork, -c 262144, f16 KV, -fa on, mmproj + MTP loaded, bge-m3 + reranker +
-# bge-small resident): deepest request 229,909 prompt tokens, min free 2,280 MiB >= 512.
-#
-# ── VRAM fit math (host-verified 2026-08-21, live cold/warm/hot sweep + needle probe + quality
-# corpus through the then-new bake-off harness (now eval-harness/inference_research/harness), journalctl -k -f watched throughout, zero
-# hang signature) ──
-#
-# Weights: 6,716,356,800 B = 6.26 GiB. Baseline (nemotron-4b resident, gemma-qat
-# not loaded): 4,080,046,080 B / 3.80 GiB. First load (single-turn ping):
-# 9,395,146,752 B / 8.75 GiB. Post-sweep peak (cold/warm/hot + needle + quality corpus):
-# 9,426,845,696 B / 8.78 GiB → ≈2.5 GiB overhead beyond weights alone (KV cache at -c 32768 +
-# compute/graph buffer). Comfortably under the 15.92 GiB nameplate and the realistic free-VRAM
-# budget. Full results (timing table, needle/quality-corpus findings, an open question about
-# the cold/warm TTFT gap vs. the poller's own model_load_seconds reading):
-# docs/gemma-4-12b-qat-bakeoff-results.md.
-#
-# ── MTP + vision fit re-verification (host-verified 2026-08-25, plans/mtp-serving-rollout.md
-# WP-2, at this entry's then -c 32768; superseded by the long-context landing below) ── baseline 818,458,624 B / 0.76 GiB (desktop only);
-# after cold load + chat probe: 10,450,456,576 B / 9.73 GiB → footprint ≈8.97 GiB
-# (weights 6.26 + mmproj 0.16 + MTP sidecar & draft context + KV + buffers); after vision
-# probe: 10,458,386,432 B (stable — buffers pre-allocated). Free ≈6.2 GiB, well over the
-# ~1.5 GiB gate, no -c step-down needed. Chat probe body-verified MTP engaged: draft_n=36,
-# draft_n_accepted=29 (0.81), 81.9 tok/s tg. Vision probe (generated solid-red PNG,
-# reasoning_effort "none"): correct one-word description, body-verified.
-# ── Long-context landing (host-verified 2026-08-25, plans/long-context-serving-default.md
-# WP-2) ── `-c` 32768 → 131072 (serving default), f16 KV, vision (--mmproj) + MTP (-md)
-# resident throughout — no capability was dropped to buy context. Live numbers:
-# - 131072 landing: footprint ≈11.5 GB (12.37 GB used vs 0.89 GB baseline), 4.4 GiB free at
-#   peak. Needle-at-depth recall exact at a real 118,135-token prompt (90% fill), draft
-#   acceptance 0.86, prefill 897 t/s (2.3 min), tg 90 t/s. Vision re-verified at this config
-#   (solid-red PNG, reasoning_effort "none" → "Red", body-verified).
-# - 262144 (256k test point): VALID AND FITS — the plan's expected f16 fit-fail did NOT
-#   materialize (the ≈8 GiB KV extrapolation was pessimistic; SWA-aware allocation is
-#   lighter). Recall exact at a real 234,066-token prompt (89.3%), MTP acceptance 0.79,
-#   prefill 576 t/s (6.8 min), peak 15.09 GB used → 1.87 GiB free — passes the ~1.5 GiB gate
-#   solo, BUT leaves ~0.7 GB with crucible's bge-m3 co-resident (the qwen36 lesson), so
-#   131072 stays the default; 262144 is a user-selectable valid config for this alias.
-# RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6): entry, var and set removed; the
-# record below is kept.
-# ── Qwen3.6-35B-A3B (former `qwen36-a3b-bakeoff` group), testing only (see
-# plans/serving-harness-round-2.md WP-4). Solo matrix set.
-#
-# ── Offload-placement search (host-verified 2026-08-21, scratch llama-server on a throwaway
-# port :8099, UD-Q4_K_XL canary quant, journalctl -k -f watched throughout, zero hang signature
-# any config) ──
-#
-# Exact tensor-level GGUF math (stdlib struct parse, no gguf pip package — same technique as
-# Ling's context-ceiling research): 40 blocks, all MoE; routed-expert weights total 18.320 GiB
-# (~491.8 MiB/layer average), non-expert weights (attention/ssm/embedding/output/shared-expert/
-# router) total 2.494 GiB, always GPU-resident at `-ngl 99` regardless of `-ncmoe`. Only 10 of 40
-# layers carry real attention KV cache (`full_attention_interval=4`); the rest are SSM/recurrent
-# layers with a fixed-size (not context-scaling) state buffer — same KV-lightness pattern as
-# Ling-3.0-tiny's hybrid KDA/MLA architecture.
-#
-# Config A (`-ngl 99 -ncmoe 24`, 16 layers' experts GPU-resident): c=8192 peak
-# 14,948,843,520 B / 13.92 GiB (2.00 GiB free of 15.92 GiB nameplate); c=32768 peak
-# 15,477,321,728 B / 14.42 GiB (1.505 GiB free — at the plan's ~1.5 GiB abort-margin
-# threshold). REJECTED: extrapolated free margin at the ~100K useful-context target is
-# ≈0.47 GiB, well under any safe threshold — not live-tested at 100K given this was already
-# clear from the moderate-context measurement plus the linear KV-growth rate measured on config
-# A itself (160 MiB @ 8192 → 640 MiB @ 32768, exact match to the linear prediction).
-#
-# Config B (`-ngl 99 -ncmoe 32`, 8 layers' experts GPU-resident) — WINNER. c=8192:
-# 11,048,169,472 B / 10.29 GiB (5.63 GiB free). c=100000: idle-loaded 13,024,489,472 B /
-# 12.13 GiB, peak-after-needle-probe 13,095,755,776 B / 12.20 GiB (3.72–3.79 GiB free either
-# way — buffers are pre-allocated at load, not growing further under real use). RAM (cgroup):
-# 28.38 GiB current of 36 GiB cap at c=100000 under active load, 10.28 GiB margin, zero OOM
-# events. Near-ceiling needle probe (scratch port, 100000 ceiling → 55,618 real prompt tokens):
-# CORRECT, clean `stop` finish. Decode throughput (200-token generation, c=8192): ≈30.2 tok/s.
-# A second near-ceiling probe run later through the real router alias (WP-4's full-harness
-# pass, 55,588 real prompt tokens) hit the 256-token needle-probe budget before emitting visible
-# `content` — but the captured `reasoning_content` shows the model correctly located the code
-# ("the exact reference code is FW9-DELTA-3123... Response: FW9-DELTA-3123") and then spent the
-# rest of the budget on redundant self-verification ("Check format... Correct... Ready...
-# Done...") without ever transitioning to `content`. This is the same benign
-# reasoning-budget-truncation pattern already documented for Gemma4-12B-QAT and Ling-3.0-tiny
-# elsewhere in this plan — genuine correct recall, a formatting/budget artifact, not a wrong
-# answer — explicitly NOT config C's degenerate-regurgitation failure mode below. This model
-# exhibits it more severely than any other model in this plan (9 of 12 quality-corpus prompts
-# hit `length` at the harness's default 768-token budget, 6 with zero visible content) — see the
-# results doc for the full per-prompt table.
-#
-# Config C (`-ngl 99 -cmoe`, ALL experts CPU-resident) — REJECTED despite superior VRAM/RAM
-# headroom (c=100000 peak 9,052,823,552 B / 8.43 GiB, 7.49 GiB free; RAM margin 10.44 GiB;
-# decode throughput ≈27.2 tok/s at c=8192, only ~10% slower than B). Near-ceiling needle probe
-# FAILED reproducibly on two independent probes (different embedded codes, ~55.5-55.6K real
-# prompt tokens both times): `finish_reason: "length"`, empty `content`, and — the load-bearing
-# detail that makes this a real correctness regression rather than the already-documented
-# reasoning-budget-truncation pattern — the `reasoning_content` was not genuine on-topic
-# reasoning cut off in progress (the shape seen elsewhere in this plan), it was **degenerate
-# regurgitation of haystack filler tokens** ("block interval artifact archive cycle. driver
-# archive engine artifact profile anomaly..."), on both probes. Zero hang signature, container
-# stayed healthy throughout both — the same "healthy but wrong" shape as the
-# ling-3-tiny-context-ceiling plan's Part B quantized-KV-cache rejection, but a distinct,
-# previously undocumented failure mode for this specific config (all-CPU MoE compute at large
-# context), not that plan's cause (quantized cache) — this model's cache is f16 throughout, only
-# placement varies here.
-#
-# `-c 100000` lands as the permanent value: the live-verified "useful long-context target" from
-# the plan's own scope, not this model's real ceiling (`qwen35moe.context_length=262144` per the
-# GGUF header) — not pushed further this WP per "push further only if cheap and justified."
-# Full results (timing, needle/quality-corpus detail): docs/qwen36-35b-a3b-bakeoff-results.md.
-#
-# ── MTP fit re-verification (host-verified 2026-08-25, plans/mtp-serving-rollout.md WP-2, at
-# this entry's real -c 100000 on the MTP-GGUF backing file) ── baseline 818,458,624 B /
-# 0.76 GiB (desktop only); after cold load + short probe: 11,519,078,400 B / 10.73 GiB; after
-# a moderate needle probe (4,992 real prompt tokens, correct recall): 11,535,470,592 B /
-# 10.74 GiB — +16 MB only, draft context and KV pre-allocated at load exactly like the config-B
-# record above. Free ≈5.2 GiB, well over the ~1.5 GiB gate, no -c step-down needed. MTP
-# body-verified engaged both probes: draft acceptance 0.85/0.83, tg 54.3/54.6 tok/s (vs
-# ≈29-30 tok/s pre-MTP at the same -ncmoe 32 placement — the batched-verification
-# amortization of CPU-expert streaming, even better at short generations than the spike's
-# +64% figure at -c 8192).
-#
-# ── Long-context landing (host-verified 2026-08-25, plans/long-context-serving-default.md
-# WP-2) ── `-c` 100000 → 131072 (serving default) + per-model `-ub 2048` override (last flag
-# wins over the macro's `-ub 512`). All numbers below live-measured on this host:
-# - 131072 landing: footprint 12.38 GB used vs 0.89 GB baseline (≈11.5 GB), 4.4 GiB free at
-#   peak (VRAM flat load→post-probe: KV + draft context + compute buffer pre-allocated).
-#   Needle-at-depth recall exact at a real 118,026-token prompt (90% fill), draft acceptance
-#   0.85-0.87, tg ≈46-55 t/s unchanged by -ub.
-# - `-ub 2048` (user-directed experiment, plan rev 2): prefill 321.5 → 745.4 t/s at 6.5k
-#   (2.32x) and 270.6 → 600.0 t/s at 118k (2.22x; 7.3 → 3.3 min wall), for +1.0 GB compute
-#   buffer (12.38 → 13.38 GB used, 3.46 GiB free — gate holds). Mechanism confirmed: with
-#   -ncmoe 32, prefill streams CPU-resident expert weights over PCIe once per micro-batch;
-#   a 4x micro-batch amortizes each transfer across 4x tokens. Decode untouched (token-at-a-
-#   time). Dense/GPU-resident models have no streaming to amortize — override is qwen36-only.
-# - 262144 (256k test point): functionally VALID — recall exact at a real 234,971-token
-#   prompt (89.6%), MTP engaged (acceptance 0.87), no collapse — but fit-FAILS the ~1.5 GiB
-#   gate: footprint ≈14.7 GB, ≈1.05 GiB free solo (interpolated max passing -c ≈ ~240k, not
-#   live-verified), and crucible's bge-m3 spawning beside it took the card to 16.92/17.10 GB
-#   (~175 MB free) — no margin for the embed family that co-runs in practice. Prefill 232 t/s
-#   (16.9 min) at -ub 512. 131072 stays the default per plan.
-#
-# WP-4 step 5 (host-verified 2026-08-21): config B propagated to UD-Q5_K_XL (`-ncmoe 34`) and
-# UD-Q6_K_XL (`-ncmoe 35`), each recomputed from that file's own tensor-level GGUF math. Both
-# quants' near-ceiling needle probes (and UD-Q5_K_XL's moderate probe) initially read
-# `correct: false` -- investigated by reading every reasoning trace in full rather than accepted
-# at face value (this is exactly the shape config C's real failure took): all four are the
-# benign reasoning-budget-truncation pattern (genuine correct recall, verbose self-verification
-# exceeding the needle-probe's 256-token budget), never config C's degenerate haystack
-# regurgitation. Full investigation and per-trace evidence in the results doc.
-# UD-Q5_K_XL / UD-Q6_K_XL removed 2026-08-25 (user-directed hold on Q4 only — see the
-# registry comment); their WP-4 step-5 placement records (`-ncmoe 34`/`-ncmoe 35`) live in
-# the registry comment and docs/qwen36-35b-a3b-bakeoff-results.md for any future re-add.
-# ── Gemma 4 26B A4B QAT + MTP (former `gemma-26b-a4b` group), no external consumer yet (see
-# plans/gemma4-26b-a4b-qat-mtp-ladder.md WP-4). Solo matrix set, like Qwen3.6-35B-A3B — the
-# other MoE-offload entry is its nearest neighbour in footprint and placement behaviour, not
-# the 12B it shares a family with.
-#
-# ── VRAM fit math (live read-backs from the two ladder windows, headless profile;
-# docs/test-matrix-results.md "## gemma4-26b-a4b-ladder-v1" / "## gemma4-26b-a4b-ladder-v2") ──
-# at this model's real `-c 131072`, `-ncmoe 18`, f16 KV, `--mmproj` and the MTP
-# draft both resident: 13.59 GiB loaded (both ladders, ±0.01 GiB) over a 0.59-0.77 GiB quiesced
-# baseline, against the ≈14.8 GiB headless live budget — ≈1.2 GiB free, and only because the
-# routed experts of 18 layers sit in host RAM rather than VRAM. Every other measured rung sits
-# in the same 13.5-13.6 GiB band by construction (the `-ncmoe` step-up holds the footprint flat
-# while the KV grows): 13.48 GiB at 64k/`-ncmoe 14`, 13.56 GiB at 256k/`-ncmoe 24`. Our static
-# fit math under-predicts all of these by ~1.0-1.2 GiB (compute buffers at `-ub 2048`).
-#
-# The solo set follows directly from that 13.59 GiB: it does not fit beside the ≈1.5 GiB
-# retrieval models on this 16 GiB card with a desktop attached, so a request for this alias
-# evicts whatever else is resident first, and a retrieval request afterwards evicts it. `ttl:
-# 1800` returns both the VRAM and the pinned host-side expert
-# buffer that `--load-mode none` allocates (an anonymous `Vulkan_Host` buffer rather than
-# evictable page cache, on a 62 GB host — the same RAM consequence `qwen36-a3b` carries) after
-# 30 idle minutes.
-# RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6): the IQ3_S entry and its effort
-# variants, vars and sets removed; the record below is kept.
-# ── Qwen3.8-27B dense (former `qwen38-27b-bakeoff` group; see plans/serving-harness-round-2.md
-# WP-5). Every quant and effort variant is a solo matrix set; the IQ3_S effort variants
-# (2026-09-12, plans/local-leg-claude-code-serving-fit.md WP-2) share its weights, context and
-# cache type, so the fit math below covers them.
-#
-# ── VRAM fit-finding (host-verified 2026-08-21, scratch llama-server on a throwaway port,
-# journalctl -k -f watched throughout, zero hang signature any candidate) ──
-#
-# Card nameplate: 15.92 GiB. Canary UD-IQ3_S (12,040,883,104 B / 11.21 GiB) at the plan's own
-# `-c 100000` target measured only 0.10 GiB free — investigated rather than accepted: KV cache
-# growth is exactly linear (confirmed at three context points: 512 MiB @ 8192, 4096 MiB @ 65536,
-# 6256 MiB @ 100000 -- 0.0625 MiB/token throughout), so the shortfall is real, not measurement
-# noise. c=65536 (0.32 GiB free) and c=49152 (1.34 GiB free) were both still under this plan's
-# ~1.5-2 GiB safety-margin convention; c=40960 landed at 1.85 GiB free (idle) / 1.83 GiB free
-# (peak, after a real moderate needle-probe generation -- buffers pre-allocated, not growing
-# further under use), correct recall confirmed. UD-IQ3_XXS (10,934,860,704 B / 10.18 GiB, the
-# smallest quant) at the same c=40960: 2.76 GiB free, correct recall. UD-Q3_K_XL
-# (13,146,393,504 B / 12.24 GiB, the largest quant) needed to step down to c=24576 for
-# comparable headroom (1.83 GiB free), correct recall confirmed there too.
-#
-# A genuine confound found and fixed mid-WP: an early RAM-cgroup reading during the c=100000
-# test showed memory.current within 0.53 GiB of the 36 GiB cap with memory.events "max"
-# incrementing (real reclaim pressure) -- traced to ACCUMULATED PAGE CACHE from this session's
-# earlier WP-4 model loads (~80 GiB of GGUF reads across Q4/Q5/Q6-A3B), not this model's own
-# footprint: `POST /api/models/unload` (a genuine llama-swap unload-ALL-resident-models
-# endpoint, more reliable than the solo-set eviction trick for establishing a true empty
-# baseline) cleared VRAM but NOT the stale page cache, since cgroup v2 charges page cache to
-# whichever cgroup instance first read it and does not proactively evict on process exit; a full
-# `docker compose up -d --force-recreate` (the same mechanism WP-0 used for HostConfig changes)
-# was needed to get a genuinely fresh cgroup, after which RAM was never actually a binding
-# constraint for this model (26+ GiB margin throughout, zero memory.max events) -- VRAM was the
-# real, reproducible constraint all along. Full results (timing, needle/quality-corpus detail):
-# docs/qwen38-27b-bakeoff-results.md.
 #
 matrix:
   vars:

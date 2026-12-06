@@ -331,3 +331,84 @@ Cell ids (in table order): `g26nt-qat-c32k-f16-mtp-ctkf16-ctvf16-faauto-c32768-8
 - **Sensible Q6_K serving configs:** f16 32k (fastest prefill, 314 MiB headroom at peak); k8v8 64k (middle, ~2.5× slower prefill); k4v4 128k (full context, fits at peak).
 
 **Method note.** A cached-prefix, multi-question battery with logprob confidence answered in 26 minutes what the 27-independent-probe harness battery budgeted 5.5 h for. Recorded as a backlog candidate for the harness's default long-context battery (the initiative backlog Backlog).
+
+## Fit basis (desktop-shared, 2026-07-26 and later)
+
+Moved verbatim from the `llama/config.yaml` residency comments (plan `tn-review-federation-contract-diet` WP-R11). The sets admitted under this basis keep their measured footprints; the rule today is the headless fit gate stated in `llama/config.yaml` above `matrix:`.
+
+### measurement history and 2026-07-26 desktop-shared fit math (config.yaml lines 1041-1112 at 7ad4bd9)
+
+````yaml
+#
+# ── Measurement history (carried over from the former groups' comments) ──
+#
+# ── Former `chat` group history ── Under the old `groups:` layout a chat request evicted the
+# retrieval models (exclusive: true). The eviction-and-restore cycle was tested at cutover
+# (2026-07-26, gemma-4-12B Q4_K_M as the chat member, RX 9070/RADV): two full evict→reload
+# cycles, embeddings byte-identical after each reload, ~1.3s retrieval reloads warm, no amdgpu
+# errors in the kernel log. Under the matrix a small chat model sits beside retrieval instead.
+#
+# ── VRAM fit math (host-verified 2026-07-26, no container/model touched to get these numbers) ──
+#
+# GPU VRAM: `cat /sys/class/drm/card1/device/mem_info_vram_total` = 17,095,983,104 bytes
+# = 15.92 GiB / 17.10 GB (RX 9070, matches its 16G nameplate). This is a machine with an active
+# interactive desktop session on the SAME gpu, not a headless inference box: at measurement
+# time `mem_info_vram_used` = 3,327,463,424 bytes (~3.1 GiB / 3.3 GB), and `fuser /dev/dri/*`
+# showed ghostty, firefox, LM Studio, obsidian, and nvtop all holding the render node. So real
+# free VRAM at request time is ~12.8 GiB / 13.8 GB, not the full nameplate figure — and
+# matrix eviction only stops THIS router's own children; it cannot and does not free VRAM held
+# by other GPU clients on the host. The math below uses both figures: nameplate total (an upper
+# bound assuming nothing else is using the GPU) and the measured free-now figure (the realistic
+# bound on this desktop-shared host).
+#
+# Per-model weights are exact file sizes (`stat -c %s`) on the candidate GGUFs already on disk
+# (paths below mapped at measurement time to `~/.lmstudio/models/<publisher>/<repo>/…`; the
+# GGUF-home move has since completed, and the host layout is now
+# `$MODELS_DIR/<publisher>/<repo>/…`). KV cache is computed from each GGUF's own
+# header metadata (block count, per-layer attention.head_count_kv,
+# attention.key_length/value_length, attention.sliding_window — read directly, no model
+# loaded) at f16 KV (llama.cpp's default cache type, unquantized) and is SWA-aware: gemma4
+# declares a per-layer sliding_window (1024
+# tokens) and llama.cpp allocates the reduced cache size for the majority of layers that use it,
+# not the full requested context — only the minority "global" layers (the ones with a markedly
+# smaller head_count_kv in the GGUF metadata) scale with the full context size.
+#
+# - gemma-4-12B-it-Q4_K_M (IN, cutover-tested): weights 7,381,384,864 B = 6.87 GiB / 7.38 GB.
+#   48 layers (40 local @ head_count_kv=8 capped at the 1024-token sliding window, 8 global @
+#   head_count_kv=1 scaling with context), key/value head dim 512. At the configured -c 32768,
+#   SWA-aware KV ≈ 1.12 GiB / 1.21 GB → weights+KV ≈ 8.0 GiB / 8.6 GB. Comfortably under BOTH
+#   the nameplate total and the measured ~12.8 GiB free-now, leaving ~4.8 GiB for the
+#   compute/graph buffer even on this desktop-shared host.
+# - NVIDIA-Nemotron-3-Nano-4B-UD-Q4_K_XL (IN, small/fast option; weights upgraded 2026-08-25
+#   from lmstudio Q4_K_M — see the registry note, plans/long-context-serving-default.md WP-2):
+#   weights 3,133,118,624 B = 2.92 GiB / 3.13 GB. `nemotron_h` is a hybrid Mamba/attention
+#   architecture — only 4 of its 42 layers are real attention (head_count_kv=8, head dim 128,
+#   blocks 12/17/24/32); the other 38 are SSM/conv state layers whose per-token state is
+#   ~constant in sequence length, not a KV cache in the usual sense, and this arch carries no
+#   sliding_window metadata. KV ≈ 16 KiB/token (4 layers × 8 heads × 256 dims × f16).
+#   Live-measured 2026-08-25 at the landed -c 131072: total footprint ≈5.5 GB used
+#   (weights+KV+buffers), >9 GB free — needle-at-depth recall exact at a real 117,982-token
+#   prompt (90% fill), prefill 2,353 t/s. 256k VALID: at -c 262144 footprint ≈7.9 GB,
+#   >7 GB free, recall exact at a real 234,542-token prompt (89.5%), prefill 1,649 t/s —
+#   262144 is a valid config for this alias; 131072 is the serving default per plan. The GGUF
+#   header claims context_length=1048576 (both lmstudio and unsloth conversions); the NVIDIA
+#   base config says max_position_embeddings=262144 — targets clamped to the smaller. Note:
+#   this model routinely returns its answer in `reasoning_content` with empty `content` on
+#   terse factual asks — count both channels before calling a response empty.
+# - gemma-4-26B-A4B-it-QAT-Q4_0 (OUT — for now): weights 14,439,362,752 B = 13.45 GiB /
+#   14.44 GB. That number ALONE already exceeds the measured ~12.8 GiB free-now on this
+#   desktop-shared host, before any KV cache or compute/graph buffer is added. Even against the
+#   full 15.92 GiB nameplate total (i.e. only if every other GPU client on the host were closed
+#   first), weights + SWA-aware KV at a modest -c 8192 land around 14.0 GiB, leaving well under
+#   2 GiB for the compute buffer — too thin a margin to add blind. Revisit if this box becomes
+#   dedicated/headless (removing the ~3.3 GB desktop baseline), or under a more aggressive quant
+#   (Q2_K/Q3) that shrinks the weights figure materially.
+# - 27B (Qwen3.6-27B-Q4_K_M, 16,547,398,784 B = 15.41 GiB/16.55 GB), 31B
+#   (gemma-4-31B-it-QAT-Q4_0, 17,651,000,768 B = 16.44 GiB/17.65 GB), 35B-A3B
+#   (Qwen3.6-35B-A3B-Q4_K_M, 21,166,757,728 B = 19.71 GiB/21.17 GB) — all OUT, per the plan's
+#   expectation, but on measured weight sizes rather than an assumed 16G ceiling: 27B's weights
+#   alone leave only 0.5 GiB against the full 15.92 GiB nameplate before any KV/compute buffer;
+#   31B's and 35B-A3B's weights alone already exceed the card's total nameplate capacity, i.e.
+#   they cannot load fully-offloaded on this GPU regardless of context size or what else is
+#   running.
+````

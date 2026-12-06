@@ -268,7 +268,8 @@ checking for explicitly. (3)
 decoding crashed llama-server on longer prompts (~1500–2000 tokens, well under the configured
 8192 ceiling), closed via PR #24707; logs implicated "sliding window attention (SWA) or
 hybrid/recurrent memory" cache-invalidation during draft-model checkpointing. Not applicable to
-this fleet's current gemma-4-12b-qat config (no speculative decoding configured), but a second
+this fleet's gemma-4-12b-qat config of the time (no speculative decoding configured; the alias
+was retired from serving 2026-12-06), but a second
 data point that Gemma's SWA cache-state handling has been a recurring source of length-dependent,
 not context-limit-dependent, failures — matching the *shape* (not the mechanism) of the observed
 cliff, which also fired well under the configured ceiling.

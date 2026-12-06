@@ -4,6 +4,7 @@ All notable changes to the inference-engine `router` component, released as `rou
 
 ## Unreleased
 
+- Catalog: the six `claude-local` rows for the retired llama models (`qwen36-a3b`, `qwen38-27b-iq3s` and its `-off`, `-low`, `-medium` and `-high` effort ids) are removed (plan `qwen4-serve-retire-gemma` WP-6). This is a removal: requests for those ids now fail at model resolution. None had a consumer at removal; the picker label rows stay as label lookups.
 - New routed id `claude-local/qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3), consumers Claude Code picker and Open WebUI, with an effort map: `low` and `medium` to `reasoning_effort: low`, `high` to `high`, `xhigh` and `max` to `xhigh`, thinking disabled to `enable_thinking: false`; `maxOutputTokens` 32000. `inkling-2-mini-q2kxl-kvq8` leaves the Claude Code picker (`consumers` now empty) and stays routed by id. The `LOCAL_VISION` and `LOCAL_EFFORT` test slots move to the new id.
 - The local leg no longer relays `output_config.effort` to a local model (plan `qwen4-serve-retire-gemma` WP-1): effort reaches it only through the catalog row's `effortKwargs`. An `output_config` left empty is dropped; its other keys and `thinking` are forwarded unchanged.
 

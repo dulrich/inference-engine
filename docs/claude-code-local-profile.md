@@ -4,7 +4,7 @@ Plan: the `capability-surfacing-and-local-agent-endpoints` plan WP-4. All behavi
 
 ## Current local model (2026-12-06)
 
-The local Claude Code model is Qwen4-35B-A3B, routed as `claude-local/qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3); the findings below predate it and name the models of their time. Its effort levels map through the router catalog row: `low` and `medium` to `reasoning_effort: low`, `high` to `high`, `xhigh` and `max` to `xhigh`, and thinking disabled to `enable_thinking: false` (the template refuses `medium` and `max`). Inkling 2 Mini (`inkling-2-mini-q2kxl-kvq8`) is no longer a picker row and stays reachable by id.
+The local Claude Code model is Qwen4-35B-A3B, routed as `claude-local/qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3); the findings below predate it and name the models of their time. The Qwen3.6 and Qwen3.8 aliases they name (`qwen36-a3b`, `qwen38-27b-iq3s` and its effort ids) were retired from serving on 2026-12-06 (WP-6 of the same plan); they are history, not served or routed ids. Its effort levels map through the router catalog row: `low` and `medium` to `reasoning_effort: low`, `high` to `high`, `xhigh` and `max` to `xhigh`, and thinking disabled to `enable_thinking: false` (the template refuses `medium` and `max`). Inkling 2 Mini (`inkling-2-mini-q2kxl-kvq8`) is no longer a picker row and stays reachable by id.
 
 ## Verdict
 

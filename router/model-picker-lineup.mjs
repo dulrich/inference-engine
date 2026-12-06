@@ -116,15 +116,20 @@ const FAMILIES = [
   // Exact, not prefix: a prefix rule on `z-ai/glm-5.3` would swallow this id's label.
   { kind: "exact", id: "z-ai/glm-5.3-flash", family: "GLM 5.3 Flash" },
   { kind: "exact", id: "qwen/qwen3.8-flash", family: "Qwen3.8 Flash" },
+  // RETIRED from serving 2026-12-06 (user decision, plan `qwen4-serve-retire-gemma`) — tombstoned
+  // in the llama/config.yaml header. The label row stays: this table is a label lookup, not the
+  // alias registry. The NAME is reserved forever under the append-only contract.
   { kind: "exact", id: "qwen36-a3b", family: "Qwen3.6 A3B" },
-  // Local-leg effort ids (WP-2): on this leg the id suffix IS the effort selector, because the
-  // router's Anthropic->OpenAI conversion leg forwards no per-request effort field of any shape
-  // (WP-1 spike, probe 3) — each suffixed id selects a llama-swap entry whose own `cmd:` carries
-  // the reasoning flags. The unsuffixed id is deliberately NOT one of the four levels: it is the
-  // default entry carrying the runaway-output backstop (`--reasoning-budget 8192`), between
-  // `-medium` (4096) and `-high` (unrestricted). Its `defaultEffort` is therefore the word
-  // "default" rather than a level word — which is also what keeps its picker label distinct from
-  // the `-high` row's, the collision the codex families avoid by never listing an id for the
+  // RETIRED from serving 2026-12-06 (user decision, plan `qwen4-serve-retire-gemma`) — the
+  // unsuffixed id and its four suffixed effort ids are tombstoned in the llama/config.yaml header.
+  // The label row stays: this table is a label lookup, not the alias registry. The NAMES are
+  // reserved forever under the append-only contract.
+  // How the row parses: a prefix row, so it labels the unsuffixed id and its `-off`/`-low`/
+  // `-medium`/`-high` suffixed ids (the suffix is read as the effort word). The unsuffixed id is
+  // deliberately NOT one of the four levels: it was the default entry carrying the runaway-output
+  // backstop (`--reasoning-budget 8192`). Its `defaultEffort` is therefore the word "default"
+  // rather than a level word — which is also what keeps its picker label distinct from the
+  // `-high` row's, the collision the codex families avoid by never listing an id for the
   // persona's own default level.
   { kind: "prefix", id: "qwen38-27b-iq3s", family: "Qwen3.8 27B", defaultEffort: "default" },
   { kind: "exact", id: "nemotron-4b", family: "Nemotron 4B" },

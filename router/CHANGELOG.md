@@ -2,8 +2,15 @@
 
 All notable changes to the inference-engine `router` component, released as `router-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.2.0 — 2026-12-06
 
+- Federation (plan `inference-federation`): a router may list `peers` in its config and relay a model id it does not serve itself to the peer that does. Peer lists are polled every 15 s and treated as stale after 60 s; a peer that is down, stale or over its cap is skipped cleanly. New optional config keys: `nodeName`, `peers`, `peerConcurrencyCap`, `localKeyOffLoopback` (default `true`).
+- Peers authenticate with their own keys (`INFERENCE_ROUTER_PEER_KEY_<NODE>`), separate from the local-client key, which can be restricted to loopback. A peer key may list and use only the ids the node serves itself plus the peer's `allowProviders`; anything else is a 403 `peer_scope`. A relayed request carries `x-inference-hop: 1` and is never relayed onward. A peer over `peerConcurrencyCap` gets a 503 with `retry-after: 1` and `error.code` `peer_cap`.
+- `/v1/models` merges the peers' ids into one list; entries gain `node`, `kind`, `max_input_tokens` and `nodes[]`. `/health` gains `peers[]` (`name`, `state`, `lastSuccessAgeMs`, `advertised`).
+- Utility routes: `/v1/embeddings` and `/v1/rerank` serve the ids declared in a separate utility file (schema `model-utility-v1`, `catalog/utility.json` by default, `GATEWAY_UTILITY_PATH`), local or relayed to a peer.
+- Per-node selectors: `INFERENCE_ROUTER_CONFIG_FILE`, `INFERENCE_ROUTER_CATALOG_FILE` and `INFERENCE_ROUTER_UTILITY_FILE` choose a node's config, catalog and utility files; unset keeps the generic defaults.
+- `router/install.sh --preflight` prints the node name and its peer names alongside the topology.
+- `smoke-router.sh` is node-aware on a bare run and gains `--federation <peer> --peer-local-key accepted|refused` for the two-node acceptance.
 - Catalog: the five `consumers: []` exposure rows for the retired llama models (`gemma-4-26B-A4B-it-qat-UD-Q4_K_XL`, `Qwen3.8-27B-UD-IQ3_XXS`, `Qwen3.8-27B-UD-Q3_K_XL`, `Ling-3.0-tiny-UD-Q6_K_XL`, `Ling-3.0-tiny-Q8_0`) are removed (plan `model-store-cleanup`). No picker or launch-profile change.
 - The `inference-engine-router` container is retired (plan `live-cutover-router-and-sidecar` WP-6): the router runs only as host generations (`router/install.sh`, `--rollback`); the image build stays a crate gate, and the differential harness's deployed target is the installed generation binary.
 - A cut Anthropic-shape SSE stream ends with one terminal `event: error` frame (`api_error`) instead of stopping bare, for an upstream body that fails after headers and for a stream still open at the retire deadline (the deadline cancels each open stream inside the existing 5 s exit bound). A partial frame is terminated with `\n\n` first, a stream that already relayed `message_stop` gets nothing, and SIGTERM cuts, non-SSE bodies and the OpenAI route are unchanged (plan `live-cutover-router-and-sidecar` WP-5).

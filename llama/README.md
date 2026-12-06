@@ -81,16 +81,17 @@ The live alias set, as of 2026-12-04 (refreshed from `config.yaml` itself — th
 | `bge-small` | every `*_retrieval` set | embedding | 1800s | f16, 384d; news-ingestion stores it as `bge-small-en-v1.5` |
 | `nemotron-4b` | `nemo_retrieval` | chat | 1800s | UD-Q4_K_XL, `-c 131072`, `--jinja`; small/fast option |
 | `ling-3-tiny-ud-q4-xl` | solo | chat | 1800s | Ling-3.0-tiny UD-Q4_K_XL, `-c 131072` (its real ceiling) |
-| `gemma-4-12b-qat` | `gqat_retrieval` | chat + vision | 1800s | **fork (HIP)**; QAT UD-Q4_K_XL, `-c 262144`, f16 KV, `-fa on`, `--mmproj`, MTP sidecar (`--spec-type draft-mtp`) |
 | `qwen4-35b-a3b-iq2xxs-kvq8` | `q4_retrieval` | chat + vision | 1800s | Vulkan; Qwen4-35B-A3B UD-IQ2_XXS, `-c 131072`, q8_0/q8_0 KV, `-fa on`, `--mmproj` on the GPU, `--image-min-tokens 1024`, per-layer token embedding on CPU (`-ot`, `-lm mmap`); thinks by default, the request turns it off; the Claude Code picker row |
 | `inkling-2-mini-q2kxl-kvq8` | solo | chat | 1800s | **fork only (HIP)**; Inkling 2 Mini UD-Q2_K_XL, `-c 229376`, `-ub 2048`, q8_0/q8_0 KV, `-fa on` |
+| `minicpm5-2b-q6k-c32k-kvf16` | `cpm32_retrieval` | chat | 1800s | MiniCPM5-2B Q6_K, `-c 32768`, f16 KV |
+| `minicpm5-2b-q6k-c64k-kvq8` | `cpm64_retrieval` | chat | 1800s | same weights, `-c 65536`, q8_0 KV |
+| `minicpm5-2b-q6k-c128k-kvq4` | `cpm128_retrieval` | chat | 1800s | same weights, `-c 131072`, q4_0 KV |
 
 Retired 2026-12-05 (plan `model-store-cleanup`, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights deleted): `gemma-4-26b-a4b`, `qwen38-27b-iq3xxs`, `qwen38-27b-q3kxl`, `ling-3-tiny-ud-q6-xl`, `ling-3-tiny-q8`. They no longer appear in the table above.
 
 Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-6, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights kept in the model store; replacement alias `qwen4-35b-a3b-iq2xxs-kvq8`): `qwen36-a3b`, `qwen38-27b-iq3s`, `qwen38-27b-iq3s-off`, `qwen38-27b-iq3s-low`, `qwen38-27b-iq3s-medium`, `qwen38-27b-iq3s-high`. They no longer appear in the table above.
-| `minicpm5-2b-q6k-c32k-kvf16` | `cpm32_retrieval` | chat | 1800s | MiniCPM5-2B Q6_K, `-c 32768`, f16 KV |
-| `minicpm5-2b-q6k-c64k-kvq8` | `cpm64_retrieval` | chat | 1800s | same weights, `-c 65536`, q8_0 KV |
-| `minicpm5-2b-q6k-c128k-kvq4` | `cpm128_retrieval` | chat | 1800s | same weights, `-c 131072`, q4_0 KV |
+
+Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombstoned in the `config.yaml` header, name reserved forever, weights kept in the model store; replacement alias `qwen4-35b-a3b-iq2xxs-kvq8`): `gemma-4-12b-qat`. It no longer appears in the table above; the HIP fork now serves Inkling alone.
 
 - **Aliases are the API surface, append-only.** `bge-m3` and `bge-reranker-v2` are the exact
   `modelId` values Crucible's live plugin settings (`data.json`) already store for the embed and
@@ -125,8 +126,8 @@ not a script fact); `/rerank` for `bge-reranker-v2` against 3 documents returns 
 with a unique index in `[0,2]` and a numeric `relevance_score` each; `/api/v0/models` (an LM
 Studio-only endpoint llama-swap doesn't implement) fails fast — any 4xx/5xx within ~5s, not a
 hang — per the fleet's standing "an endpoint that never fails loudly can still be silently
-broken" lesson; `/v1/chat/completions` for each configured chat alias (`gemma-4-12b-qat` and the
-`LOCAL_SMALL` test-slot alias from `test-slots.json`) with `max_tokens: 256` returns a non-empty
+broken" lesson; `/v1/chat/completions` for each configured chat alias (the `LOCAL_VISION` and
+`LOCAL_SMALL` test-slot aliases from `test-slots.json`) with `max_tokens: 256` returns a non-empty
 `content` (this check budgets a longer timeout for the cold spawn). The `ttl`-unload check is opt-in and slow (`--wait-ttl`) because the
 retrieval models' `ttl` is 1800s; without the flag it's reported as skipped, not silently
 omitted.

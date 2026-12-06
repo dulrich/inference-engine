@@ -41,6 +41,9 @@
 #                        INITIATIVE.md (that entry was added at `55cac32` 2026-08-25 and retired by
 #                        the user at `cf0220d`). The alias name stays reserved forever — never
 #                        reuse it for different backing weights (append-only contract).
+#                     ── 2026-12-06: `gemma-4-12b-qat` was itself retired from serving
+#                        (plans/qwen4-serve-retire-gemma.md WP-7; TOMBSTONE row below). The
+#                        replacement is now `qwen4-35b-a3b-iq2xxs-kvq8`.
 #   nemotron-4b       obsidian-crucible   vault data.json provider modelId (chat)
 #                     seven-afterlives    same as gemma-4-12b
 #                     ── 2026-08-25 weights upgrade (user-directed, same alias,
@@ -106,13 +109,20 @@
 #                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
 #                        name stays reserved forever — never reuse it for different backing weights
 #                        (append-only contract).
-#   gemma-4-12b-qat   router claude-local  router/catalog/catalog.json `claude-local.models[]`
-#                     Open WebUI          (routed since 2026-12-04, keeps `openwebui`).
-#                                         ── 2026-12-04 ENGINE MOVE (plans/fork-serve-trio.md
-#                                            WP-2): same weights, mmproj and MTP sidecar, now on
-#                                            the HIP fork with `-fa on` and `-c 262144` — same
-#                                            base model, same wire behavior, NOT the
-#                                            remove+new-alias path (nemotron-4b precedent).
+#   gemma-4-12b-qat  (none)
+#                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-06 (user-directed,
+#                        plans/qwen4-serve-retire-gemma.md WP-7) — an explicit removal decision, NOT a
+#                        silent repoint. Former consumers: the router catalog row (`openwebui`,
+#                        removed by WP-7; the Open WebUI stack is parked); crucible-datapad's
+#                        `annotate` default and fleet-tools's `owui-tools` vision default
+#                        (repointed to `qwen4-35b-a3b-iq2xxs-kvq8` by WP-4 and WP-5); the user's
+#                        vault (repointed by the user to the Qwen4 model key); the `LOCAL_VISION`
+#                        test slot (WP-3). seven-afterlives still stores the alias and errors until
+#                        its agent repins it (user decision 2026-12-06). Replacement alias:
+#                        `qwen4-35b-a3b-iq2xxs-kvq8`. Weights kept in the model store. The alias
+#                        name stays reserved forever — never reuse it for different backing weights
+#                        (append-only contract). History: served on the HIP fork from 2026-12-04
+#                        (plans/fork-serve-trio.md WP-2) until this removal.
 #   inkling-2-mini-q2kxl-kvq8   router claude-local   NEW 2026-12-04 (plans/fork-serve-trio.md
 #                                                     WP-2): a routed `claude-local.models[]` id in
 #                                                     router/catalog/catalog.json; fork-only.
@@ -149,7 +159,8 @@
 #                     ── TOMBSTONE: REMOVED FROM SERVING 2026-12-05 (user-directed,
 #                        plans/model-store-cleanup.md WP-1) — an explicit removal decision, NOT a
 #                        silent repoint. Former consumer: crucible-datapad (the annotator default,
-#                        repointed to `gemma-4-12b-qat` by the same plan's WP-2). The weights were
+#                        repointed to `gemma-4-12b-qat` by the same plan's WP-2; that alias was
+#                        itself retired 2026-12-06, see its tombstone). The weights were
 #                        deleted from the model store. The alias name stays reserved forever —
 #                        never reuse it for different backing weights (append-only contract).
 #   qwen38-27b-iq3xxs  (none)
@@ -254,7 +265,9 @@
 # save-work-gated probing) — the plan covers getting these four aliases downloaded, configured,
 # and reachable; it does not cover running or judging the bake-off itself.
 #
-# `gemma-4-12b-qat` (the `gemma-qat-bakeoff` group below) — unsloth/gemma-4-12B-it-qat-GGUF's
+# `gemma-4-12b-qat` — RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-7; tombstoned
+# above, entry removed; the history below is kept). Formerly the `gemma-qat-bakeoff` group —
+# unsloth/gemma-4-12B-it-qat-GGUF's
 # only published quant (UD-Q4_K_XL, QAT = quantization-aware-trained weights), added
 # plans/serving-harness-round-2.md WP-2 as a new no-consumer-yet testing alias, deliberately NOT
 # a repoint of the live `gemma-4-12b` alias above (append-only contract; a same-alias
@@ -371,9 +384,10 @@ macros:
   # The HIP chat macro (plans/fork-serve-trio.md WP-2): the same chat shape as the Vulkan macro
   # above, but through the fork's HIP llama-server via the `hip-llama-server` launcher (WP-1; it
   # fails loud in the default Vulkan-only image target and never falls back to the Vulkan
-  # binary). Only the trio (gemma-4-12b-qat, Inkling; the qwen38-27b-iq3s family was reverted to Vulkan, then
-  # retired 2026-12-06)
-  # uses it — backend choice is by measured speed per model (root AGENTS.md). `-dev ROCm0` pins
+  # binary). Only Inkling uses it today (the trio's other members are retired: gemma-4-12b-qat
+  # 2026-12-06, plans/qwen4-serve-retire-gemma.md WP-7; the qwen38-27b-iq3s family was reverted
+  # to Vulkan, then retired 2026-12-06) — backend choice is by measured speed per model (root
+  # AGENTS.md). `-dev ROCm0` pins
   # the RX 9070: the fork also enumerates the Raphael iGPU as ROCm1. `-np 1` and `-fit off` are the
   # measured fork recipe's (the Qwen long-context fork spike): the fork's `--fit` defaults
   # to on and would silently shrink unset arguments, which the residency fit gate must not see.
@@ -473,7 +487,8 @@ models:
   # carry `reasoning_effort: "none"`, a correctness requirement: without it the model spends the
   # completion budget on reasoning_content and returns empty `content`.
   # gemma-4-12B-it-Q4_K_M (alias `gemma-4-12b`) was removed here 2026-08-25 — see the tombstone
-  # in the consumer-registry header above. `gemma-4-12b-qat` below is the replacement.
+  # in the consumer-registry header above. Its replacement `gemma-4-12b-qat` was itself retired
+  # 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-7).
   nemotron-3-nano-4B-UD-Q4_K_XL:
     name: "NVIDIA Nemotron 3 Nano 4B (UD-Q4_K_XL)"
     aliases:
@@ -699,63 +714,10 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
-  # ── Gemma4-12B QAT bake-off (unsloth/gemma-4-12B-it-qat-GGUF), testing only, no external
-  # consumer yet — see plans/serving-harness-round-2.md WP-2. Same base architecture as the live
-  # `gemma-4-12b` alias above (quantization-aware-trained weights instead of post-training
-  # quantization); `-c 32768` and `--jinja` match that alias's own config exactly (same family,
-  # no separate context-ceiling investigation in this round — that's Ling-3.0-tiny's own history,
-  # not repeated here). No `--mmproj`: text-only for this WP, per the registry comment above.
-  # Upgraded 2026-08-25 (plans/mtp-serving-rollout.md WP-2; see the registry comment above):
-  # `--mmproj` (vision — the QAT repo's own mmproj-BF16, verified clip vision-encoder header,
-  # byte-exact vs the HF listing; vision requests need `reasoning_effort: "none"` exactly as the
-  # removed `gemma-4-12b` alias did) and `-md` + `--spec-type draft-mtp` (the repo's 253 MB MTP
-  # sidecar; measured 62.8 → 104.3 t/s tg, +66%, acceptance 0.61–0.72, lossless at temp 0; the
-  # sidecar logs one benign `[spec] failed to measure draft model memory` warning before loading
-  # fine). VRAM fit re-verified live at this entry's then `-c 32768` on landing — see the
-  # `gemma-qat-bakeoff` group comment below.
-  # Superseded 2026-08-25 (plans/long-context-serving-default.md WP-2): the cmd now serves
-  # `-c 131072` with `--mmproj` and MTP resident; the `-c 32768` / text-only notes above are history.
-  gemma-4-12B-it-qat-UD-Q4_K_XL:
-    name: "Gemma 4 12B it QAT (UD-Q4_K_XL)"
-    aliases:
-      - gemma-4-12b-qat
-    metadata:
-      context_length: 262144
-      input_modalities: ["text", "image"]
-      output_modalities: ["text"]
-      tool_calling: true
-      reasoning: "request-controllable"
-      serving:
-        quant: "UD-Q4_K_XL"
-        kv_cache_type: "f16"
-        flash_attention: true
-        mtp: true
-      sampling:
-        temperature: 1.0
-        top_p: 0.95
-        top_k: 64
-      max_output:
-        reasoning_budget: -1
-        answer_tokens: 32000
-      sources:
-        "sampling.temperature": {url: "https://huggingface.co/google/gemma-4-12B-it", verified: "2026-09-14"}
-        "sampling.top_p": {url: "https://huggingface.co/google/gemma-4-12B-it", verified: "2026-09-14"}
-        "sampling.top_k": {url: "https://huggingface.co/google/gemma-4-12B-it", verified: "2026-09-14"}
-        "sampling.min_p": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
-        "sampling.presence_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
-        "sampling.repetition_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
-        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this family; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
-    cmd: |
-      ${llama_server_hip_chat_common}
-      -m /models/unsloth/gemma-4-12B-it-qat-GGUF/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf
-      --mmproj /models/unsloth/gemma-4-12B-it-qat-GGUF/mmproj-BF16.gguf
-      -md /models/unsloth/gemma-4-12B-it-qat-GGUF/mtp-gemma-4-12B-it.gguf
-      --spec-type draft-mtp
-      -fa on
-      -c 262144
-      --jinja
-    ttl: 1800
-    checkEndpoint: /health
+  # ── Gemma4-12B QAT (`gemma-4-12b-qat`) — RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md
+  # WP-7): entry, matrix var `gqat` and set `gqat_retrieval` removed; alias tombstoned in the
+  # registry above. Measured history is kept in the former `gemma-qat-bakeoff` block below the
+  # matrix comments.
 
   # ── Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF, UD-IQ2_XXS + BF16 projector), the local Claude
   # Code model and the vision replacement for gemma-4-12b-qat (plans/qwen4-serve-retire-gemma.md
@@ -1065,15 +1027,17 @@ models:
 # deepest served request, measured live in the served container with every set member loaded,
 # leaves >= 512 MiB free on the card (dGPU mem_info_vram_used/total, sampled through the request).
 # Fail-closed: a repointed key that fails stays on its previous recipe, a new key that fails is
-# not added. Basis per set: the fork-served sets (gqat_retrieval, ink) are
-# admitted under the headless gate with their readings on the set; every other set was admitted
+# not added. Basis per set: the fork-served set (ink; gqat_retrieval was too until its removal
+# 2026-12-06, plans/qwen4-serve-retire-gemma.md WP-7) is
+# admitted under the headless gate with its reading on the set; every other set was admitted
 # under the former ~12.8 GiB desktop-shared budget (2026-07-26 basis, fit math below) and keeps
 # its measured footprint, not re-measured. Retrieval models coexist with each other and with one small live chat model; chat
 # models never coexist with each other; the 27B, the MoE-offload models and every research-only
 # alias are solo sets (the quiet-GPU eviction the bake-off relies on). A model with no measured
 # fit beside retrieval is solo (fail safe). Every model key appears in at least one set. ttl
 # still unloads every model individually. Footprints: retrieval trio ≈1.5 GiB; nemotron-4b
-# ≈5.5 GB; gemma-4-12b-qat ≈11.5 GB (10.7 GiB); MiniCPM5-2B ≤3536 MiB; the 27B 13.72 GiB.
+# ≈5.5 GB; gemma-4-12b-qat (retired 2026-12-06) ≈11.5 GB (10.7 GiB); MiniCPM5-2B ≤3536 MiB;
+# the 27B 13.72 GiB.
 #
 # ── Measurement history (carried over from the former groups' comments) ──
 #
@@ -1294,9 +1258,13 @@ models:
 # "minicpm5-2b-4gb-fit spike", Q6_K follow-up): c32k f16 3229/3270 MiB, c64k q8_0 3346/3391 MiB,
 # c128k q4_0 3494/3536 MiB — all inside a 4 GB card's envelope.
 # ── Gemma4-12B QAT (former `gemma-qat-bakeoff` group; see plans/serving-harness-round-2.md
-# WP-2). Originally exclusive while its canary load was verified; it is now a live chat model
-# and sits beside retrieval in the matrix (≈11.5 GB footprint at -c 131072, below). Only quant
+# WP-2). Originally exclusive while its canary load was verified; it was then a live chat model
+# and sat beside retrieval in the matrix (≈11.5 GB footprint at -c 131072, below). Only quant
 # unsloth published for this model (see registry comment above).
+# RETIRED 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-7): entry, var `gqat` and set
+# `gqat_retrieval` removed; the record below is kept. The removed set's headless fit gate
+# (2026-12-04, fork, -c 262144, f16 KV, -fa on, mmproj + MTP loaded, bge-m3 + reranker +
+# bge-small resident): deepest request 229,909 prompt tokens, min free 2,280 MiB >= 512.
 #
 # ── VRAM fit math (host-verified 2026-08-21, live cold/warm/hot sweep + needle probe + quality
 # corpus through the then-new bake-off harness (now eval-harness/inference_research/harness), journalctl -k -f watched throughout, zero
@@ -1507,16 +1475,12 @@ matrix:
     cpm32: MiniCPM5-2B-Q6_K-c32k-f16
     cpm64: MiniCPM5-2B-Q6_K-c64k-q8_0
     cpm128: MiniCPM5-2B-Q6_K-c128k-q4_0
-    gqat: gemma-4-12B-it-qat-UD-Q4_K_XL
     lq4: Ling-3.0-tiny-UD-Q4_K_XL
     ink: Inkling-2-Mini-UD-Q2_K_XL
     q4: Qwen4-35B-A3B-UD-IQ2_XXS
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
-    # Headless fit gate 2026-12-04 (fork, -c 262144, f16 KV, -fa on, mmproj + MTP loaded, bge-m3 +
-    # reranker + bge-small resident): deepest request 229,909 prompt tokens, min free 2,280 MiB ≥ 512.
-    gqat_retrieval: "gqat & m3 & rr & sm"
     # MiniCPM5-2B c32k f16 3270 MiB peak (3.2 GiB) + retrieval ≈1.5 GiB ≈ 4.7 GiB ≤ 12.8.
     cpm32_retrieval: "cpm32 & m3 & rr & sm"
     # MiniCPM5-2B c64k q8_0 3391 MiB peak (3.3 GiB) + retrieval ≈1.5 GiB ≈ 4.8 GiB ≤ 12.8.

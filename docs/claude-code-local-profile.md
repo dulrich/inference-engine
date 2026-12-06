@@ -58,7 +58,7 @@ Per-template tolerance, probed live with a minimal `[user, system]` messages arr
 | `qwen38-27b-iq3s` / `-iq3xxs` / `-q3kxl` (Qwen3.8 template) | **HTTP 500** — `Jinja Exception: System message must be at the beginning` (raised in ~7 ms, pre-inference; harness retries ~10× then gives up, ~175 s wasted) |
 | `qwen36-a3b` | tolerated; task loop unaffected |
 | `ling-3-tiny-*` | tolerated |
-| `gemma-4-12b-qat` | tolerated |
+| `gemma-4-12b-qat` (retired 2026-12-06, plan `qwen4-serve-retire-gemma` — record kept as history) | tolerated |
 | `nemotron-4b` | tolerated by the template, **but the message lands after the user prompt and derailed the 4B model** — both attempts answered the agent-type listing instead of doing the task. Fine as the haiku slot (background/summarization calls), not as the main loop driver at this size. |
 
 **Mandatory WP-5 proxy requirement (plan exit (b))**: an arm cannot win WP-5's routing evaluation unless it makes qwen38 usable — i.e. the proxy folds/relocates mid-array `system` messages (into the top-level `system` field or a position-0 system message) before forwarding. A secondary quality argument applies to every model: relocating that trailing system message ahead of the user prompt would also stop it from derailing small models.

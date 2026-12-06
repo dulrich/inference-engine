@@ -1,10 +1,11 @@
 {
-  "_comment": "The live test models: this file is the only place a live test or smoke gets its model from. TEST_SLOT_<NAME> overrides one slot for one run. Slots: ANTHROPIC_CHEAP = bare hosted-Claude id (served as anthropic/<id>); CODEX_SIDECAR_CHEAP = bare codex id without the persona prefix (the persona is $CODEX_TEST_PERSONA); LOCAL_SMALL = bare claude-local alias of a small local model; LOCAL_EFFORT = bare claude-local alias of the effort-mapping local model; LOCAL_VISION = bare alias of the llama chat+vision model llama/smoke-inference.sh checks first; LOCAL_BLUEBOX_CHAT = bare alias of the chat model du-host-c serves, the one llama/smoke-inference.sh --profile du-host-c expects; OPENROUTER_ADD_PROBE = the @preset/<slug> id the OpenRouter add probe uses.",
+  "_comment": "The live test models: this file is the only place a live test or smoke gets its model from. TEST_SLOT_<NAME> overrides one slot for one run. Slots: ANTHROPIC_CHEAP = bare hosted-Claude id (served as anthropic/<id>); CODEX_SIDECAR_CHEAP = bare codex id without the persona prefix (the persona is $CODEX_TEST_PERSONA); LOCAL_SMALL = bare claude-local alias of a small local model; LOCAL_EFFORT = bare claude-local alias of the effort-mapping local model; LOCAL_VISION = bare alias of the llama chat+vision model llama/smoke-inference.sh checks first; LOCAL_BLUEBOX_CHAT = bare alias of the chat model du-host-c serves, the one llama/smoke-inference.sh --profile du-host-c expects; LOCAL_FORK = bare alias of the fork-served (hip-llama-server) entry of llama/config.yaml, the one llama/smoke-inference.sh's fork cell probes when the node config declares a fork-served entry; OPENROUTER_ADD_PROBE = the @preset/<slug> id the OpenRouter add probe uses.",
   "ANTHROPIC_CHEAP": "claude-haiku-5-5",
   "CODEX_SIDECAR_CHEAP": "gpt-6-luna",
   "LOCAL_SMALL": "nemotron-4b",
   "LOCAL_EFFORT": "qwen4-35b-a3b-iq2xxs-kvq8",
   "LOCAL_VISION": "qwen4-35b-a3b-iq2xxs-kvq8",
   "LOCAL_BLUEBOX_CHAT": "lfm3-1.7b-qadq4-kvf16",
+  "LOCAL_FORK": "inkling-2-mini-q2kxl-kvq8",
   "OPENROUTER_ADD_PROBE": "@preset/gpt-6-luna"
 }

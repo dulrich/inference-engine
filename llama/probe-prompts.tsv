@@ -1,0 +1,6 @@
+# probe-prompts.tsv: the fixed content probes read by hip/smoke-greedy.sh and llama/smoke-inference.sh (fork cell).
+# Columns (tab-separated): prompt, then one or more required patterns. A reply passes when EVERY pattern matches its message `content`
+# (never reasoning_content), case-insensitive. Patterns are the common PCRE/Oniguruma subset (literals, alternation, character classes). Lines starting with # are comments.
+Write a Python function merge_intervals(intervals) that merges overlapping [start, end] intervals and returns them sorted. Include a short docstring and two example calls with their results.	def merge_intervals	return
+Explain in two short paragraphs why the sky looks blue during the day and red near sunset, in plain language for a curious teenager.	scatter	sunset
+Edit this sentence to fix grammar and make it more concise, and reply with only the corrected sentence: "Me and him goes to the store yesterday for to buy some of the groceries that was needed."	store	grocer

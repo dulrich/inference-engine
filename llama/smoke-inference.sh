@@ -3,20 +3,39 @@
 #
 # Run this AFTER the compose service is up (that wiring is a later, cross-repo work package —
 # this script only assumes something is answering on the target URL). It does not start, stop,
-# or otherwise touch any container.
+# or otherwise touch any container (its one container contact: when the node config expects the fork, the fork cell reads the
+# marker/payload and the process list with `docker exec` on $FORK_CONTAINER, read-only).
 #
 # Usage:
 #   llama/smoke-inference.sh [--url http://127.0.0.1:4811] [--wait-ttl]
-#   llama/smoke-inference.sh --profile du-host-c [--url <url>] [--config <node-config>] [--only <probe>[,<probe>...]]
+#   llama/smoke-inference.sh --profile <node> [--url <url>] [--config <node-config>] [--only <probe>[,<probe>...]]
+#   llama/smoke-inference.sh --selftest
+#
+# The node descriptor: every run derives, from the target's own config, one row per served alias (kind chat/embed/rerank from the
+# entry's --embeddings/--reranking flag, its -c, whether the entry is fork-served, i.e. launched through hip-llama-server, and its -m file).
+# host-a's config is llama/config.yaml; --profile <node> selects llama/nodes/<node>.config.yaml (or --config <file>), so a node is a
+# config, not a code path. The fork cell follows the descriptor, never the image: a descriptor with a fork-served entry EXPECTS the
+# fork, and then a missing marker /usr/local/share/llama-hip/fork-commit or payload (/opt/llama-hip/llama-server,
+# /usr/local/bin/hip-llama-server) in the container $FORK_CONTAINER (default inference-engine-llama; docker exec), a missing prompt
+# file llama/probe-prompts.tsv, a missing/unmatched LOCAL_FORK slot (test-slots.json), a content failure (every required pattern of each
+# probe-prompts.tsv row must match the reply `content`, case-insensitive; max_tokens $FORK_MAX_TOKENS, default 4096, since the fork model
+# reasons first) or missing attribution (after the replies, a process in the container runs /opt/llama-hip/llama-server on the entry's
+# -m file) fails the cell. A descriptor without a fork-served entry (Vulkan-only node, a tree without node configs) prints
+# "not applicable" for the fork cell, said explicitly. $SMOKE_FORK_ROOT=<dir> reads the marker/payload from <dir> instead of the container (offline fixtures).
 #
 # --profile du-host-c runs the smoke of a node that serves only du-host-c's four models (its node config:
 # bge-m3, bge-reranker-v2, bge-small and the LOCAL_BLUEBOX_CHAT slot of test-slots.json; $TEST_SLOT_LOCAL_BLUEBOX_CHAT overrides
-# it for one run) instead of host-a's checks. Probes, all by response body: health (body OK), models (the four aliases are
-# listed), embed (bge-m3 1024-d, bge-small 384-d), rerank (a known relevant document outranks an irrelevant one), chat (non-empty
-# content, no <think> tag in it) and ctx (/v1/models context_length of the chat entry equals the -c in --config, default
-# the du-host-c node config in the nodes directory beside this script). --only selects a subset; an unknown or empty selection exits 2, and every
-# selected probe must run or the run fails. Without --profile nothing about the host-a run changes. --url is the base URL, so the
+# it for one run) instead of host-a's checks. Probes, all by response body: health (body OK), models (every descriptor alias is
+# listed), embed (a numeric vector per embed alias, dimension asserted for the two known bge aliases), rerank (a known relevant document
+# outranks an irrelevant one), chat (non-empty content, no <think> tag in it), ctx (/v1/models context_length of the chat entry equals
+# the -c in --config, default the node's config in the nodes directory beside this script) and fork (the fork cell above).
+# --only selects a subset; an unknown or empty selection exits 2, and every
+# selected probe must run or the run fails. Without --profile nothing about the host-a run changes except the added fork cell. --url is the base URL, so the
 # smoke runs from any host that can reach the node (the node publishes on loopback only).
+#
+# --selftest runs offline (no URL, no container, no network): the fork-applicability fixtures (a descriptor without a fork-served entry is
+# not applicable; one with it and missing marker/payload/prompt-file/slot evidence fails; complete evidence passes the static check) and
+# the descriptor derivation on built fixture configs and a shape check of the shipped config.
 #
 # --wait-ttl is opt-in and slow on purpose: the retrieval group's ttl is 1800s (30 minutes), so
 # proving unload-on-ttl for real means sleeping through it. Without the flag, that check is
@@ -32,7 +51,7 @@ case $_shguard_m in
 esac
 # <<< shguard
 for _a in "$@"; do case "$_a" in --help|-h)
-  printf 'usage: %s %s\n' "${0##*/}" '[--url <url>] [--wait-ttl] | --profile du-host-c [--url <url>] [--config <file>] [--only <probes>]'
+  printf 'usage: %s %s\n' "${0##*/}" '[--url <url>] [--config <file>] [--wait-ttl] | --profile <node> [--url <url>] [--config <file>] [--only <probes>] | --selftest'
   awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
   exit 0;; esac; done
 
@@ -50,6 +69,7 @@ PROFILE=""
 NODE_CONFIG=""
 ONLY=""
 ONLY_SET=0
+SELFTEST=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -77,6 +97,10 @@ while [ "$#" -gt 0 ]; do
 		ONLY_SET=1
 		shift 2
 		;;
+	--selftest)
+		SELFTEST=1
+		shift
+		;;
 	*)
 		echo "unknown argument: $1" >&2
 		exit 2
@@ -84,19 +108,34 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 case "$PROFILE" in
-'' | du-host-c) ;;
-*)
-	echo "unknown profile: $PROFILE (known: du-host-c)" >&2
+'') ;;
+*[!A-Za-z0-9._-]*)
+	echo "bad profile name: $PROFILE" >&2
 	exit 2
 	;;
+*)
+	# a profile selects a config, not a code path: llama/nodes/<profile>.config.yaml unless --config names one
+	if [ -z "$NODE_CONFIG" ]; then NODE_CONFIG="$SCRIPT_DIR/nodes/$PROFILE.config.yaml"; fi
+	if [ ! -r "$NODE_CONFIG" ]; then
+		echo "profile $PROFILE: node config $NODE_CONFIG is not readable (this tree has no node config for it; pass --config <file>)" >&2
+		exit 2
+	fi
+	;;
 esac
-if [ -z "$PROFILE" ] && { [ -n "$NODE_CONFIG" ] || [ "$ONLY_SET" -eq 1 ]; }; then
-	echo "--config and --only belong to --profile du-host-c" >&2
+if [ -z "$PROFILE" ] && [ "$ONLY_SET" -eq 1 ]; then
+	echo "--only belongs to --profile <node>" >&2
 	exit 2
 fi
 if [ -n "$PROFILE" ] && [ "$WAIT_TTL" -eq 1 ]; then
-	echo "--wait-ttl belongs to the host-a run (the du-host-c node has no ttl)" >&2
+	echo "--wait-ttl belongs to the host-a run (a --profile node has no ttl)" >&2
+	exit 2
+fi
+# the default run's descriptor comes from host-a's config.yaml unless --config names one
+if [ -z "$NODE_CONFIG" ]; then NODE_CONFIG="$SCRIPT_DIR/config.yaml"; fi
+if [ ! -r "$NODE_CONFIG" ]; then
+	echo "config $NODE_CONFIG is not readable" >&2
 	exit 2
 fi
 
@@ -129,48 +168,217 @@ SMOKE_TMPDIR=$(mktemp -d) || {
 	exit 2
 }
 
-# ── du-host-c profile ──────────────────────────────────────────────────────────────────────
-# A node that serves only du-host-c's four always-resident models (no ttl, no retrieval/chat groups). Selected by
-# `--profile du-host-c`; the host-a checks below are skipped. Every probe is by response body. The chat alias comes from the
-# LOCAL_BLUEBOX_CHAT slot (test-slots.json), never from a literal here and never from what the endpoint advertises.
-BLUEBOX_PROBES="health models embed rerank chat ctx"
-
-# host-c_config_ctx <config> <alias>: the `-c` value of the model entry that lists <alias>; empty when not found.
-host-c_config_ctx() {
-	awk -v alias="$2" '
-		/^  [A-Za-z0-9._-]+:[[:space:]]*$/ { blk = $1; next }
-		$0 == "      - " alias { target = blk; next }
-		target != "" && blk == target && match($0, /(^|[[:space:]])-c[[:space:]]+[0-9]+/) {
-			s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit
+# ── node descriptor ─────────────────────────────────────────────────────────────────────────
+# The descriptor is derived from the target's own config (host-a: config.yaml; --profile <node>: nodes/<node>.config.yaml), never
+# from a per-node code path or from the running image. One TSV row per served alias:
+#   alias <TAB> kind (chat|embed|rerank) <TAB> -c value or - <TAB> fork (1 = launched through hip-llama-server) <TAB> -m file basename or -
+# Only the `models:` section is read, so the macro definitions (which mention hip-llama-server) never mark an entry as fork-served.
+node_descriptor() { # <config>
+	awk '
+		function flush(   i) {
+			if (key == "") return
+			if (na == 0) { aliases[0] = key; na = 1 }
+			for (i = 0; i < na; i++) print aliases[i] "\t" kind "\t" (ctx == "" ? "-" : ctx) "\t" fork "\t" (mf == "" ? "-" : mf)
 		}
+		/^[^ #]/ { flush(); key = ""; in_models = ($0 ~ /^models:/); next }
+		!in_models { next }
+		/^[[:space:]]*#/ { next }
+		/^  [A-Za-z0-9._-]+:[[:space:]]*$/ { flush(); key = $1; sub(/:$/, "", key); na = 0; kind = "chat"; ctx = ""; fork = 0; mf = ""; in_alias = 0; next }
+		/^    [A-Za-z_]+:/ { in_alias = ($0 ~ /^    aliases:/); next }
+		in_alias && /^      - / { a = $0; sub(/^      - */, "", a); gsub(/\047|"/, "", a); aliases[na++] = a; next }
+		/--embeddings/ { kind = "embed" }
+		/--reranking/ { kind = "rerank" }
+		/hip-llama-server|llama_server_hip_chat_common/ { fork = 1 }
+		match($0, /(^|[[:space:]])-c[[:space:]]+[0-9]+/) { s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); ctx = s }
+		match($0, /(^|[[:space:]])-m[[:space:]]+[^[:space:]]+/) { s = substr($0, RSTART, RLENGTH); sub(/^.*[\/[:space:]]/, "", s); mf = s }
+		END { flush() }
 	' "$1"
 }
 
-host-c_probe_valid() { # <name>
+desc_aliases() { printf '%s\n' "$1" | cut -f1; }                                     # <desc>: every alias
+desc_kind_aliases() { printf '%s\n' "$1" | awk -F'\t' -v k="$2" '$2 == k { print $1 }'; } # <desc> <kind>
+desc_fork_rows() { printf '%s\n' "$1" | awk -F'\t' '$4 == 1'; }                      # <desc>: the fork-served rows
+desc_field() { printf '%s\n' "$1" | awk -F'\t' -v a="$2" -v c="$3" '$1 == a { print $c; exit }'; } # <desc> <alias> <column>
+
+# ── fork cell ───────────────────────────────────────────────────────────────────────────────
+# Whether the fork is EXPECTED is a property of the descriptor (the target's config declares a fork-served entry), not of the image:
+# an image built from the wrong target simply lacks the marker, and must fail rather than read as "no fork here".
+FORK_MARKER=/usr/local/share/llama-hip/fork-commit
+FORK_PAYLOAD="/opt/llama-hip/llama-server /usr/local/bin/hip-llama-server"
+FORK_CONTAINER="${FORK_CONTAINER:-inference-engine-llama}"
+FORK_MAX_TOKENS="${FORK_MAX_TOKENS:-4096}"
+PROBE_PROMPTS="$SCRIPT_DIR/probe-prompts.tsv"
+SMOKE_FORK_ROOT="${SMOKE_FORK_ROOT:-}"
+
+fork_applicable() { [ -n "$(desc_fork_rows "$1")" ]; } # <desc>
+desc_has_fork_alias() { desc_fork_rows "$1" | cut -f1 | grep -qx -- "$2"; } # <desc> <alias>
+
+fork_cat() { # <path>: the file's text from $SMOKE_FORK_ROOT (offline fixtures) or the container; non-zero when missing or empty
+	local out
+	if [ -n "$SMOKE_FORK_ROOT" ]; then
+		out=$(cat "$SMOKE_FORK_ROOT$1" 2>/dev/null) || return 1
+	else
+		out=$(docker exec "$FORK_CONTAINER" cat "$1" 2>/dev/null) || return 1
+	fi
+	[ -n "$out" ] || return 1
+	printf '%s\n' "$out"
+}
+
+fork_has() { # <path>: a non-empty file at <path> in the root or the container
+	if [ -n "$SMOKE_FORK_ROOT" ]; then
+		[ -s "$SMOKE_FORK_ROOT$1" ]
+	else
+		docker exec "$FORK_CONTAINER" test -s "$1" 2>/dev/null
+	fi
+}
+
+# fork_static_check <desc> <slot alias or empty> <prompt file>: for a fork-EXPECTED descriptor, one "FAIL ..." line per missing piece of
+# evidence (marker, payload, prompt file, LOCAL_FORK slot); rc 0 and no output when every piece is present.
+fork_static_check() {
+	local desc="$1" slot="$2" pf="$3" rc=0 commit p
+	if commit=$(fork_cat "$FORK_MARKER"); then
+		if ! printf '%s' "$commit" | grep -Eq '^[0-9a-f]{12,40}$'; then
+			echo "FAIL fork marker $FORK_MARKER does not hold a commit id: $commit"
+			rc=1
+		fi
+	else
+		echo "FAIL fork marker $FORK_MARKER is missing or empty (the running image carries no fork payload)"
+		rc=1
+	fi
+	for p in $FORK_PAYLOAD; do
+		if ! fork_has "$p"; then
+			echo "FAIL fork payload $p is missing"
+			rc=1
+		fi
+	done
+	if [ ! -r "$pf" ] || ! grep -qv '^#\|^$' "$pf" 2>/dev/null; then
+		echo "FAIL probe prompt file $pf is missing or has no prompt"
+		rc=1
+	fi
+	if [ -z "$slot" ]; then
+		echo "FAIL the LOCAL_FORK slot is missing or unusable (test-slots.json)"
+		rc=1
+	elif ! desc_has_fork_alias "$desc" "$slot"; then
+		echo "FAIL LOCAL_FORK slot '$slot' is not a fork-served entry of the node config"
+		rc=1
+	fi
+	return "$rc"
+}
+
+fork_procs() { # the container's process command lines, one per line (attribution evidence)
+	docker exec "$FORK_CONTAINER" sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\0" " " < "$f" 2>/dev/null; echo; done' 2>/dev/null
+}
+
+# fork_cell <desc>: the fork cell of a run. Not applicable when the descriptor has no fork-served entry (said explicitly).
+fork_cell() {
+	local desc="$1" slot falias mfile line prompt rest body content hit pat npat n=0 problems line_out procs
+	if ! fork_applicable "$desc"; then
+		note "fork cell: not applicable (the node config declares no fork-served entry, none launched through hip-llama-server)"
+		return 0
+	fi
+	note "fork cell: EXPECTED (fork-served entry in the node config: $(desc_fork_rows "$desc" | cut -f1 | tr '\n' ' '))"
+	slot=$(test_slot LOCAL_FORK) || slot=""
+	problems=$(fork_static_check "$desc" "$slot" "$PROBE_PROMPTS")
+	if [ -n "$problems" ]; then
+		while IFS= read -r line_out; do bad "fork cell: ${line_out#FAIL }"; done <<<"$problems"
+		return 0
+	fi
+	falias="$slot"
+	mfile=$(desc_field "$desc" "$falias" 5)
+	note "fork cell: evidence present (fork commit $(fork_cat "$FORK_MARKER")); probing $falias with $PROBE_PROMPTS"
+	while IFS= read -r line; do
+		case "$line" in '' | '#'*) continue ;; esac
+		n=$((n + 1))
+		prompt=$(printf '%s' "$line" | cut -f1)
+		rest=$(printf '%s' "$line" | cut -s -f2-)
+		body=$(curl -s --max-time 900 "$URL/v1/chat/completions" -H 'Content-Type: application/json' \
+			-d "$(jq -n --arg m "$falias" --arg p "$prompt" --argjson t "$FORK_MAX_TOKENS" '{model:$m,max_tokens:$t,temperature:0,messages:[{role:"user",content:$p}]}')") || body=""
+		content=$(printf '%s' "$body" | jq -r '(.choices[0].message.content // empty) | if type == "string" then . else empty end' 2>/dev/null)
+		if [ -z "$content" ]; then
+			bad "fork cell: prompt $n ($falias) returned no content (empty, or the budget of $FORK_MAX_TOKENS tokens went to reasoning). Response: $(printf '%s' "$body" | head -c 300)"
+			continue
+		fi
+		if printf '%s' "$content" | grep -qiE '</?think>'; then
+			bad "fork cell: prompt $n ($falias) leaked a think tag into content"
+			continue
+		fi
+		hit=1
+		npat=0
+		while IFS= read -r pat; do
+			[ -n "$pat" ] || continue
+			npat=$((npat + 1))
+			if [ "$(printf '%s' "$content" | jq -Rs --arg p "$pat" 'test($p; "i")' 2>/dev/null)" != "true" ]; then
+				bad "fork cell: prompt $n ($falias) content does not match /$pat/"
+				hit=0
+			fi
+		done < <(printf '%s\n' "$rest" | tr '\t' '\n')
+		if [ "$npat" -eq 0 ]; then
+			bad "fork cell: prompt $n has no required pattern in $PROBE_PROMPTS"
+		elif [ "$hit" -eq 1 ]; then
+			pass "fork cell: prompt $n ($falias) content matched all $npat required patterns"
+		fi
+	done <"$PROBE_PROMPTS"
+	# attribution: the verdict above only counts when the fork binary is the process serving this entry
+	procs=$(fork_procs | grep -F -- "/opt/llama-hip/llama-server")
+	if [ "$mfile" != "-" ] && [ -n "$mfile" ]; then procs=$(printf '%s\n' "$procs" | grep -F -- "$mfile"); fi
+	if [ -n "$procs" ]; then
+		pass "fork cell: attribution: a process of /opt/llama-hip/llama-server serves ${mfile:-the entry} in $FORK_CONTAINER"
+	else
+		bad "fork cell: attribution: no /opt/llama-hip/llama-server process on ${mfile:--} in $FORK_CONTAINER (the replies were not shown to come from the fork binary)"
+	fi
+}
+
+# ── node profile ────────────────────────────────────────────────────────────────────────────
+# `--profile <node>` selects the node's config; the probes below are parameterised by the descriptor derived from it. Every probe is by
+# response body. The chat alias comes from the node's slot of test-slots.json (profile_chat_slot) or, for a node without one, the first
+# non-fork chat alias of the descriptor; it is never what the endpoint merely advertises.
+NODE_PROBES="health models embed rerank chat ctx fork"
+
+profile_chat_slot() { # <profile>: the test-slots.json slot naming that node's chat alias, or empty
+	case "$1" in
+	du-host-c) echo LOCAL_BLUEBOX_CHAT ;;
+	*) echo "" ;;
+	esac
+}
+
+embed_dim() { # <alias>: the exact vector length asserted for the known embedding aliases, empty for any numeric vector
+	case "$1" in
+	bge-m3) echo 1024 ;;
+	bge-small) echo 384 ;;
+	*) echo "" ;;
+	esac
+}
+
+node_probe_valid() { # <name>
 	local _p
-	for _p in $BLUEBOX_PROBES; do [ "$_p" = "$1" ] && return 0; done
+	for _p in $NODE_PROBES; do [ "$_p" = "$1" ] && return 0; done
 	return 1
 }
 
-run_host-c_profile() {
-	local chat_alias selected="" ran="" p want bad_name n expected ctx_cfg ctx_srv dim body code _p
-	chat_alias=$(test_slot LOCAL_BLUEBOX_CHAT) || exit 2
+run_node_profile() {
+	local chat_alias slot_name selected="" ran="" p want bad_name n expected ctx_cfg ctx_srv dim body code _p a want_dim
+	slot_name=$(profile_chat_slot "$PROFILE")
+	if [ -n "$slot_name" ]; then
+		chat_alias=$(test_slot "$slot_name") || exit 2
+	else
+		chat_alias=$(printf '%s\n' "$DESC" | awk -F'\t' '$2 == "chat" && $4 == 0 { print $1; exit }')
+	fi
 
 	if [ "$ONLY_SET" -eq 1 ]; then
 		[ -n "$ONLY" ] || { echo "--only is empty: an empty probe selection is a failure, not a pass" >&2; exit 2; }
 		case "$ONLY" in *,,* | ,* | *,) echo "--only has an empty entry: $ONLY" >&2; exit 2 ;; esac
 		for want in $(echo "$ONLY" | tr ',' ' '); do
-			host-c_probe_valid "$want" || { echo "--only: unknown probe '$want' (known: $BLUEBOX_PROBES)" >&2; exit 2; }
+			node_probe_valid "$want" || { echo "--only: unknown probe '$want' (known: $NODE_PROBES)" >&2; exit 2; }
 			selected="$selected $want"
 		done
 	else
-		selected="$BLUEBOX_PROBES"
+		selected="$NODE_PROBES"
 	fi
 	[ -n "$selected" ] || { echo "no probes selected" >&2; exit 2; }
 	expected=0
 	for _p in $selected; do expected=$((expected + 1)); done
 
-	note "profile du-host-c: probes:$selected (chat alias from slot LOCAL_BLUEBOX_CHAT: $chat_alias)"
+	note "profile $PROFILE: probes:$selected (config $NODE_CONFIG; chat alias ${chat_alias:-none})"
 	models_json=$(curl -s --max-time 10 "$URL/v1/models") || models_json=""
 	model_names=$(echo "$models_json" | jq -r '.data[]? | (.id // empty), (.meta.llamaswap.aliases[]? // empty)' 2>/dev/null)
 
@@ -188,57 +396,62 @@ run_host-c_profile() {
 			fi
 			;;
 		models)
-			note "checking GET /v1/models lists the four aliases ..."
+			note "checking GET /v1/models lists every alias of the node config ..."
 			bad_name=""
-			for want in bge-m3 bge-reranker-v2 bge-small "$chat_alias"; do
+			for want in $(desc_aliases "$DESC"); do
 				echo "$model_names" | grep -qx "$want" || bad_name="$bad_name $want"
 			done
-			if [ -z "$bad_name" ]; then
-				pass "/v1/models lists bge-m3, bge-reranker-v2, bge-small and $chat_alias"
+			if [ -n "$(desc_aliases "$DESC")" ] && [ -z "$bad_name" ]; then
+				pass "/v1/models lists $(desc_aliases "$DESC" | tr '\n' ' ')"
 			else
-				bad "/v1/models is missing:$bad_name. Got: $(echo "$model_names" | tr '\n' ',')"
+				bad "/v1/models is missing:${bad_name:- (the node config lists no alias)}. Got: $(echo "$model_names" | tr '\n' ',')"
 			fi
 			;;
 		embed)
-			for want in bge-m3:1024 bge-small:384; do
-				note "checking POST /v1/embeddings (model=${want%%:*}) ..."
+			[ -n "$(desc_kind_aliases "$DESC" embed)" ] || bad "embed probe selected but the node config declares no embedding entry"
+			for a in $(desc_kind_aliases "$DESC" embed); do
+				note "checking POST /v1/embeddings (model=$a) ..."
 				body=$(curl -s --max-time 120 "$URL/v1/embeddings" -H 'Content-Type: application/json' \
-					-d "$(printf '{"model":"%s","input":"du-host-c smoke test embedding"}' "${want%%:*}")") || body=""
+					-d "$(jq -n --arg m "$a" '{model:$m,input:"node smoke test embedding"}')") || body=""
 				dim=$(echo "$body" | jq -r '
 					(.data[0].embedding // empty)
 					| if type == "array" and length > 0 and (all(.[]; type == "number")) then length else empty end
 				' 2>/dev/null)
-				if [ "$dim" = "${want##*:}" ]; then
-					pass "/v1/embeddings (${want%%:*}) returned a numeric vector of length $dim"
+				want_dim=$(embed_dim "$a")
+				if [ -n "$dim" ] && { [ -z "$want_dim" ] || [ "$dim" = "$want_dim" ]; }; then
+					pass "/v1/embeddings ($a) returned a numeric vector of length $dim"
 				else
-					bad "/v1/embeddings (${want%%:*}) did not return a ${want##*:}-length numeric vector. Got length: '${dim:-none}'. Response: $body"
+					bad "/v1/embeddings ($a) did not return a ${want_dim:-numeric}-length vector. Got length: '${dim:-none}'. Response: $body"
 				fi
 			done
 			;;
 		rerank)
-			note "checking POST /rerank (model=bge-reranker-v2) orders a known pair ..."
-			body=$(curl -s --max-time 120 "$URL/rerank" -H 'Content-Type: application/json' \
-				-d '{"model":"bge-reranker-v2","query":"What is the capital of France?","documents":["Arctic terns migrate thousands of miles each year.","Paris is the capital of France."]}') || body=""
-			# index 1 (the Paris document) must outrank index 0 (the terns document) by score.
-			code=$(echo "$body" | jq -r '
-				(.results // empty) as $r
-				| if ($r | type) != "array" or ($r | length) != 2 then "bad:shape"
-				  elif ([$r[].index] | sort) != [0,1] then "bad:index"
-				  elif ([$r[].relevance_score] | all(type == "number")) != true then "bad:score"
-				  elif (($r[] | select(.index == 1) | .relevance_score) > ($r[] | select(.index == 0) | .relevance_score)) then "ok"
-				  else "bad:order"
-				  end
-			' 2>/dev/null)
-			if [ "$code" = "ok" ]; then
-				pass "/rerank scored the Paris document above the terns document"
-			else
-				bad "/rerank did not order the known pair (${code:-no parseable response}). Response: $body"
-			fi
+			[ -n "$(desc_kind_aliases "$DESC" rerank)" ] || bad "rerank probe selected but the node config declares no reranker entry"
+			for a in $(desc_kind_aliases "$DESC" rerank); do
+				note "checking POST /rerank (model=$a) orders a known pair ..."
+				body=$(curl -s --max-time 120 "$URL/rerank" -H 'Content-Type: application/json' \
+					-d "$(jq -n --arg m "$a" '{model:$m,query:"What is the capital of France?",documents:["Arctic terns migrate thousands of miles each year.","Paris is the capital of France."]}')") || body=""
+				# index 1 (the Paris document) must outrank index 0 (the terns document) by score.
+				code=$(echo "$body" | jq -r '
+					(.results // empty) as $r
+					| if ($r | type) != "array" or ($r | length) != 2 then "bad:shape"
+					  elif ([$r[].index] | sort) != [0,1] then "bad:index"
+					  elif ([$r[].relevance_score] | all(type == "number")) != true then "bad:score"
+					  elif (($r[] | select(.index == 1) | .relevance_score) > ($r[] | select(.index == 0) | .relevance_score)) then "ok"
+					  else "bad:order"
+					  end
+				' 2>/dev/null)
+				if [ "$code" = "ok" ]; then
+					pass "/rerank ($a) scored the Paris document above the terns document"
+				else
+					bad "/rerank ($a) did not order the known pair (${code:-no parseable response}). Response: $body"
+				fi
+			done
 			;;
 		chat)
 			note "checking POST /v1/chat/completions (model=$chat_alias) ..."
 			body=$(curl -s --max-time 180 "$URL/v1/chat/completions" -H 'Content-Type: application/json' \
-				-d "$(printf '{"model":"%s","max_tokens":256,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}' "$chat_alias")") || body=""
+				-d "$(jq -n --arg m "$chat_alias" '{model:$m,max_tokens:256,messages:[{role:"user",content:"Reply with the single word: pong"}]}')") || body=""
 			code=$(echo "$body" | jq -r '
 				(.choices[0].message.content // empty)
 				| if type != "string" or length == 0 then "empty"
@@ -253,20 +466,19 @@ run_host-c_profile() {
 			;;
 		ctx)
 			note "checking /v1/models context_length of $chat_alias equals the configured -c ..."
-			[ -n "$NODE_CONFIG" ] || NODE_CONFIG="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/nodes/du-host-c.config.yaml"
-			if [ ! -r "$NODE_CONFIG" ]; then
-				bad "node config $NODE_CONFIG is not readable (pass --config <file>)"
+			ctx_cfg=$(desc_field "$DESC" "$chat_alias" 3)
+			[ "$ctx_cfg" != "-" ] || ctx_cfg=""
+			ctx_srv=$(echo "$models_json" | jq -r --arg a "$chat_alias" '
+				[.data[]? | select(.id == $a or ((.meta.llamaswap.aliases // []) | index($a))) | .meta.llamaswap.context_length][0] // empty
+			' 2>/dev/null)
+			if [ -n "$ctx_cfg" ] && [ "$ctx_srv" = "$ctx_cfg" ]; then
+				pass "/v1/models context_length for $chat_alias is $ctx_srv, equal to the configured -c $ctx_cfg"
 			else
-				ctx_cfg=$(host-c_config_ctx "$NODE_CONFIG" "$chat_alias")
-				ctx_srv=$(echo "$models_json" | jq -r --arg a "$chat_alias" '
-					[.data[]? | select(.id == $a or ((.meta.llamaswap.aliases // []) | index($a))) | .meta.llamaswap.context_length][0] // empty
-				' 2>/dev/null)
-				if [ -n "$ctx_cfg" ] && [ "$ctx_srv" = "$ctx_cfg" ]; then
-					pass "/v1/models context_length for $chat_alias is $ctx_srv, equal to the configured -c $ctx_cfg"
-				else
-					bad "context_length mismatch for $chat_alias: served '${ctx_srv:-none}', configured -c '${ctx_cfg:-not found}' (${NODE_CONFIG})"
-				fi
+				bad "context_length mismatch for $chat_alias: served '${ctx_srv:-none}', configured -c '${ctx_cfg:-not found}' (${NODE_CONFIG})"
 			fi
+			;;
+		fork)
+			fork_cell "$DESC"
 			;;
 		esac
 	done
@@ -286,8 +498,131 @@ run_host-c_profile() {
 	fi
 }
 
-if [ "$PROFILE" = "du-host-c" ]; then
-	run_host-c_profile
+# ── --selftest: offline fixtures (no URL, no container, no network) ─────────────────────────
+run_selftest() {
+	local d1 d2 dreal r out slot_real rows saved_fail cell_fail
+	t() { # <name> <command...>: a selftest assertion
+		local name="$1"
+		shift
+		if "$@"; then pass "selftest: $name"; else bad "selftest: $name"; fi
+	}
+	contains() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; } # <haystack> <needle>
+	cat >"$SMOKE_TMPDIR/novork.yaml" <<'EOF'
+macros:
+  llama_server_hip_chat_common: >
+    /usr/local/bin/hip-llama-server
+    --host 0.0.0.0 -dev ROCm0
+  llama_server_chat_common: >
+    /usr/local/bin/llama-server
+    --host 0.0.0.0
+models:
+  emb-a:
+    aliases:
+      - emb-a-alias
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/x/emb.gguf
+      -c 512
+      --embeddings
+  chat-a:
+    aliases:
+      - "chat-a-alias"
+      - chat-a-second
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/x/chat.gguf
+      -c 4096
+matrix:
+  vars:
+    e: emb-a
+EOF
+	# the fork fixture: the same config with a fork-served entry added at the end of models: (before the matrix block)
+	sed '/^matrix:/,$d' "$SMOKE_TMPDIR/novork.yaml" >"$SMOKE_TMPDIR/fork.yaml"
+	cat >>"$SMOKE_TMPDIR/fork.yaml" <<'EOF'
+  fork-a:
+    aliases:
+      - fork-a-alias
+    cmd: |
+      ${llama_server_hip_chat_common}
+      -m /models/y/fork.gguf
+      -c 8192
+EOF
+	d1=$(node_descriptor "$SMOKE_TMPDIR/novork.yaml")
+	d2=$(node_descriptor "$SMOKE_TMPDIR/fork.yaml")
+
+	# descriptor derivation
+	t "descriptor lists every alias of the no-fork fixture" test "$(desc_aliases "$d1" | tr '\n' ' ')" = "emb-a-alias chat-a-alias chat-a-second "
+	t "descriptor kinds and -c" test "$(desc_field "$d1" emb-a-alias 2)/$(desc_field "$d1" emb-a-alias 3)/$(desc_field "$d1" chat-a-second 3)" = "embed/512/4096"
+	t "macro mention of hip-llama-server does not mark an entry fork-served" test -z "$(desc_fork_rows "$d1")"
+	t "fork-served entry detected with its model file" test "$(desc_fork_rows "$d2" | cut -f1,5 | tr '\t' ':')" = "fork-a-alias:fork.gguf"
+
+	# fork applicability: no fork-served entry -> not applicable, said explicitly, nothing fails
+	if fork_applicable "$d1"; then bad "selftest: no-fork descriptor must not expect the fork"; else pass "selftest: no-fork descriptor does not expect the fork"; fi
+	out=$(fork_cell "$d1")
+	t "no-fork cell says 'not applicable'" contains "$out" "not applicable"
+	if fork_applicable "$d2"; then pass "selftest: fork-served descriptor expects the fork"; else bad "selftest: fork-served descriptor must expect the fork"; fi
+
+	# fork expected, evidence missing -> the static check fails per missing piece
+	r="$SMOKE_TMPDIR/root"
+	mkdir -p "$r"
+	SMOKE_FORK_ROOT="$r"
+	printf '# c\nprompt\tpat\n' >"$SMOKE_TMPDIR/prompts.tsv"
+	if out=$(fork_static_check "$d2" fork-a-alias "$SMOKE_TMPDIR/prompts.tsv"); then bad "selftest: empty root passed the static check"; else pass "selftest: empty root fails the static check"; fi
+	t "missing marker named" contains "$out" "fork marker"
+	t "missing payload named" contains "$out" "fork payload"
+	mkdir -p "$r/usr/local/share/llama-hip" "$r/opt/llama-hip" "$r/usr/local/bin"
+	echo 0123456789abcdef0123456789abcdef01234567 >"$r/usr/local/share/llama-hip/fork-commit"
+	if out=$(fork_static_check "$d2" fork-a-alias "$SMOKE_TMPDIR/prompts.tsv"); then bad "selftest: marker without payload passed"; else pass "selftest: marker without payload fails"; fi
+	t "payload named, marker not" test "$(contains "$out" 'fork payload' && echo y)$(contains "$out" 'fork marker' && echo n)" = "y"
+	echo bin >"$r/opt/llama-hip/llama-server"
+	echo bin >"$r/usr/local/bin/hip-llama-server"
+	if out=$(fork_static_check "$d2" fork-a-alias "$SMOKE_TMPDIR/prompts.tsv"); then pass "selftest: complete evidence passes the static check"; else bad "selftest: complete evidence failed: $out"; fi
+	if out=$(fork_static_check "$d2" fork-a-alias "$SMOKE_TMPDIR/absent.tsv"); then bad "selftest: missing prompt file passed"; else pass "selftest: missing prompt file fails"; fi
+	t "prompt file named" contains "$out" "probe prompt file"
+	if out=$(fork_static_check "$d2" "" "$SMOKE_TMPDIR/prompts.tsv"); then bad "selftest: empty slot passed"; else pass "selftest: empty slot fails"; fi
+	t "slot named" contains "$out" "LOCAL_FORK slot"
+	if out=$(fork_static_check "$d2" chat-a-alias "$SMOKE_TMPDIR/prompts.tsv"); then bad "selftest: a non-fork slot alias passed"; else pass "selftest: a non-fork slot alias fails"; fi
+	echo "not-a-commit" >"$r/usr/local/share/llama-hip/fork-commit"
+	if out=$(fork_static_check "$d2" fork-a-alias "$SMOKE_TMPDIR/prompts.tsv"); then bad "selftest: a garbage marker passed"; else pass "selftest: a garbage marker fails"; fi
+
+	# the whole cell on a fork-expected descriptor with no evidence fails (fail flag set), without reaching the network
+	rm -rf "$r"
+	mkdir -p "$r"
+	saved_fail=$fail
+	fail=0
+	TEST_SLOT_LOCAL_FORK=fork-a-alias fork_cell "$d2" >/dev/null 2>&1
+	cell_fail=$fail
+	fail=$saved_fail
+	t "fork-expected cell with no evidence fails the run" test "$cell_fail" = 1
+
+	# shape of the shipped config: loadable, every row complete; its fork slot is consistent with it (no content is pinned)
+	dreal=$(node_descriptor "$SCRIPT_DIR/config.yaml")
+	rows=$(printf '%s\n' "$dreal" | grep -c .)
+	t "shipped config yields descriptor rows" test "$rows" -ge 1
+	t "every shipped-config row has five fields and a non-empty alias" test "$(printf '%s\n' "$dreal" | awk -F'\t' 'NF != 5 || $1 == "" { bad++ } END { print bad + 0 }')" = 0
+	slot_real=$(test_slot LOCAL_FORK) || slot_real=""
+	t "LOCAL_FORK slot is readable" test -n "$slot_real"
+	if fork_applicable "$dreal"; then
+		t "LOCAL_FORK slot is a fork-served entry of the shipped config" desc_has_fork_alias "$dreal" "$slot_real"
+	fi
+	t "probe prompt file is readable with a pattern per row" test "$(awk -F'\t' '!/^#/ && NF > 0 && NF < 2 { bad++ } END { print bad + 0 }' "$PROBE_PROMPTS")" = 0
+	echo
+	if [ "$fail" -eq 0 ]; then
+		echo "[smoke] selftest passed"
+		exit 0
+	else
+		echo "[smoke] selftest FAILED" >&2
+		exit 1
+	fi
+}
+
+if [ "$SELFTEST" -eq 1 ]; then
+	run_selftest
+fi
+
+DESC=$(node_descriptor "$NODE_CONFIG")
+if [ -n "$PROFILE" ]; then
+	run_node_profile
 fi
 
 # ── 1. /health ───────────────────────────────────────────────────────────────────────────────
@@ -431,6 +766,11 @@ for chat_alias in $CHAT_ALIASES; do
 		bad "/v1/chat/completions ($chat_alias) did not return non-empty content. Response: $chat_json"
 	fi
 done
+
+# ── 6b. fork cell ─────────────────────────────────────────────────────────────────────────────
+# Expected or not-applicable is decided by the node descriptor derived from config.yaml (see "fork cell" above). When the fork is expected
+# this loads the fork-served entry (llama-swap swaps residency as the config's matrix dictates), so it runs after the chat checks.
+fork_cell "$DESC"
 
 # ── 7. GET /running — ttl unload (optional, slow) ───────────────────────────────────────────
 if [ "$WAIT_TTL" -eq 1 ]; then

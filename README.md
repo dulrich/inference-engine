@@ -6,10 +6,11 @@ Local model-serving fleet for sibling-repo consumers. All services are loopback-
 - **`inference-engine-onnx`** (`onnx/`) — CPU sidecar serving the `fastino/gliner2-family` entity/classification models and classifier heads that llama.cpp cannot; hot models stay resident, rare ones load lazily and unload when idle. Port **4812**.
 - **`inference-router`** (`router/`) — resident mixed local/subscription Anthropic-protocol gateway (the owned Rust gateway, static `inference-router` binary) run as `systemd --user` generations (`inference-router@<activation>.service`): `claude-local/*` → the llama tier, subscription Claude passthrough, OpenRouter legs, the codex providers, `/v1/embeddings` and `/v1/rerank`, and federation with peer routers. Port **4813**.
 - **`codex-sidecar`** (`sidecar/`) — Anthropic-Messages front end over `codex app-server`, one child per codex persona; `systemd --user` generations (not a container) behind the router. Port **4877**.
-- **`inference-engine-tts`** — GPU TTS tier (Higgs TTS 3 4B render + MOSS-VoiceGenerator design, ROCm). Port **4814**, compose `manual` profile, run only inside its render windows.
 - **`inference-console`** — Inference Console (Serving/Router views over `serving-facts-v1`). Port **4810** (dev listener 5810).
 
 Two serving nodes: the primary GPU node runs every service above; a small CUDA node (GTX 1050) runs a CUDA llama tier, the onnx classifier and its own router, federated with the primary's router over WireGuard.
+
+A GPU TTS service (Higgs TTS 3 4B + MOSS-VoiceGenerator, ROCm) is parked as a spike since 2026-12-06 and is not served; port 4814 stays reserved.
 
 The bake-off harness, queue control plane, and research dashboard (:4816) live in eval-harness `inference_research/` (`eval-harness/inference_research/harness`); the Open WebUI model-row sync lives in `scripts/`.
 

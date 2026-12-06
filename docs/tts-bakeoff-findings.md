@@ -89,7 +89,7 @@ Higgs is the only candidate with inline categorical emotion tags, and that match
 
 ## Serving (addendum, 2026-09-29)
 
-The tier from the `tts-tier` plan now serves this decision: `inference-engine-tts` on loopback `:4814`, run only inside its render windows that stop llama and always restore it. Numbers and traps are in the TTS tier's README, "Measured".
+The tier from the `tts-tier` plan now serves this decision: `inference-engine-tts` on loopback `:4814`, run only inside its render windows that stop llama and always restore it. Numbers and traps are in the TTS tier's README, "Measured". The tier was parked as a spike on 2026-12-06 (user decision) and is no longer served.
 
 - **Containerized ROCm works:** torch 2.11.0+rocm7.2 wheels inside a python:3.12-slim image run real gfx1201 kernels with no `HSA_OVERRIDE_GFX_VERSION`.
 - **First live window:** exit 0 in 102 s end to end, llama smoke green after restore. The card high-water was 13010 MiB (MOSS design), consistent with the table above.

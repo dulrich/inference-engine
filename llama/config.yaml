@@ -150,6 +150,19 @@
 #   minicpm5-2b-q6k-c32k-kvf16  (none yet)  NO EXTERNAL CONSUMER — added 2026-10-19
 #   minicpm5-2b-q6k-c64k-kvq8               (plans/minicpm5-2b-q6k-serving.md); Open WebUI only,
 #   minicpm5-2b-q6k-c128k-kvq4              which keys rows by model key (row below).
+#   lfm3-1.7b-qadq4-kvf16  (none yet)  NEW 2026-12-05 (plans/host-c-serving-tier.md WP-1): served by
+#                                         du-host-c's node config (llama/nodes/du-host-c.config.yaml)
+#                                         only — NOT served by this file or by host-a. The
+#                                         alias is reserved here so the append-only contract
+#                                         covers both nodes; its first consumers are the
+#                                         always-on agents planned for du-host-c.
+#   (du-host-c)      the three utility aliases `bge-m3`, `bge-reranker-v2` and `bge-small` are
+#                     ALSO served by du-host-c's node config from byte-identical files (same
+#                     /models-relative paths, sha256 recorded there), with one flag difference:
+#                     du-host-c's `bge-small` runs `-c 512 -b 512 -ub 512` (a measured exception
+#                     for the 4 GB card) where this file's runs the shared utility flags. They are
+#                     treated as interchangeable across nodes only after the utility agreement
+#                     check (plan host-c-serving-tier WP-4).
 #   (model keys)      Open WebUI          per-model settings (capability toggles, description)
 #                                         in Open WebUI's own config DB, keyed by `/v1/models`
 #                                         `id` — which llama-swap sets to the model KEY, not the

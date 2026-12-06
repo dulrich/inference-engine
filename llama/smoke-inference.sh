@@ -7,6 +7,16 @@
 #
 # Usage:
 #   llama/smoke-inference.sh [--url http://127.0.0.1:4811] [--wait-ttl]
+#   llama/smoke-inference.sh --profile du-host-c [--url <url>] [--config <node-config>] [--only <probe>[,<probe>...]]
+#
+# --profile du-host-c runs the smoke of a node that serves only du-host-c's four models (llama/nodes/du-host-c.config.yaml:
+# bge-m3, bge-reranker-v2, bge-small and the LOCAL_BLUEBOX_CHAT slot of test-slots.json; $TEST_SLOT_LOCAL_BLUEBOX_CHAT overrides
+# it for one run) instead of host-a's checks. Probes, all by response body: health (body OK), models (the four aliases are
+# listed), embed (bge-m3 1024-d, bge-small 384-d), rerank (a known relevant document outranks an irrelevant one), chat (non-empty
+# content, no <think> tag in it) and ctx (/v1/models context_length of the chat entry equals the -c in --config, default
+# llama/nodes/du-host-c.config.yaml beside this script). --only selects a subset; an unknown or empty selection exits 2, and every
+# selected probe must run or the run fails. Without --profile nothing about the host-a run changes. --url is the base URL, so the
+# smoke runs from any host that can reach the node (the node publishes on loopback only).
 #
 # --wait-ttl is opt-in and slow on purpose: the retrieval group's ttl is 1800s (30 minutes), so
 # proving unload-on-ttl for real means sleeping through it. Without the flag, that check is
@@ -22,7 +32,7 @@ case $_shguard_m in
 esac
 # <<< shguard
 for _a in "$@"; do case "$_a" in --help|-h)
-  printf 'usage: %s %s\n' "${0##*/}" '[--url <url>] [--wait-ttl]'
+  printf 'usage: %s %s\n' "${0##*/}" '[--url <url>] [--wait-ttl] | --profile du-host-c [--url <url>] [--config <file>] [--only <probes>]'
   awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
   exit 0;; esac; done
 
@@ -36,6 +46,10 @@ set -u
 
 URL="http://127.0.0.1:4811"
 WAIT_TTL=0
+PROFILE=""
+NODE_CONFIG=""
+ONLY=""
+ONLY_SET=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -47,12 +61,44 @@ while [ "$#" -gt 0 ]; do
 		WAIT_TTL=1
 		shift
 		;;
+	--profile)
+		[ "$#" -ge 2 ] || { echo "--profile needs a value" >&2; exit 2; }
+		PROFILE="$2"
+		shift 2
+		;;
+	--config)
+		[ "$#" -ge 2 ] || { echo "--config needs a value" >&2; exit 2; }
+		NODE_CONFIG="$2"
+		shift 2
+		;;
+	--only)
+		[ "$#" -ge 2 ] || { echo "--only needs a value" >&2; exit 2; }
+		ONLY="$2"
+		ONLY_SET=1
+		shift 2
+		;;
 	*)
 		echo "unknown argument: $1" >&2
 		exit 2
 		;;
 	esac
 done
+
+case "$PROFILE" in
+'' | du-host-c) ;;
+*)
+	echo "unknown profile: $PROFILE (known: du-host-c)" >&2
+	exit 2
+	;;
+esac
+if [ -z "$PROFILE" ] && { [ -n "$NODE_CONFIG" ] || [ "$ONLY_SET" -eq 1 ]; }; then
+	echo "--config and --only belong to --profile du-host-c" >&2
+	exit 2
+fi
+if [ -n "$PROFILE" ] && [ "$WAIT_TTL" -eq 1 ]; then
+	echo "--wait-ttl belongs to the host-a run (the du-host-c node has no ttl)" >&2
+	exit 2
+fi
 
 for bin in curl jq; do
 	if ! command -v "$bin" >/dev/null 2>&1; then
@@ -82,6 +128,167 @@ SMOKE_TMPDIR=$(mktemp -d) || {
 	echo "[smoke] FATAL: mktemp -d failed." >&2
 	exit 2
 }
+
+# ── du-host-c profile ──────────────────────────────────────────────────────────────────────
+# A node that serves only du-host-c's four always-resident models (no ttl, no retrieval/chat groups). Selected by
+# `--profile du-host-c`; the host-a checks below are skipped. Every probe is by response body. The chat alias comes from the
+# LOCAL_BLUEBOX_CHAT slot (test-slots.json), never from a literal here and never from what the endpoint advertises.
+BLUEBOX_PROBES="health models embed rerank chat ctx"
+
+# host-c_config_ctx <config> <alias>: the `-c` value of the model entry that lists <alias>; empty when not found.
+host-c_config_ctx() {
+	awk -v alias="$2" '
+		/^  [A-Za-z0-9._-]+:[[:space:]]*$/ { blk = $1; next }
+		$0 == "      - " alias { target = blk; next }
+		target != "" && blk == target && match($0, /(^|[[:space:]])-c[[:space:]]+[0-9]+/) {
+			s = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", s); print s; exit
+		}
+	' "$1"
+}
+
+host-c_probe_valid() { # <name>
+	local _p
+	for _p in $BLUEBOX_PROBES; do [ "$_p" = "$1" ] && return 0; done
+	return 1
+}
+
+run_host-c_profile() {
+	local chat_alias selected="" ran="" p want bad_name n expected ctx_cfg ctx_srv dim body code _p
+	chat_alias=$(test_slot LOCAL_BLUEBOX_CHAT) || exit 2
+
+	if [ "$ONLY_SET" -eq 1 ]; then
+		[ -n "$ONLY" ] || { echo "--only is empty: an empty probe selection is a failure, not a pass" >&2; exit 2; }
+		case "$ONLY" in *,,* | ,* | *,) echo "--only has an empty entry: $ONLY" >&2; exit 2 ;; esac
+		for want in $(echo "$ONLY" | tr ',' ' '); do
+			host-c_probe_valid "$want" || { echo "--only: unknown probe '$want' (known: $BLUEBOX_PROBES)" >&2; exit 2; }
+			selected="$selected $want"
+		done
+	else
+		selected="$BLUEBOX_PROBES"
+	fi
+	[ -n "$selected" ] || { echo "no probes selected" >&2; exit 2; }
+	expected=0
+	for _p in $selected; do expected=$((expected + 1)); done
+
+	note "profile du-host-c: probes:$selected (chat alias from slot LOCAL_BLUEBOX_CHAT: $chat_alias)"
+	models_json=$(curl -s --max-time 10 "$URL/v1/models") || models_json=""
+	model_names=$(echo "$models_json" | jq -r '.data[]? | (.id // empty), (.meta.llamaswap.aliases[]? // empty)' 2>/dev/null)
+
+	for p in $selected; do
+		ran="$ran $p"
+		case "$p" in
+		health)
+			note "checking GET /health ..."
+			code=$(curl -s -o "$SMOKE_TMPDIR/health" -w '%{http_code}' --max-time 10 "$URL/health") || code="000"
+			body=$(cat "$SMOKE_TMPDIR/health" 2>/dev/null)
+			if [ "$code" = "200" ] && [ "$body" = "OK" ]; then
+				pass "/health returned 200 with body 'OK'"
+			else
+				bad "/health returned $code with body '$body' (expected 200 and body 'OK')"
+			fi
+			;;
+		models)
+			note "checking GET /v1/models lists the four aliases ..."
+			bad_name=""
+			for want in bge-m3 bge-reranker-v2 bge-small "$chat_alias"; do
+				echo "$model_names" | grep -qx "$want" || bad_name="$bad_name $want"
+			done
+			if [ -z "$bad_name" ]; then
+				pass "/v1/models lists bge-m3, bge-reranker-v2, bge-small and $chat_alias"
+			else
+				bad "/v1/models is missing:$bad_name. Got: $(echo "$model_names" | tr '\n' ',')"
+			fi
+			;;
+		embed)
+			for want in bge-m3:1024 bge-small:384; do
+				note "checking POST /v1/embeddings (model=${want%%:*}) ..."
+				body=$(curl -s --max-time 120 "$URL/v1/embeddings" -H 'Content-Type: application/json' \
+					-d "$(printf '{"model":"%s","input":"du-host-c smoke test embedding"}' "${want%%:*}")") || body=""
+				dim=$(echo "$body" | jq -r '
+					(.data[0].embedding // empty)
+					| if type == "array" and length > 0 and (all(.[]; type == "number")) then length else empty end
+				' 2>/dev/null)
+				if [ "$dim" = "${want##*:}" ]; then
+					pass "/v1/embeddings (${want%%:*}) returned a numeric vector of length $dim"
+				else
+					bad "/v1/embeddings (${want%%:*}) did not return a ${want##*:}-length numeric vector. Got length: '${dim:-none}'. Response: $body"
+				fi
+			done
+			;;
+		rerank)
+			note "checking POST /rerank (model=bge-reranker-v2) orders a known pair ..."
+			body=$(curl -s --max-time 120 "$URL/rerank" -H 'Content-Type: application/json' \
+				-d '{"model":"bge-reranker-v2","query":"What is the capital of France?","documents":["Arctic terns migrate thousands of miles each year.","Paris is the capital of France."]}') || body=""
+			# index 1 (the Paris document) must outrank index 0 (the terns document) by score.
+			code=$(echo "$body" | jq -r '
+				(.results // empty) as $r
+				| if ($r | type) != "array" or ($r | length) != 2 then "bad:shape"
+				  elif ([$r[].index] | sort) != [0,1] then "bad:index"
+				  elif ([$r[].relevance_score] | all(type == "number")) != true then "bad:score"
+				  elif (($r[] | select(.index == 1) | .relevance_score) > ($r[] | select(.index == 0) | .relevance_score)) then "ok"
+				  else "bad:order"
+				  end
+			' 2>/dev/null)
+			if [ "$code" = "ok" ]; then
+				pass "/rerank scored the Paris document above the terns document"
+			else
+				bad "/rerank did not order the known pair (${code:-no parseable response}). Response: $body"
+			fi
+			;;
+		chat)
+			note "checking POST /v1/chat/completions (model=$chat_alias) ..."
+			body=$(curl -s --max-time 180 "$URL/v1/chat/completions" -H 'Content-Type: application/json' \
+				-d "$(printf '{"model":"%s","max_tokens":256,"messages":[{"role":"user","content":"Reply with the single word: pong"}]}' "$chat_alias")") || body=""
+			code=$(echo "$body" | jq -r '
+				(.choices[0].message.content // empty)
+				| if type != "string" or length == 0 then "empty"
+				  elif test("</?think>") then "leak"
+				  else "ok" end
+			' 2>/dev/null)
+			case "${code:-empty}" in
+			ok) pass "/v1/chat/completions ($chat_alias) returned non-empty content with no think tag" ;;
+			leak) bad "/v1/chat/completions ($chat_alias) put a think tag in content. Response: $body" ;;
+			*) bad "/v1/chat/completions ($chat_alias) did not return non-empty content. Response: $body" ;;
+			esac
+			;;
+		ctx)
+			note "checking /v1/models context_length of $chat_alias equals the configured -c ..."
+			[ -n "$NODE_CONFIG" ] || NODE_CONFIG="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/nodes/du-host-c.config.yaml"
+			if [ ! -r "$NODE_CONFIG" ]; then
+				bad "node config $NODE_CONFIG is not readable (pass --config <file>)"
+			else
+				ctx_cfg=$(host-c_config_ctx "$NODE_CONFIG" "$chat_alias")
+				ctx_srv=$(echo "$models_json" | jq -r --arg a "$chat_alias" '
+					[.data[]? | select(.id == $a or ((.meta.llamaswap.aliases // []) | index($a))) | .meta.llamaswap.context_length][0] // empty
+				' 2>/dev/null)
+				if [ -n "$ctx_cfg" ] && [ "$ctx_srv" = "$ctx_cfg" ]; then
+					pass "/v1/models context_length for $chat_alias is $ctx_srv, equal to the configured -c $ctx_cfg"
+				else
+					bad "context_length mismatch for $chat_alias: served '${ctx_srv:-none}', configured -c '${ctx_cfg:-not found}' (${NODE_CONFIG})"
+				fi
+			fi
+			;;
+		esac
+	done
+
+	n=0
+	for _p in $ran; do n=$((n + 1)); done
+	if [ "$n" -eq 0 ] || [ "$n" -ne "$expected" ]; then
+		bad "ran $n of $expected requested probes"
+	fi
+	echo
+	if [ "$fail" -eq 0 ]; then
+		echo "[smoke] all checks passed ($n probes)"
+		exit 0
+	else
+		echo "[smoke] one or more checks FAILED" >&2
+		exit 1
+	fi
+}
+
+if [ "$PROFILE" = "du-host-c" ]; then
+	run_host-c_profile
+fi
 
 # ── 1. /health ───────────────────────────────────────────────────────────────────────────────
 # llama-swap's /health is not JSON: it is a text/plain 200 whose body is the literal "OK". Probe

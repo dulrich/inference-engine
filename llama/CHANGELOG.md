@@ -2,7 +2,7 @@
 
 All notable changes to the inference-engine `llama` component, released as `llama-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.4.0 — 2026-12-06
 
 - Retired `gemma-4-12b-qat` from serving (plan `qwen4-serve-retire-gemma` WP-7, user-directed). This is a removal: its model entry, matrix var `gqat` and set `gqat_retrieval` are removed, requests for the alias or its model key now fail, and the name is tombstoned in the consumer registry (reserved forever, never reused). The replacement alias is `qwen4-35b-a3b-iq2xxs-kvq8`; the weights stay in the model store. The HIP fork layer now serves Inkling alone.
 

@@ -2,7 +2,7 @@
 
 All notable changes to the inference-engine `router` component, released as `router-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.4.0 — 2026-12-06
 
 - Catalog: the `claude-local` row for `gemma-4-12b-qat` is removed (plan `qwen4-serve-retire-gemma` WP-7), following its retirement from llama serving. This is a removal: requests for `claude-local/gemma-4-12b-qat` now fail at model resolution. Its one consumer was the parked Open WebUI stack; the replacement is `qwen4-35b-a3b-iq2xxs-kvq8`.
 

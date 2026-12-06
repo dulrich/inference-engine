@@ -2,6 +2,10 @@
 
 All notable changes to the inference-engine `onnx` component, released as `onnx-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
+## Unreleased
+
+- Docs: `AGENTS.md` states that the onnx tier is not federated and has no router route (plan `tn-review-federation-contract-diet` WP-R12).
+
 ## 0.1.1 — 2026-12-05
 
 - `smoke-classify.sh` reads the service's own `/health` model types for the classifier-on-extract check: a registry with no extract model skips it with a printed reason, and a `--extract-model` that is not among a registry's extract models fails (classifier-only nodes now pass without a blind skip).

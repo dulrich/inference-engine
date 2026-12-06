@@ -1,16 +1,13 @@
 # inference-engine-llama — llama.cpp on Vulkan + llama-swap
 
 One always-on GPU inference router serving the fleet's embedding, reranking, chat and vision
-models from a single container on **127.0.0.1:4811** (host publish; the
-container listens on :4806 internally — the transitional 4806 host publish was retired
-2026-07-27).
+models from a single container on **127.0.0.1:4811** (host publish of the container's internal :4806). **One router process** (`llama-swap`) spawns, swaps and unloads the `llama-server` children per model, in-container, per its `config.yaml`.
 
-This replaces the old shape — two separate `llama-server` containers, each behind its own
-systemd socket that started/stopped the container on demand — with **one router process**
-(`llama-swap`) that itself spawns/swaps/unloads the actual `llama-server` children per-model,
-in-container, per its `config.yaml`. The socket-activation apparatus (`systemd/*.socket`,
-`*.service`, `crucible-inference-ctl`, `install.sh`) was deleted at the 2026-07-26 cutover —
-it lives on in git history if a per-model socket-activated deployment is ever wanted again.
+Consumers reach these models through their node's router (`127.0.0.1:4813`: messages, chat, `/v1/embeddings`, `/v1/rerank`, federated across nodes); `:4811` is node-internal.
+
+## Nodes / CUDA flavour
+
+The same `Dockerfile` builds a CUDA flavour (`--target cuda`, `entrypoint-cuda.sh`; CUDA 12.4, `sm_61`) for a small GTX 1050 node, which runs it as `inference-engine-llama-cuda` from its own per-node config in `nodes/` (`bge-m3`, `bge-reranker-v2`, `bge-small` and one small chat model, all resident, loopback `:4811`). Quirks and the fit margin: `AGENTS.md` "du-host-c / CUDA flavour".
 
 | | Infinity (CPU) | this (Vulkan GPU) | |
 |---|---|---|---|
@@ -99,9 +96,8 @@ Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombsto
   change instead of a model-id rewrite. Never rename or delete an alias once a vault may be
   using it; only add new ones. `gemma-4-12b` and `nemotron-4b` were the first two additions
   (`gemma-4-12b` has since been removed from serving — the alias stays reserved forever).
-- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model (`nemo_retrieval`, `gqat_retrieval`, `cpm*_retrieval`), so a retrieval request beside one of them evicts nothing; the 27B family and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 1800` (30 min) unloads an idle model and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`; the old chat-group VRAM math survives there as "Former `chat` group history".
-- `-b/-ub 8192`, `-ngl 99`, and the **absence** of `--pooling` on the retrieval macro are carried
-  over verbatim from the compose invocations this service replaces — don't add `--pooling` back;
+- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model and with Qwen4 (`nemo_retrieval`, `cpm*_retrieval`, `q4_retrieval`), so a retrieval request beside one of them evicts nothing; Inkling and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 1800` (30 min) unloads an idle model and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`.
+- `-b 8192`, `-ngl 99`, and the **absence** of `--pooling` on the retrieval macro are carried over from the compose invocations this service replaces, and its `-ub` is 4096 (its `config.yaml` comment says why) — don't add `--pooling` back;
   the GGUF metadata and `--embeddings`/`--reranking` already select the right pooling. The chat
   macro (`llama_server_chat_common`) deliberately uses smaller `-b 2048 -ub 512` (llama.cpp's own
   defaults) instead — a large ubatch helps batch-embedding throughput but only costs VRAM for a
@@ -221,6 +217,14 @@ and should never be set in the fleet.
 (As it happens ggml filters llvmpipe out on its own — it resolves only `Vulkan0: AMD Radeon
 RX 9070 (RADV GFX1201)`. The assertion does not depend on that continuing to be true.)
 
+### Historical notes
+
+The same "the guard passes and the thing is wrong" shape on services retired 2026-07-26 (moved verbatim from `llama/AGENTS.md`):
+
+(1) **`torch.cuda.is_available()` returns `True`** on an AMD Infinity image whose compiled arch list stops at `gfx1100`/`gfx942`, so a GPU switch on gfx1201 passes its healthcheck and dies on the first real kernel.
+
+(3) **LM Studio answers unknown endpoints with HTTP 200** and `{"error":"Unexpected endpoint or method. (POST /x)"}` in the body, so a status-code capability probe reports every capability as present — this is exactly how `/v1/rerank` was first mistaken for supported. **Probe by response body, not status code.** (4) A written API description is not a wire format: the brief's `quant` field is really `quantization` in a live LM Studio response, and trusting the description would have made every LM Studio model report `precision: undefined`, indistinguishable from Infinity's genuine unknown. Related: Infinity's `--engine optimum` needs *published ONNX* weights and dies at engine selection with `No onnx files found` for a PyTorch-only repo like `bge-reranker-v2-m3` (looks like a memory or network problem; is neither), and base URLs are asymmetric on purpose — `openai-compatible` embedding needs the `/v1` suffix because the client appends `/embeddings`, while Infinity's rerank route is unprefixed.
+
 ## The ABI trap
 
 The llvmpipe trap's sibling, and the one that actually took the service down for ~30 hours in
@@ -334,22 +338,6 @@ started.
 - **Launcher:** fork entries in `config.yaml` start `hip-llama-server` (in both targets), which sets `LD_LIBRARY_PATH` and execs the fork binary with its arguments unchanged (`hip-llama-server -- --help` reaches the fork binary's own help). The container needs `/dev/kfd` as well as `/dev/dri`.
 - **Public boundary:** a public projection has no fork payload, so it builds the default target. That image serves every Vulkan entry and fails loud on the fork entries: `hip-llama-server` exits 1 with `fork payload missing: /opt/llama-hip/llama-server -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork ...`. It never falls back to the Vulkan `llama-server`, which would silently serve a different engine and recipe.
 
-## The bake-off image (`b10664-swap243`)
-
-*Historical (2026-12-06): the production pin has since moved to `b13002` (plan `qwen4-serve-retire-gemma`), which loads qwen4exp itself; this section is kept as the record of the bake-off image.*
-
-`crucible-llamacpp-vulkan:b10664-swap243` is a second, additive image sitting alongside the production tag, built for the qwen4exp bake-off (the `qwen4exp-image-and-ple-spike` plan). `unsloth/Qwen3.8-Flash-Next-GGUF` declares `general.architecture: qwen4exp`, and upstream support for that architecture first appears in build `b10664` — at the pinned `b10534` the model cannot be loaded at all. Build it through the documented rebuild path above, overriding only the llama.cpp tag and letting `LLAMA_SWAP_TAG` / `LLAMA_SWAP_COMMIT` default, so the router half of the image stays identical to production's:
-
-```bash
-docker build --build-arg LLAMA_CPP_TAG=b10664 -t crucible-llamacpp-vulkan:b10664-swap243 llama
-```
-
-A future rebuild of that tag through this same build-arg path inherits the source-build `swap` stage automatically; the existing `b10664-swap243` image is deliberately left as built rather than rebuilt now (the `container-critical-high-cve-remediation` plan, "Decisions locked").
-
-**The `Dockerfile` default deliberately stays `b10534`, and the compose service is not repointed.** The new tag exists only as a build-arg override, reachable by the bake-off harness through `BAKEOFF_SCRATCH_IMAGE` (`run-window.sh` in `eval-harness/inference_research/harness`). Moving the default instead would drag every production model, the embedding agreement harness, and the whole glibc/Mesa ABI surface 130 upstream builds forward for the benefit of one experiment — and both traps above are on record from exactly that class of change. Keeping the experiment in its own tag is what contains the *image* risk. It does not contain the *availability* cost: a bake-off window stops the router regardless of which image it runs.
-
-One sharp edge on that seam: the harness's `run-window.sh` reads `BAKEOFF_SCRATCH_IMAGE` only on its `docker run` path. If a `bakeoff-scratch` container already exists but is stopped, the script `docker start`s it with the image and mounts it was *created* with, and the env var is silently ignored. Setting the variable is therefore not enough — `docker rm -f bakeoff-scratch` first, or inspect it and recreate it on an image mismatch.
-
 ### Verifying a newly built image — retarget the ABI commands
 
 The ABI commands under "The ABI trap" are `docker exec inference-engine-llama …`. That is the right target for "is the running service pinned correctly" and the wrong one for "did the image I just built come out sound": run verbatim after a build they interrogate the live service and pass green no matter how broken the new tag is. Point them at a container created from the tag under test, and assert the image id before believing anything it reports:
@@ -357,7 +345,7 @@ The ABI commands under "The ABI trap" are `docker exec inference-engine-llama �
 ```bash
 docker images crucible-llamacpp-vulkan --format '{{.Repository}}:{{.Tag}} {{.ID}}'   # the two ids must differ
 docker run -d --name qwen4exp-verify --device /dev/dri --group-add 992 --group-add 44 \
-  crucible-llamacpp-vulkan:b10664-swap243 sleep infinity
+  crucible-llamacpp-vulkan:<tag-under-test> sleep infinity
 docker logs qwen4exp-verify                                                 # entrypoint's GPU + ABI assertions
 docker exec qwen4exp-verify dpkg-query -W -f='${Version}' libc6
 docker exec qwen4exp-verify cat /usr/local/share/llama-abi/libc6.version    # must equal the line above
@@ -397,25 +385,3 @@ An image rebuild is never complete on a green healthcheck — run `llama/smoke-i
 after every rebuild, not only after a config change. The smoke script is the only thing that
 proves the rebuilt image can actually serve; the healthcheck only proves the router process
 started.
-
-## Migration status
-
-**Cutover complete (2026-07-26).** The llama service (then `crucible-inference`, now `inference-engine-llama`) is the live and only inference path:
-the compose service runs always-on in the fleet compose, Crucible's two
-retrieval provider entries pointed at `127.0.0.1:4806` (repointed to `4811` on 2026-07-27,
-when the transitional 4806 publish was retired), and the smoke test plus the
-chat-evicts-retrieval interleave (two evict→reload cycles, byte-identical embeddings after each
-reload, no amdgpu errors) passed against the real service before anything was retired. That
-interleave test used gemma-4-12B as a throwaway chat member to prove the eviction mechanics —
-`config.yaml` did not yet carry a real `chat` group.
-
-**Chat models since cutover** were added alias by alias (table above) with their own smoke runs; `gemma-4-12b`, the first, has since been removed from serving and its alias stays reserved.
-
-Retired in the same cutover, all recoverable from git history if ever needed:
-
-- The `systemd/` socket-activation apparatus in this directory (unit files,
-  `crucible-inference-ctl`, `install.sh`).
-- The per-model compose services `crucible-embed-gpu`/`crucible-rerank-gpu` (4804/4805).
-- The Infinity CPU pair `crucible-embedder`/`crucible-reranker` (4802/4803) and their HF cache
-  volumes. For a host with no usable GPU, the recipe survives as route (d) in
-  obsidian-crucible's (archived) `docs/local-inference.md`.

@@ -82,21 +82,6 @@ Usage on the wire is **this turn's context occupancy, never cumulative spend** (
 
 **Effort precedence**, per turn, highest first: the id suffix (`effortSource: "suffix"`) → the request's `output_config.effort` (`low`/`medium`/`high` onto themselves, `max`/`xhigh` → `high`; `"request"`) → `thinking:{"type":"disabled"}` → `low`, the app-server's floor (`"request"`) → the family default (`"default"`). An unrecognised value or an absent field falls to the default and is never a 400. The resolved value rides on every `turn/start` and applies to that turn only; a change mid-thread is logged as `effort-changed` and costs one prefix-cache miss. Full rule and the measurement: `../docs/tool-calling-gateway/codex-sidecar.md` "Effort precedence".
 
-## Measured (WP-4)
-
-Spike-09 fixture task through the router at `:4813`, six metered `claude -p` runs on 2026-09-12, fixture reset before each: **six green gates**, zero `security-event`, zero `config-unverified`, one locally-answered title query per session (all `envelope: "pinned"`). Detail, caveats and evidence: `../docs/tool-calling-gateway/codex-sidecar.md` "Measured".
-
-| run | model | effort | gate | turns | tool calls | codex cumulative input | output (sidecar / Claude Code) | security-event | config-unverified | title-local | wall |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `luna-a` | `codex-a/gpt-5.6-luna` | low | green | 9 | 8 | 23,131 | 526 / 526 | 0 | 0 | 1 (`pinned`) | 22.5 s |
-| `sol-b` | `codex-b/gpt-5.6-sol` | medium | green | 10 | 9 | 28,396 | 1,037 / 1,037 | 0 | 0 | 1 (`pinned`) | 37.1 s |
-| `astra-b` | `codex-b/gpt-6-astra` | medium | green | 11 | 10 | 27,096 | 321 / 321 | 0 | 0 | 1 (`pinned`) | 26.5 s |
-| `astra-a` | `codex-a/gpt-6-astra` | medium | green | 11 | 10 | 26,880 | 312 / 312 | 0 | 0 | 1 (`pinned`) | 20.9 s |
-| `luna-conc-a` | `codex-a/gpt-5.6-luna` | low | green | 5 | 4 | 23,274 | 597 / 597 | 0 | 0 | 1 (`pinned`) | 18.3 s |
-| `luna-conc-b` | `codex-a/gpt-5.6-luna` | low | green | 12 | 11 | 25,368 | 861 / 861 | 0 | 0 | 1 (`pinned`) | 30.6 s |
-
-`luna-conc-a` / `luna-conc-b` ran concurrently with the identical prompt on two fixture copies and kept two distinct session keys and two distinct `threadId`s on the same persona child.
-
 ## Environment
 
 Integer variables (ports, `*_MS`, days, tokens, here and under Test seams) are strict: surrounding whitespace is trimmed, unset or empty takes the default, and anything other than plain decimal digits in range (a sign, fraction, exponent, hex, overflow) stops startup with `codex-sidecar: <VAR>: invalid integer "…"`.
@@ -105,7 +90,7 @@ Integer variables (ports, `*_MS`, days, tokens, here and under Test seams) are s
 | --- | --- | --- |
 | `SIDECAR_KEY` | *(required)* | Shared bridge key. Startup fails without it. Never logged. |
 | `SIDECAR_PORT` | `4877` | Loopback listen port. |
-| `SIDECAR_BIND_EXTRA` | `172.17.0.1` | Second bind (the docker0 gateway, so the router container can reach it). Empty string skips it. At boot docker0 may not exist yet (`docker.service` started 3.6 s after this unit on 2026-09-14 and the bind failed `EADDRNOTAVAIL`; a user unit cannot order after a system unit, and `network.target` does not exist in the user manager) — so a failed extra bind is retried in the background and `/healthz` reports `degraded` until it lands. |
+| `SIDECAR_BIND_EXTRA` | `172.17.0.1` | Second bind, used only by a hand start (`config.rs` default; empty string skips it, a failed bind is retried in the background and `/healthz` reports `degraded` until it lands). Deployed generations serve only the inherited `127.0.0.1:4877` socket (`codex-sidecar.socket`) and ignore it; nothing consumes the docker0 address any more. |
 | `SIDECAR_BIND_RETRY_MS` | `500` | First retry delay for the extra bind; doubles per attempt to a 5 s cap. |
 | `SIDECAR_BIND_RETRY_BUDGET_MS` | `60000` | Total wall-clock the extra-bind retry may spend before giving up (`bind-extra-failed`); health stays `degraded` after a give-up. |
 | `SIDECAR_PERSONAS` | `codex` | Personas to serve; each is spawned as `<persona> app-server`. `install.sh --personas` writes it into the unit. |

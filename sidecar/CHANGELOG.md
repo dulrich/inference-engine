@@ -13,6 +13,7 @@ All notable changes to the inference-engine `sidecar` component, released as `si
 - Units: `NonBlocking=yes` on the hold unit and the generation template, and `install.sh` starts the sockets before the hold unit. systemd refuses a socket whose hold unit is already active (a first install failed there), and each unit start cleared `O_NONBLOCK` on the listeners a running generation shares, which hung that generation.
 - Models: gpt-6.2-sol and gpt-6.2-astra resolve with their family default efforts (medium and low) and suffix ids; families match exactly, so `gpt-6.2-astra-high` resolves to gpt-6.2-astra at high.
 - The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
+- Docs: `SIDECAR_BIND_EXTRA` is documented as hand-start only (deployed generations serve only the inherited loopback socket); the WP-4 measurement table moved to `docs/tool-calling-gateway/codex-sidecar.md` (plan `tn-review-federation-contract-diet` WP-R12).
 
 ## 0.1.0 — 2026-11-10
 

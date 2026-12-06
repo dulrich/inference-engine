@@ -8,6 +8,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 - `smoke-inference.sh` (plan `tn-review-federation-contract-diet` WP-R8): a fork cell checks that a fork-served entry is really served by the HIP fork binary and answers the shared probe prompts in `llama/probe-prompts.tsv` with the required words; `--profile <node>` derives its probes from that node's config instead of a node-named code path; `--selftest` runs the offline fixtures. New test slot `LOCAL_FORK`.
 - Removed `tools/trio-sessions.sh` (plan `tn-review-federation-contract-diet` WP-R9); the script can be rebuilt from git.
 - The CUDA flavour is a `cuda` target of `Dockerfile` (plan `tn-review-federation-contract-diet` WP-R7); `Dockerfile.cuda` is removed and both flavours share one llama-swap build stage. The no-target build is still the Vulkan image. Every final target (`vulkan`, `fork`, `cuda`) bakes the `GIT_SHA` build arg, and `entrypoint.sh`, `entrypoint-cuda.sh` and `hip-llama-server` answer `--build`/`--version` with it inside the image.
+- Docs: `AGENTS.md` lists the one `Dockerfile` with its stages, the CUDA and fork files and the current residency sets; `README.md` gains "Nodes / CUDA flavour" and the router front door, and drops the bake-off image and migration history (plan `tn-review-federation-contract-diet` WP-R12).
 
 ## 0.4.0 — 2026-12-06
 

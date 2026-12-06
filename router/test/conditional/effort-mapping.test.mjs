@@ -6,13 +6,14 @@
 // llama/config.yaml; this file. Run with EFFORT_MAPPING_LOCAL=1;
 // without it the file registers one failing test naming the variable (never skip).
 //
-// effort-mapping.test.mjs — black-box, render-level gate for patch 0007 (+ 0009): the client's
-// reasoning intent (Anthropic `output_config.effort` / `thinking`) reaching the local leg's
-// template as `chat_template_kwargs` (router/AGENTS.md, "The patches", 0007 and 0009;
-// plans/router-gate-consolidation.md WP-1 rewrote it from a live generation ladder).
+// effort-mapping.test.mjs — black-box, render-level gate for the effort map (contract
+// 0007/0009, router/gateway/AGENTS.md "Effort map"): the client's reasoning intent (Anthropic
+// `output_config.effort` / `thinking`) reaching the local leg's template as
+// `chat_template_kwargs` (plans/router-gate-consolidation.md WP-1 rewrote it from a live
+// generation ladder).
 //
-// BLACK BOX: the gateway's source lives only inside the Docker build checkout, so nothing here
-// imports it — every assertion is made over HTTP against a running gateway and the llama-server
+// BLACK BOX: the gateway is the owned Rust crate router/gateway/, and nothing here imports
+// it — every assertion is made over HTTP against a running gateway and the llama-server
 // upstream it fronts. When either is unreachable the tests FAIL; they never skip. A gate that
 // quietly disappears when its target is down is not a gate.
 //

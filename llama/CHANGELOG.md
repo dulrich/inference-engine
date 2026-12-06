@@ -6,7 +6,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 
 - `config.yaml` comments trimmed from 1,500 to 716 lines (plan `tn-review-federation-contract-diet` WP-R11). Comment-only: the parsed config is identical. Retired-model and measurement history moved to the model dossiers and `docs/test-matrix-results.md`; the base-URL note now points consumers at the router `:4813`.
 - `smoke-inference.sh` (plan `tn-review-federation-contract-diet` WP-R8): a fork cell checks that a fork-served entry is really served by the HIP fork binary and answers the shared probe prompts in `llama/probe-prompts.tsv` with the required words; `--profile <node>` derives its probes from that node's config instead of a node-named code path; `--selftest` runs the offline fixtures. New test slot `LOCAL_FORK`.
-- Removed `tools/trio-sessions.sh` (plan `tn-review-federation-contract-diet` WP-R9); its results stay in `docs/fork-serve-trio-sessions.md`, and the script can be rebuilt from git.
+- Removed `tools/trio-sessions.sh` (plan `tn-review-federation-contract-diet` WP-R9); the script can be rebuilt from git.
 
 ## 0.4.0 — 2026-12-06
 

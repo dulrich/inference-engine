@@ -14,10 +14,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE="$SCRIPT_DIR/codex-sidecar@.service.in"
 STATIC_UNITS="codex-sidecar.socket codex-sidecar-hold.service"
-# Retired with the router container (plan live-cutover-router-and-sidecar WP-6): removed once
-# no running generation still holds it (see retire_docker0 below).
-DOCKER0_UNIT="codex-sidecar-docker0.socket"
-LEGACY_UNIT="codex-sidecar.service"
 PERSONAS_ARG="${SIDECAR_PERSONAS:-codex}"
 ENV_FILE_ARG=""
 ROLLBACK=0
@@ -25,7 +21,6 @@ ROLLBACK=0
 HEALTH_URL="${SIDECAR_HEALTH_URL:-http://127.0.0.1:4877/healthz}"
 VERIFY_TRIES="${SIDECAR_VERIFY_TRIES:-60}"
 RETIRE_ACK_TRIES="${SIDECAR_RETIRE_ACK_TRIES:-150}"
-DOCKER0_WAIT_TRIES="${SIDECAR_DOCKER0_WAIT_TRIES:-50}"
 
 INSTALL_HOME="${SIDECAR_INSTALL_HOME:-$HOME}"
 RUST_BIN="${SIDECAR_RUST_BIN:-}"
@@ -48,19 +43,13 @@ usage: install.sh [--personas <a,b>] [--env-file <path>] [--home <dir>] [--rust-
       preamble.txt and thread-config.json, which the binary reads beside itself);
    3. renders codex-sidecar@.service, codex-sidecar.socket (127.0.0.1:4877 only) and
       codex-sidecar-hold.service;
-   4. (real home) migrates a legacy codex-sidecar.service (stop-then-start, once),
-      starts the sockets, starts codex-sidecar@<activation>, polls /healthz until that
+   4. (real home) starts the sockets, starts codex-sidecar@<activation>, polls /healthz until that
       activation id answers; a failed verify retires the new generation and leaves the
       old one serving;
    5. enables the new generation as the boot generation, sends every older generation
       SIGUSR1 (retire) and waits for its acknowledgment (StatusText "retiring", or the
       unit already gone);
    6. keeps the current and previous generation directories, prunes the rest;
-   7. removes the retired docker0 listener (codex-sidecar-docker0.socket: stop, disable,
-      delete, daemon-reload) once no older generation that inherited it is still running
-      (waits up to ~10 s for retired generations to exit); while one still finishes
-      in-flight requests it is kept and the next run removes it.
-      A missing unit is not an error; a test home only deletes the file.
   The activation id is minted per run (UTC timestamp + random suffix), never the build id.
   When the old generation refuses the projected key, the switch is reported as a key
   rotation (a short failure window), not a zero-failure cutover.
@@ -314,20 +303,10 @@ else
   printf 'env     %s (fleet-env projection; CODEX_SIDECAR_KEY from the canonical store)\n' "$projection"
 fi
 
-# Keep the current and the previous generation (and any still running); drop the rest.
-prune() { # <keep...>
-  gen_prune "$@"
-  rm -f -- "$LIB_DIR/codex-sidecar" "$LIB_DIR/codex-sidecar.prev" # pre-generation layout
-}
-
 if [ "$REAL_HOME" -ne 1 ]; then
   # A test home never touches systemd: the files above are the whole install.
   gen_record
-  prune "$ACTIVATION" "$PREVIOUS"
-  if [ -f "$UNIT_DIR/$DOCKER0_UNIT" ]; then
-    rm -f -- "$UNIT_DIR/$DOCKER0_UNIT"
-    printf 'docker0 %s removed (file only)\n' "$UNIT_DIR/$DOCKER0_UNIT"
-  fi
+  gen_prune "$ACTIVATION" "$PREVIOUS" # keep current + previous (and any still running)
   printf 'systemd skipped: --home %s is not the current HOME (test render; nothing started, retired or enabled)\n' "$INSTALL_HOME"
   exit 0
 fi
@@ -354,20 +333,9 @@ admission() { # HTTP code of the running generation for the projected key
 sc daemon-reload
 printf 'reload  systemctl --user daemon-reload: done\n'
 
-# The one-time migration from the un-templated unit: it binds 4877 itself, so the socket
-# cannot take the address until it stops. This single switch is a stop-then-start.
-if [ -f "$UNIT_DIR/$LEGACY_UNIT" ] || sc is-active --quiet "$LEGACY_UNIT" 2>/dev/null; then
-  printf 'migrate %s -> codex-sidecar@ generations (stop-then-start: in-flight requests are cut once)\n' "$LEGACY_UNIT"
-  sc disable --now "$LEGACY_UNIT" 2>/dev/null || sc stop "$LEGACY_UNIT" || true
-  rm -f -- "$UNIT_DIR/$LEGACY_UNIT"
-  sc daemon-reload
-fi
-
-# A still-present docker0 socket is left exactly as it is here (retire_docker0 handles it).
 gen_sockets_up codex-sidecar-hold.service codex-sidecar.socket
 
 gen_running
-OLD=("${GEN_OLD[@]+"${GEN_OLD[@]}"}")
 gen_admission admission 'KEY ROTATION: the running generation refuses the projected SIDECAR_KEY. This switch is a key rotation with a short failure window (requests may fail until the router carries the new key), not a zero-failure cutover.'
 gen_start_verify health "$VERIFY_TRIES" /healthz
 gen_switch
@@ -375,36 +343,7 @@ gen_switch
 rc=0
 gen_retire_old "$RETIRE_ACK_TRIES" 'check sidecar/status.sh' || rc=1
 
-prune "$ACTIVATION" "$PREVIOUS"
-
-# The docker0 listener: generations rendered before WP-6 inherited it, and stopping the socket
-# unit while one of them still finishes in-flight requests is not allowed. Remove it only when
-# no generation other than the new one (which never inherits it) is still running.
-retire_docker0() {
-  local u holders=()
-  if [ ! -f "$UNIT_DIR/$DOCKER0_UNIT" ] &&
-    [ "$(sc show -p LoadState --value "$DOCKER0_UNIT" 2>/dev/null || true)" != "loaded" ]; then
-    return 0
-  fi
-  # A retiring generation with no in-flight request exits within moments; wait that long only.
-  for _ in $(seq 1 "$DOCKER0_WAIT_TRIES"); do
-    holders=()
-    for u in "${OLD[@]+"${OLD[@]}"}"; do
-      if sc is-active --quiet "$u" 2>/dev/null; then holders+=("$u"); fi
-    done
-    [ "${#holders[@]}" -gt 0 ] || break
-    sleep 0.2
-  done
-  if [ "${#holders[@]}" -gt 0 ]; then
-    printf 'docker0 %s kept: %s still running (retiring); the next install.sh run removes it\n' "$DOCKER0_UNIT" "${holders[*]}"
-    return 0
-  fi
-  sc disable --now "$DOCKER0_UNIT" >/dev/null 2>&1 || sc stop "$DOCKER0_UNIT" 2>/dev/null || true
-  rm -f -- "$UNIT_DIR/$DOCKER0_UNIT"
-  sc daemon-reload
-  printf 'docker0 %s stopped, disabled and removed\n' "$DOCKER0_UNIT"
-}
-retire_docker0
+gen_prune "$ACTIVATION" "$PREVIOUS" # keep current + previous (and any still running)
 
 gen_linger
 printf 'status  %s/status.sh\n' "$SCRIPT_DIR"

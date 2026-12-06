@@ -240,32 +240,13 @@ test("a failed staging leaves no .new.* residue (trap) and no generation", () =>
   assert.ok(!fs.existsSync(path.join(lib, "current")));
 });
 
-test("docker0: a test home deletes a leftover codex-sidecar-docker0.socket file and touches no systemd", () => {
-  const units = (home) => path.join(home, ".config", "systemd", "user");
-  const r = setup({
-    prepare: ({ home }) => {
-      fs.mkdirSync(units(home), { recursive: true });
-      fs.writeFileSync(path.join(units(home), "codex-sidecar-docker0.socket"), "[Socket]\nListenStream=203.0.113.1:4877\n");
-    },
-  });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(!fs.existsSync(path.join(units(r.home), "codex-sidecar-docker0.socket")));
-  assert.match(r.stdout, /^docker0 .*codex-sidecar-docker0\.socket removed \(file only\)$/m);
-  assert.doesNotMatch(r.readCalls(), /systemctl|loginctl/);
-  // Absent file: not an error, no docker0 line.
-  const again = r.run();
-  assert.equal(again.status, 0, again.stderr);
-  assert.doesNotMatch(again.stdout, /^docker0 /m);
-});
-
-test("docker0 (real home, stubbed systemd): kept while an old generation still runs, removed once none does; the loopback socket and hold unit are never restarted", () => {
+test("real home (stubbed systemd), with and without a running old generation: the loopback socket and hold unit are never restarted, the key reaches curl only on stdin", () => {
   const OLD = "codex-sidecar@20261101T000000Z-00000000.service";
   const ACT = "20261118T000000Z-deadbeef";
   const live = (oldActive) => {
     const r = setup({ noRun: true });
     const units = path.join(r.root, ".config", "systemd", "user");
     fs.mkdirSync(units, { recursive: true });
-    fs.writeFileSync(path.join(units, "codex-sidecar-docker0.socket"), "[Socket]\nListenStream=203.0.113.1:4877\n");
     fs.writeFileSync(path.join(r.root, "xdg", "fleet-env", "codex-sidecar.env"), `SIDECAR_KEY=${DUMMY}\n`, { mode: 0o600 });
     const bin = path.join(r.root, "bin");
     const calls = path.join(r.root, "calls");
@@ -291,29 +272,20 @@ case "$*" in *http_code*) echo 200 ;; *) echo '{"status":"ok","activation":"${AC
     stub("loginctl", "echo yes");
     const out = spawnSync("bash", [INSTALL, "--home", r.root, "--rust-bin", rustStub(r.root, "v1"), "--personas", "codex-a,codex-b"], {
       encoding: "utf8",
-      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: r.root, FLEET_ENV_BIN: path.join(bin, "fleet-env"), SIDECAR_DOCKER0_WAIT_TRIES: "2" },
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: r.root, FLEET_ENV_BIN: path.join(bin, "fleet-env") },
     });
     const read = (n) => (fs.existsSync(path.join(r.root, n)) ? fs.readFileSync(path.join(r.root, n), "utf8") : "");
-    return { ...out, calls: r.readCalls(), curlArgv: read("curl.argv"), curlStdin: read("curl.stdin"), lib: path.join(r.root, ".local", "lib", "codex-sidecar"), file: path.join(units, "codex-sidecar-docker0.socket") };
+    return { ...out, calls: r.readCalls(), curlArgv: read("curl.argv"), curlStdin: read("curl.stdin"), lib: path.join(r.root, ".local", "lib", "codex-sidecar") };
   };
   for (const oldActive of [true, false]) {
     const r = live(oldActive);
     assert.equal(r.status, 0, r.stderr + r.stdout);
     assert.match(r.stdout, new RegExp(`verify  /healthz answered ok from activation ${ACT}`));
     assert.doesNotMatch(r.calls, /(restart|stop|reload-or-restart) codex-sidecar\.socket|(restart|stop) codex-sidecar-hold\.service/);
-    assert.doesNotMatch(r.calls, /enable --now codex-sidecar\.socket codex-sidecar-docker0/);
     assert.match(r.curlArgv, /-H @-/);
     assert.ok(!r.curlArgv.includes(DUMMY), "the key is never on curl's argv");
     assert.match(r.curlStdin, new RegExp(`^authorization: Bearer ${DUMMY}$`, "m"));
     assert.deepEqual(fs.readdirSync(r.lib).sort(), ["current", "generations"], "no pointer temp residue");
-    if (oldActive) {
-      assert.ok(fs.existsSync(r.file), "kept while a generation that inherited it runs");
-      assert.match(r.stdout, /^docker0 codex-sidecar-docker0\.socket kept: .*still running/m);
-      assert.doesNotMatch(r.calls, /codex-sidecar-docker0\.socket/);
-    } else {
-      assert.ok(!fs.existsSync(r.file));
-      assert.match(r.calls, /systemctl --user disable --now codex-sidecar-docker0\.socket\nsystemctl --user daemon-reload/);
-      assert.match(r.stdout, /^docker0 codex-sidecar-docker0\.socket stopped, disabled and removed$/m);
-    }
+    assert.doesNotMatch(r.calls, /codex-sidecar-docker0|codex-sidecar\.service\b/, "no one-time migration runs");
   }
 });

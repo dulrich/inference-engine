@@ -8,6 +8,7 @@ pub mod env;
 pub mod generation;
 pub mod healthcheck;
 pub mod local_leg;
+pub mod peers;
 pub mod relay;
 pub mod routing;
 pub mod telemetry;

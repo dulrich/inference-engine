@@ -1,0 +1,406 @@
+//! Federation peers (plan `inference-federation` WP-2): the `peers` node config, the
+//! background discovery poll and its cache, the peer routing order, and the peer concurrency
+//! cap. A request never waits on a poll: handlers read the cache (`advertisers`).
+//!
+//! Wire contract between routers:
+//! - discovery is `GET <baseurl>/v1/models` (OpenAI list form) with `x-gateway-key: <outbound
+//!   key>`; the serving router answers a peer key with only what its node serves itself;
+//! - a relayed request carries [`HOP_HEADER`]; a router never relays a marked request onward;
+//! - a cap refusal is HTTP 503 with `error.code == "peer_cap"` ([`CAP_CODE`]), the only
+//!   response that sends a request on to the next peer.
+
+use crate::config::{Credential, EffortKwargs, Kind, MaxOutputTokens, Provider};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How often each usable peer's discovery view is polled.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(15);
+/// Deadline on one whole discovery exchange (connect + headers + body).
+pub const POLL_DEADLINE: Duration = Duration::from_secs(5);
+/// A peer with no successful poll for this long has its ids dropped from routing and the list.
+pub const STALE_AFTER: Duration = Duration::from_secs(60);
+/// Total budget of the ordered pre-connect peer attempts: a next peer is tried only while the
+/// elapsed time plus one connect bound still fits; past it the standard envelope is returned.
+pub const PRECONNECT_BUDGET: Duration = Duration::from_secs(9);
+/// The hop mark a relaying router adds; its value is not interpreted.
+pub const HOP_HEADER: &str = "x-inference-hop";
+/// `error.code` of the retryable over-cap refusal (status 503).
+pub const CAP_CODE: &str = "peer_cap";
+/// `error.code` of a peer-key or hop-marked request outside the peer scope (status 403).
+pub const SCOPE_CODE: &str = "peer_scope";
+
+/// Poll and failover timing; production uses the constants, tests inject short values.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    pub poll_interval: Duration,
+    pub poll_deadline: Duration,
+    pub stale_after: Duration,
+    pub preconnect_budget: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            poll_interval: POLL_INTERVAL,
+            poll_deadline: POLL_DEADLINE,
+            stale_after: STALE_AFTER,
+            preconnect_budget: PRECONNECT_BUDGET,
+        }
+    }
+}
+
+/// One `peers[]` entry with its key values resolved from the environment.
+#[derive(Clone)]
+pub struct PeerConfig {
+    pub name: String,
+    pub baseurl: String,
+    /// What this router presents to the peer; `None` = configured but unusable (never polled).
+    pub outbound_key: Option<String>,
+    /// What the peer presents to this router; `None` = it cannot authenticate.
+    pub inbound_key: Option<String>,
+    /// Extra providers of this node the peer may use for inference (never listed to it).
+    pub allow_providers: Vec<String>,
+}
+
+impl std::fmt::Debug for PeerConfig {
+    // Key values never reach a debug rendering.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerConfig")
+            .field("name", &self.name)
+            .field("outbound_key", &self.outbound_key.as_ref().map(|_| "<set>"))
+            .field("inbound_key", &self.inbound_key.as_ref().map(|_| "<set>"))
+            .field("allow_providers", &self.allow_providers)
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelKind {
+    Chat,
+    Embedding,
+    Rerank,
+}
+
+impl ModelKind {
+    /// The `kind` field of a `/v1/models` entry; absent = chat.
+    pub fn parse(v: Option<&str>) -> Option<ModelKind> {
+        match v {
+            None => Some(ModelKind::Chat),
+            Some("embedding") => Some(ModelKind::Embedding),
+            Some("rerank") => Some(ModelKind::Rerank),
+            Some(_) => None,
+        }
+    }
+}
+
+/// One id a peer advertises, as its own list names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerModel {
+    pub id: String,
+    pub kind: ModelKind,
+    pub max_input_tokens: Option<u64>,
+}
+
+impl PeerModel {
+    /// `requested` names this id: the whole id, or its bare part after the provider prefix.
+    fn matches(&self, requested: &str) -> bool {
+        let r = requested.trim();
+        self.id == r || self.id.split_once('/').is_some_and(|(_, bare)| bare == r)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct PeerState {
+    last_ok: Option<Instant>,
+    last_poll_failed: bool,
+    polled: bool,
+    models: Vec<PeerModel>,
+}
+
+/// The configured peers, their poll cache and the peer inference cap.
+pub struct Peers {
+    pub configs: Vec<PeerConfig>,
+    /// One synthetic `upstream-gateway` provider per peer (the relay leg's header rules).
+    providers: Vec<Arc<Provider>>,
+    pub timing: Timing,
+    cap: Option<usize>,
+    in_flight: Arc<AtomicUsize>,
+    state: Mutex<Vec<PeerState>>,
+}
+
+/// One admitted peer inference request; dropping it releases the slot.
+pub struct Permit(Option<Arc<AtomicUsize>>);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take() {
+            c.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Peers {
+    pub fn new(configs: Vec<PeerConfig>, timing: Timing, cap: Option<usize>) -> Peers {
+        let providers = configs
+            .iter()
+            .map(|c| {
+                Arc::new(Provider {
+                    name: c.name.clone(),
+                    kind: Kind::Anthropic,
+                    credential: Credential::UpstreamGateway,
+                    apikey: c.outbound_key.clone(),
+                    baseurl: Some(c.baseurl.clone()),
+                    models: Vec::new(),
+                    native_messages: false,
+                    credentialed: true,
+                    effort_kwargs: EffortKwargs::new(),
+                    max_output_tokens: MaxOutputTokens::new(),
+                })
+            })
+            .collect();
+        let state = Mutex::new(vec![PeerState::default(); configs.len()]);
+        Peers {
+            configs,
+            providers,
+            timing,
+            cap,
+            in_flight: Arc::default(),
+            state,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.configs.is_empty()
+    }
+
+    pub fn provider(&self, i: usize) -> &Arc<Provider> {
+        &self.providers[i]
+    }
+
+    /// Which peer an inbound key belongs to (an unset inbound key matches nothing).
+    pub fn by_inbound_key(&self, key: &str) -> Option<usize> {
+        self.configs
+            .iter()
+            .position(|c| c.inbound_key.as_deref() == Some(key))
+    }
+
+    /// Admit one peer inference request, or `None` when the cap is reached. No cap = always.
+    pub fn try_acquire(&self) -> Option<Permit> {
+        let Some(cap) = self.cap else {
+            return Some(Permit(None));
+        };
+        let c = &self.in_flight;
+        let mut n = c.load(Ordering::SeqCst);
+        while n < cap {
+            match c.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(Permit(Some(c.clone()))),
+                Err(now) => n = now,
+            }
+        }
+        None
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Store one poll result (the poller's only write; tests seed the cache through it).
+    pub fn record(&self, i: usize, result: Option<Vec<PeerModel>>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let s = &mut st[i];
+        s.polled = true;
+        match result {
+            Some(models) => {
+                s.last_ok = Some(Instant::now());
+                s.last_poll_failed = false;
+                s.models = models;
+            }
+            None => s.last_poll_failed = true,
+        }
+    }
+
+    fn fresh(&self, s: &PeerState) -> bool {
+        s.last_ok
+            .is_some_and(|t| t.elapsed() <= self.timing.stale_after)
+    }
+
+    /// Every peer's currently advertised ids, config order; a stale peer advertises nothing.
+    pub fn advertised(&self) -> Vec<(usize, Vec<PeerModel>)> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.iter()
+            .enumerate()
+            .filter(|(_, s)| self.fresh(s))
+            .map(|(i, s)| (i, s.models.clone()))
+            .collect()
+    }
+
+    /// The peers that advertise `requested` with `kind`, config order, each with the id as
+    /// that peer lists it (the body's `model` on the relay).
+    pub fn advertisers(&self, requested: &str, kind: ModelKind) -> Vec<(usize, String)> {
+        if requested.trim().is_empty() {
+            return Vec::new();
+        }
+        self.advertised()
+            .into_iter()
+            .filter_map(|(i, models)| {
+                models
+                    .iter()
+                    .find(|m| m.kind == kind && m.matches(requested))
+                    .map(|m| (i, m.id.clone()))
+            })
+            .filter(|(i, _)| self.configs[*i].outbound_key.is_some())
+            .collect()
+    }
+
+    /// `/health` `peers`: name, state, age of the last success, advertised id count. No key
+    /// or address values.
+    pub fn health(&self) -> Value {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let rows: Vec<Value> = self
+            .configs
+            .iter()
+            .zip(st.iter())
+            .map(|(c, s)| {
+                let state = if c.outbound_key.is_none() {
+                    "unusable"
+                } else if !s.polled {
+                    "pending"
+                } else if s.last_poll_failed {
+                    "failed"
+                } else {
+                    "ok"
+                };
+                let fresh = self.fresh(s);
+                json!({
+                    "name": c.name,
+                    "state": state,
+                    "lastSuccessAgeMs": s.last_ok.map(|t| t.elapsed().as_millis() as u64),
+                    "advertised": if fresh { s.models.len() } else { 0 },
+                })
+            })
+            .collect();
+        Value::Array(rows)
+    }
+
+    /// One poll of peer `i`: the whole exchange under `poll_deadline`.
+    pub async fn poll_peer(&self, client: &reqwest::Client, i: usize) {
+        let c = &self.configs[i];
+        let Some(key) = c.outbound_key.as_deref() else {
+            return;
+        };
+        let url = format!("{}/v1/models", c.baseurl.trim_end_matches('/'));
+        let exchange = async {
+            let r = client
+                .get(&url)
+                .header(crate::auth::HEADER, key)
+                .send()
+                .await
+                .ok()?;
+            if !r.status().is_success() {
+                return None;
+            }
+            let bytes = r.bytes().await.ok()?;
+            parse_list(&bytes)
+        };
+        let result = tokio::time::timeout(self.timing.poll_deadline, exchange)
+            .await
+            .ok()
+            .flatten();
+        self.record(i, result);
+    }
+
+    /// One poll round over every usable peer, concurrently.
+    pub async fn poll_all(&self, client: &reqwest::Client) {
+        let usable: Vec<usize> = (0..self.configs.len())
+            .filter(|i| self.configs[*i].outbound_key.is_some())
+            .collect();
+        futures_util::future::join_all(usable.into_iter().map(|i| self.poll_peer(client, i))).await;
+    }
+
+    /// The background poller; a no-op without usable peers.
+    pub fn spawn_poller(self: &Arc<Self>, client: reqwest::Client) {
+        if !self.configs.iter().any(|c| c.outbound_key.is_some()) {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                me.poll_all(&client).await;
+                tokio::time::sleep(me.timing.poll_interval).await;
+            }
+        });
+    }
+}
+
+/// A discovery body: `data[]` of `{id, kind?, max_input_tokens?}`. An unknown kind is skipped.
+fn parse_list(bytes: &[u8]) -> Option<Vec<PeerModel>> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    let data = v.get("data")?.as_array()?;
+    Some(
+        data.iter()
+            .filter_map(|e| {
+                let id = e.get("id")?.as_str()?.trim();
+                let kind = ModelKind::parse(e.get("kind").and_then(Value::as_str))?;
+                (!id.is_empty()).then(|| PeerModel {
+                    id: id.to_string(),
+                    kind,
+                    max_input_tokens: e.get("max_input_tokens").and_then(Value::as_u64),
+                })
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(name: &str, out: Option<&str>) -> PeerConfig {
+        PeerConfig {
+            name: name.into(),
+            baseurl: "http://peer.invalid".into(),
+            outbound_key: out.map(Into::into),
+            inbound_key: Some(format!("{name}-in")),
+            allow_providers: vec![],
+        }
+    }
+
+    #[test]
+    fn parse_matching_cap_and_staleness() {
+        let list = parse_list(
+            br#"{"data":[{"id":"p/chat"},{"id":"p/emb","kind":"embedding","max_input_tokens":512},{"id":"p/x","kind":"vision"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].kind, ModelKind::Embedding);
+        assert_eq!(list[1].max_input_tokens, Some(512));
+        let timing = Timing {
+            stale_after: Duration::from_millis(30),
+            ..Timing::default()
+        };
+        let p = Peers::new(vec![peer("a", Some("k")), peer("b", None)], timing, Some(1));
+        p.record(0, Some(list.clone()));
+        p.record(1, Some(list));
+        assert_eq!(
+            p.advertisers("emb", ModelKind::Embedding),
+            vec![(0, "p/emb".to_string())]
+        );
+        assert!(p.advertisers("emb", ModelKind::Chat).is_empty());
+        assert_eq!(p.by_inbound_key("b-in"), Some(1));
+        assert_eq!(p.by_inbound_key("k"), None);
+        let first = p.try_acquire().unwrap();
+        assert!(p.try_acquire().is_none());
+        drop(first);
+        assert!(p.try_acquire().is_some());
+        assert_eq!(p.in_flight(), 0);
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(p.advertisers("emb", ModelKind::Embedding).is_empty());
+        let h = p.health();
+        assert_eq!(h[0]["state"], "ok");
+        assert_eq!(h[0]["advertised"], 0);
+        assert_eq!(h[1]["state"], "unusable");
+        assert!(!h.to_string().contains("peer.invalid"));
+    }
+}

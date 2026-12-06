@@ -2,15 +2,17 @@
 //! reaches only providers that speak its ingress protocol (a request never crosses protocols).
 
 use crate::app::AppState;
-use crate::auth;
+use crate::auth::{self, Caller};
 use crate::catalog::Catalog;
 use crate::config::Kind;
 use crate::local_leg::{self, LocalLegContext};
+use crate::peers::{ModelKind, Permit, CAP_CODE, HOP_HEADER, SCOPE_CODE};
 use crate::routing::{self, Attempt, Candidate, Ingress, Leg, Resolved, Target};
 use crate::telemetry::{Outcome, OutcomeKind, RequestStart, RequestTelemetry, Resolution};
 use crate::utility::UtilityKind;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::connect_info::ConnectInfo;
+use axum::extract::{FromRequestParts, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -26,7 +28,8 @@ use std::time::{Duration, Instant, SystemTime};
 mod upstream;
 
 use upstream::{
-    attempt, hdr, into_upstream, is_streaming, prepare, send, Prepared, NO_CALLER_CRED_STAGE,
+    attempt, failure, hdr, into_upstream, is_streaming, prepare, relay_headers, send, send_once,
+    Prepared, NO_CALLER_CRED_STAGE,
 };
 pub use upstream::{UpstreamFailure, UpstreamResponse};
 
@@ -42,7 +45,114 @@ pub enum Route {
     Rerank,
 }
 
+impl Route {
+    /// The ingress path (also the path a peer router serves the same route on).
+    pub fn path(self) -> &'static str {
+        match self {
+            Route::Messages => "/v1/messages",
+            Route::CountTokens => "/v1/messages/count_tokens",
+            Route::ChatCompletions => "/v1/chat/completions",
+            Route::Systemone => "/v1/systemone",
+            Route::Embeddings => "/v1/embeddings",
+            Route::Rerank => "/v1/rerank",
+        }
+    }
+
+    fn model_kind(self) -> ModelKind {
+        match self {
+            Route::Embeddings => ModelKind::Embedding,
+            Route::Rerank => ModelKind::Rerank,
+            _ => ModelKind::Chat,
+        }
+    }
+
+    fn ingress(self) -> Ingress {
+        match self {
+            Route::ChatCompletions => Ingress::Chat,
+            Route::CountTokens => Ingress::CountTokens,
+            _ => Ingress::Messages,
+        }
+    }
+}
+
 type St = State<Arc<AppState>>;
+
+/// The accepted connection's peer address, from the socket (`app::service` attaches it as
+/// `ConnectInfo`); never from a request header. `None` when served without connect info.
+pub struct Source(Option<std::net::SocketAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Source {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Source(
+            parts
+                .extensions
+                .get::<ConnectInfo<crate::app::PeerAddr>>()
+                .map(|c| c.0 .0),
+        ))
+    }
+}
+
+/// An authenticated request: who it is, whether it carries the hop mark, and (for a peer
+/// inference request) its cap slot, held until the response body ends or is dropped.
+pub(crate) struct Admitted {
+    caller: Caller,
+    marked: bool,
+    permit: Option<Permit>,
+}
+
+/// Auth by key and connection source; `Err` is the finished 401.
+#[allow(clippy::result_large_err)]
+fn authenticate(st: &AppState, headers: &HeaderMap, src: &Source) -> Result<Caller, Response> {
+    let loopback = src.0.map(|a| (st.seams.is_loopback)(a.ip()));
+    auth::classify(&st.settings, &st.peers, headers, loopback)
+        .map_err(|m| json_response(401, &error_body(&m)))
+}
+
+/// Auth, then the peer cap for a peer-key inference request (503 `peer_cap`, retryable).
+#[allow(clippy::result_large_err)]
+fn admit(st: &AppState, headers: &HeaderMap, src: &Source) -> Result<Admitted, Response> {
+    let caller = authenticate(st, headers, src)?;
+    let permit = match caller {
+        Caller::Local => None,
+        Caller::Peer(_) => match st.peers.try_acquire() {
+            Some(p) => Some(p),
+            None => {
+                let b = typed_error(
+                    "This node's peer concurrency cap is reached; try another node.",
+                    "overloaded_error",
+                    Some(CAP_CODE),
+                );
+                let mut r = json_response(503, &b);
+                r.headers_mut()
+                    .insert("retry-after", HeaderValue::from_static("1"));
+                return Err(r);
+            }
+        },
+    };
+    Ok(Admitted {
+        caller,
+        marked: headers.contains_key(HOP_HEADER),
+        permit,
+    })
+}
+
+/// Keep the cap slot until the response body finishes or the client goes away.
+fn hold(r: Response, permit: Option<Permit>) -> Response {
+    let Some(permit) = permit else {
+        return r;
+    };
+    let (parts, body) = r.into_parts();
+    let stream = futures_util::StreamExt::map(body.into_data_stream(), move |c| {
+        let _held = &permit;
+        c
+    });
+    Response::from_parts(parts, Body::from_stream(stream))
+}
 
 // ---------------------------------------------------------------- telemetry guard + tap
 
@@ -75,6 +185,23 @@ impl Guard {
                 provider_kind: c.provider.kind.token(),
                 model: &c.model,
                 upstream_url: url,
+                attempt,
+            });
+        }
+    }
+
+    /// A peer relay leg: the peer's name only (no address), marked as relayed.
+    fn resolved_peer(&mut self, peer: &str, model: &str, route: Route, attempt: usize) {
+        if let Some(h) = self.handle.as_mut() {
+            let (leg, url) = (
+                format!("peer:{peer}"),
+                format!("peer://{peer}{}", route.path()),
+            );
+            h.resolved(&Resolution {
+                provider_name: &leg,
+                provider_kind: "peer",
+                model,
+                upstream_url: &url,
                 attempt,
             });
         }
@@ -432,16 +559,15 @@ async fn relay_one(
 fn preamble(
     st: &AppState,
     headers: &HeaderMap,
+    src: &Source,
     raw: &Bytes,
     route: Route,
-) -> Result<Value, Response> {
-    if let Err(m) = auth::check(&st.settings.gateway_keys, headers) {
-        return Err(json_response(401, &error_body(&m)));
-    }
+) -> Result<(Admitted, Value), Response> {
+    let adm = admit(st, headers, src)?;
     let parsed = serde_json::from_slice::<Value>(raw)
         .ok()
         .filter(Value::is_object);
-    parsed.ok_or_else(|| {
+    parsed.map(|b| (adm, b)).ok_or_else(|| {
         let msg = "Request body must be a JSON object.";
         let body = if route == Route::Systemone {
             typed_error(msg, "invalid_request_error", None)
@@ -524,30 +650,241 @@ fn resolve(
     }
 }
 
-pub async fn messages(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
-    match preamble(&st, &headers, &raw, Route::Messages) {
-        Ok(body) => fallthrough(&st, Route::Messages, Ingress::Messages, &headers, body).await,
-        Err(r) => r,
+/// Every POST route: admit (auth, peer cap), parse, serve, and hold the cap slot (if any)
+/// until the response body ends.
+async fn inference(
+    st: &Arc<AppState>,
+    src: Source,
+    headers: &HeaderMap,
+    raw: &Bytes,
+    route: Route,
+) -> Response {
+    let (adm, body) = match preamble(st, headers, &src, raw, route) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let r = match route {
+        Route::Messages | Route::ChatCompletions => {
+            fallthrough(st, &adm, route, headers, body).await
+        }
+        Route::CountTokens => count_tokens_inner(st, &adm, headers, body).await,
+        Route::Systemone => systemone_inner(st, &adm, headers, body).await,
+        Route::Embeddings => utility(st, &adm, headers, body, route, UtilityKind::Embedding).await,
+        Route::Rerank => utility(st, &adm, headers, body, route, UtilityKind::Rerank).await,
+    };
+    hold(r, adm.permit)
+}
+
+pub async fn messages(State(st): St, src: Source, headers: HeaderMap, raw: Bytes) -> Response {
+    inference(&st, src, &headers, &raw, Route::Messages).await
+}
+
+pub async fn chat_completions(
+    State(st): St,
+    src: Source,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    inference(&st, src, &headers, &raw, Route::ChatCompletions).await
+}
+
+/// Where a request is served: here, or relayed to the peers that advertise it.
+enum Federated {
+    Local,
+    Peers(Vec<(usize, String)>),
+}
+
+/// `requested` is an id this node serves (any provider, any kind): local first.
+fn served_here(cat: &Catalog, requested: &str) -> bool {
+    is_catalog_id(cat, requested) || cat.utility.lookup(requested).is_some()
+}
+
+/// A provider a peer key may reach: this node's own local llama provider (native-messages
+/// leg), or one the config allows that peer, never an `upstream-gateway` chain.
+fn peer_may_use(st: &AppState, peer: usize, p: &crate::config::Provider) -> bool {
+    use crate::config::Credential;
+    if p.credential == Credential::UpstreamGateway {
+        return false;
+    }
+    (p.native_messages && p.credential == Credential::ProviderKey)
+        || st.peers.configs[peer]
+            .allow_providers
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&p.name))
+}
+
+/// A peer-key request stays inside the peer scope: its id is served here and every target
+/// it would call is a provider that peer may use. Anything else is refused before resolution.
+fn in_peer_scope(st: &AppState, cat: &Catalog, peer: usize, route: Route, requested: &str) -> bool {
+    match route {
+        Route::Embeddings | Route::Rerank => cat.utility.lookup(requested).is_some(),
+        Route::Systemone => false,
+        _ => {
+            if utility_only(cat, requested).is_some() {
+                return true; // refused locally as `wrong_route`, no upstream call
+            }
+            match routing::resolve(&cat.providers, route.ingress(), requested) {
+                Resolved::Mismatch { .. } => true, // the protocol refusal, no upstream call
+                Resolved::Targets(t) => {
+                    let ok: Vec<_> = t.iter().filter_map(|t| t.plan.as_ref().ok()).collect();
+                    !ok.is_empty() && ok.iter().all(|c| peer_may_use(st, peer, &c.provider))
+                }
+            }
+        }
     }
 }
 
-pub async fn chat_completions(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
-    match preamble(&st, &headers, &raw, Route::ChatCompletions) {
-        Ok(body) => fallthrough(&st, Route::ChatCompletions, Ingress::Chat, &headers, body).await,
-        Err(r) => r,
+/// The federation decision (plan `inference-federation`): an id served here never leaves the
+/// node; a peer-key request is scope-checked and never relayed; a hop-marked request is never
+/// relayed onward; otherwise the peers advertising the id, config order.
+#[allow(clippy::result_large_err)]
+fn federate(
+    st: &AppState,
+    cat: &Catalog,
+    adm: &Admitted,
+    guard: &mut Guard,
+    route: Route,
+    requested: &str,
+) -> Result<Federated, Response> {
+    if let Caller::Peer(i) = adm.caller {
+        if in_peer_scope(st, cat, i, route, requested) {
+            return Ok(Federated::Local);
+        }
+        let msg = format!(
+            "Model \"{}\" is not served by this node to peers on {}.",
+            requested.trim(),
+            route.path()
+        );
+        let b = typed_error(&msg, "permission_error", Some(SCOPE_CODE));
+        return Err(refuse(guard, 403, "peer_scope", &b));
     }
+    if adm.marked || st.peers.is_empty() || served_here(cat, requested) {
+        return Ok(Federated::Local);
+    }
+    match st.peers.advertisers(requested, route.model_kind()) {
+        v if v.is_empty() => Ok(Federated::Local),
+        v => Ok(Federated::Peers(v)),
+    }
+}
+
+/// The peer relay: peers in order, the next one only on a failure before a connection was
+/// established or on that peer's explicit cap refusal, all inside the pre-connect budget.
+/// The leg is `Leg::Peer` (upstream-gateway header rules + the hop mark), the body's `model`
+/// the id as the peer advertises it.
+async fn relay_peer(
+    st: &AppState,
+    mut guard: Guard,
+    route: Route,
+    inbound: &HeaderMap,
+    body: &Value,
+    peers: Vec<(usize, String)>,
+) -> Response {
+    let started = Instant::now();
+    let budget = st.peers.timing.preconnect_budget;
+    let connect = Duration::from_millis(st.settings.upstream_connect_timeout_ms);
+    let mut targets: Vec<Target> = Vec::new();
+    let mut attempts: Vec<Attempt> = Vec::new();
+    for (n, (i, id)) in peers.into_iter().enumerate() {
+        let p = st.peers.provider(i).clone();
+        if n > 0 && started.elapsed() + connect > budget {
+            let msg = format!(
+                "Peer {} not tried: the pre-connect budget ({} ms) is spent.",
+                p.name,
+                budget.as_millis()
+            );
+            let a = attempt(&p, "peer_budget", 504, msg);
+            attempts.push(a.clone());
+            targets.push(Target {
+                provider: p,
+                explicit: false,
+                plan: Err(a),
+            });
+            break;
+        }
+        let c = Candidate {
+            provider: p.clone(),
+            model: id,
+            leg: Leg::Peer,
+        };
+        targets.push(Target {
+            provider: p.clone(),
+            explicit: false,
+            plan: Ok(c.clone()),
+        });
+        let prepared = match prepare(st, &c, route, inbound, body) {
+            Ok(x) => x,
+            Err(a) => {
+                attempts.push(a);
+                continue;
+            }
+        };
+        guard.resolved_peer(&p.name, &c.model, route, n);
+        let resp = match send_once(st, &prepared).await {
+            Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                let msg = format!("Peer {} could not be reached (no connection).", p.name);
+                attempts.push(attempt(&p, "peer_connect", 502, msg));
+                continue;
+            }
+            Err(e) => {
+                // A connection existed: never retried on another peer.
+                let (kind, stage) = failure(e).classify();
+                let msg = format!(
+                    "Peer {} failed after the connection was established.",
+                    p.name
+                );
+                guard.finish(kind, 502, Some((stage.into(), msg.clone())));
+                return json_response(502, &typed_error(&msg, "api_error", None));
+            }
+        };
+        if resp.status() == StatusCode::SERVICE_UNAVAILABLE {
+            let (status, headers) = (resp.status(), relay_headers(resp.headers()));
+            let raw = resp.bytes().await.unwrap_or_default();
+            let cap = serde_json::from_slice::<Value>(&raw)
+                .ok()
+                .is_some_and(|v| v["error"]["code"] == CAP_CODE);
+            if cap {
+                let msg = format!(
+                    "Peer {} refused: its peer concurrency cap is reached.",
+                    p.name
+                );
+                attempts.push(attempt(&p, "peer_cap", 503, msg));
+                continue;
+            }
+            let up = UpstreamResponse {
+                status,
+                headers,
+                body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
+            };
+            return relay_stream(st, route, up, guard, None, None);
+        }
+        return relay_stream(st, route, into_upstream(resp), guard, None, None);
+    }
+    let (status, payload) = routing::envelope(&targets, &attempts);
+    let last = attempts
+        .last()
+        .map(|a| (a.stage.to_string(), a.message.clone()));
+    guard.finish(OutcomeKind::UpstreamError, status, last);
+    json_response(status, &payload)
 }
 
 async fn fallthrough(
     st: &Arc<AppState>,
+    adm: &Admitted,
     route: Route,
-    ingress: Ingress,
     inbound: &HeaderMap,
     body: Value,
 ) -> Response {
+    let ingress = route.ingress();
     let cat = st.catalog.snapshot();
     let mut guard = start(st, &cat, route, &body);
-    let targets = match resolve(&cat, &mut guard, ingress, &requested_model(&body)) {
+    let requested = requested_model(&body);
+    match federate(st, &cat, adm, &mut guard, route, &requested) {
+        Err(r) => return r,
+        Ok(Federated::Peers(v)) => return relay_peer(st, guard, route, inbound, &body, v).await,
+        Ok(Federated::Local) => {}
+    }
+    let targets = match resolve(&cat, &mut guard, ingress, &requested) {
         Ok(t) => t,
         Err(r) => return r,
     };
@@ -646,14 +983,27 @@ async fn fallthrough(
     json_response(status, &payload)
 }
 
-pub async fn count_tokens(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
-    let body = match preamble(&st, &headers, &raw, Route::CountTokens) {
-        Ok(b) => b,
-        Err(r) => return r,
-    };
+pub async fn count_tokens(State(st): St, src: Source, headers: HeaderMap, raw: Bytes) -> Response {
+    inference(&st, src, &headers, &raw, Route::CountTokens).await
+}
+
+async fn count_tokens_inner(
+    st: &Arc<AppState>,
+    adm: &Admitted,
+    headers: &HeaderMap,
+    body: Value,
+) -> Response {
+    let st: &AppState = st;
     let cat = st.catalog.snapshot();
-    let mut guard = start(&st, &cat, Route::CountTokens, &body);
+    let mut guard = start(st, &cat, Route::CountTokens, &body);
     let requested = requested_model(&body);
+    match federate(st, &cat, adm, &mut guard, Route::CountTokens, &requested) {
+        Err(r) => return r,
+        Ok(Federated::Peers(v)) => {
+            return relay_peer(st, guard, Route::CountTokens, headers, &body, v).await
+        }
+        Ok(Federated::Local) => {}
+    }
     let candidate = match resolve(&cat, &mut guard, Ingress::CountTokens, &requested) {
         Ok(t) => t
             .into_iter()
@@ -671,17 +1021,31 @@ pub async fn count_tokens(State(st): St, headers: HeaderMap, raw: Bytes) -> Resp
         let b = typed_error(&msg, "invalid_request_error", Some("model_not_found"));
         return refuse(&mut guard, 404, "model_resolution", &b);
     };
-    relay_one(&st, guard, &c, Route::CountTokens, &headers, &body).await
+    relay_one(st, guard, &c, Route::CountTokens, headers, &body).await
 }
 
 /// 0013: strict allowlist, provider-credential-only bearer, verbatim relay.
-pub async fn systemone(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
-    let body = match preamble(&st, &headers, &raw, Route::Systemone) {
-        Ok(b) => b,
-        Err(r) => return r,
-    };
+pub async fn systemone(State(st): St, src: Source, headers: HeaderMap, raw: Bytes) -> Response {
+    inference(&st, src, &headers, &raw, Route::Systemone).await
+}
+
+async fn systemone_inner(
+    st: &Arc<AppState>,
+    adm: &Admitted,
+    headers: &HeaderMap,
+    body: Value,
+) -> Response {
+    let st: &AppState = st;
     let cat = st.catalog.snapshot();
-    let mut guard = start(&st, &cat, Route::Systemone, &body);
+    let mut guard = start(st, &cat, Route::Systemone, &body);
+    if let Caller::Peer(_) = adm.caller {
+        let b = typed_error(
+            "/v1/systemone is not served to peers.",
+            "permission_error",
+            Some(SCOPE_CODE),
+        );
+        return refuse(&mut guard, 403, "peer_scope", &b);
+    }
     let requested = body.get("model").and_then(Value::as_str);
     let target = requested
         .map(str::trim)
@@ -714,40 +1078,35 @@ pub async fn systemone(State(st): St, headers: HeaderMap, raw: Bytes) -> Respons
         model,
         leg: Leg::OpenAiChat,
     };
-    relay_one(&st, guard, &c, Route::Systemone, &headers, &body).await
+    relay_one(st, guard, &c, Route::Systemone, headers, &body).await
 }
 
-pub async fn embeddings(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
-    utility(
-        &st,
-        &headers,
-        &raw,
-        Route::Embeddings,
-        UtilityKind::Embedding,
-    )
-    .await
+pub async fn embeddings(State(st): St, src: Source, headers: HeaderMap, raw: Bytes) -> Response {
+    inference(&st, src, &headers, &raw, Route::Embeddings).await
 }
 
-pub async fn rerank(State(st): St, headers: HeaderMap, raw: Bytes) -> Response {
-    utility(&st, &headers, &raw, Route::Rerank, UtilityKind::Rerank).await
+pub async fn rerank(State(st): St, src: Source, headers: HeaderMap, raw: Bytes) -> Response {
+    inference(&st, src, &headers, &raw, Route::Rerank).await
 }
 
 /// `/v1/embeddings`, `/v1/rerank`: a declared utility id of the route's kind only, relayed
 /// non-streaming to its local provider with only `model` rewritten (the `prepare` seam).
 async fn utility(
     st: &AppState,
+    adm: &Admitted,
     headers: &HeaderMap,
-    raw: &Bytes,
+    body: Value,
     route: Route,
     kind: UtilityKind,
 ) -> Response {
-    let body = match preamble(st, headers, raw, route) {
-        Ok(b) => b,
-        Err(r) => return r,
-    };
     let cat = st.catalog.snapshot();
     let mut guard = start(st, &cat, route, &body);
     let requested = requested_model(&body);
+    match federate(st, &cat, adm, &mut guard, route, &requested) {
+        Err(r) => return r,
+        Ok(Federated::Peers(v)) => return relay_peer(st, guard, route, headers, &body, v).await,
+        Ok(Federated::Local) => {}
+    }
     let path = kind.route();
     let c = match cat.utility.lookup(&requested) {
         Some((p, e)) if e.kind == kind => Candidate {
@@ -788,48 +1147,148 @@ async fn utility(
     relay_one(st, guard, &c, route, headers, &body).await
 }
 
-/// `/v1/models`: every `provider/model` id once, Anthropic or OpenAI list format.
-pub async fn models(State(st): St, headers: HeaderMap) -> Response {
-    if let Err(m) = auth::check(&st.settings.gateway_keys, &headers) {
-        return json_response(401, &error_body(&m));
+/// One `/v1/models` entry before rendering.
+struct ListEntry {
+    id: String,
+    display: String,
+    owner: String,
+    limit: Option<u64>,
+    kind: Option<UtilityKind>,
+    /// Serving node (`node`): this node's `nodeName`, or the peer's configured name.
+    node: Option<String>,
+    /// Every node serving the id, with its own limit, when more than one does (`nodes`).
+    nodes: Vec<(String, Option<u64>)>,
+}
+
+impl ListEntry {
+    fn extra(&self, mut v: Value) -> Value {
+        if let Some(n) = self.limit {
+            v["max_input_tokens"] = json!(n);
+        }
+        if let Some(k) = self.kind {
+            v["kind"] = json!(kind_name(k));
+        }
+        if let Some(n) = &self.node {
+            v["node"] = json!(n);
+        }
+        if self.nodes.len() > 1 {
+            v["nodes"] = Value::Array(
+                self.nodes
+                    .iter()
+                    .map(|(n, l)| {
+                        let mut e = json!({"node": n});
+                        if let Some(l) = l {
+                            e["max_input_tokens"] = json!(l);
+                        }
+                        e
+                    })
+                    .collect(),
+            );
+        }
+        v
     }
+}
+
+/// `/v1/models`, Anthropic or OpenAI list format. A local client gets every catalog id, then
+/// the utility ids, then the ids only peers serve (merged, one entry per id naming the first
+/// serving node in routing order, `nodes` listing every node with its limit). A peer key gets
+/// only what this node serves itself: its local llama provider's ids and its utility ids —
+/// never hosted, codex, chain or peer-learned ids.
+pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response {
+    let caller = match authenticate(&st, &headers, &src) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     // Claude Code sends `anthropic-version`/`anthropic-beta`; anything else gets the OpenAI list.
     let anthropic =
         hdr(&headers, "anthropic-version").is_some() || hdr(&headers, "anthropic-beta").is_some();
     let cat = st.catalog.snapshot();
-    let mut ids: Vec<(String, String, String)> = Vec::new();
+    let peer_view = matches!(caller, Caller::Peer(_));
+    let node = st.settings.node_name.clone();
+    let mut list: Vec<ListEntry> = Vec::new();
+    let push = |list: &mut Vec<ListEntry>, e: ListEntry| {
+        if !list.iter().any(|x| x.id == e.id) {
+            list.push(e);
+        }
+    };
     for p in &cat.providers {
+        if peer_view
+            && !(p.native_messages && p.credential == crate::config::Credential::ProviderKey)
+        {
+            continue;
+        }
         for m in p.models.iter().filter(|m| !m.is_empty()) {
-            let id = format!("{}/{m}", p.name);
-            if !ids.iter().any(|(i, _, _)| *i == id) {
-                ids.push((id, m.clone(), p.name.clone()));
+            let e = ListEntry {
+                id: format!("{}/{m}", p.name),
+                display: m.clone(),
+                owner: p.name.clone(),
+                limit: None,
+                kind: None,
+                node: node.clone(),
+                nodes: Vec::new(),
+            };
+            push(&mut list, e);
+        }
+    }
+    // Utility ids after the catalog ids (additive), each with its kind and declared limit.
+    for (p, e) in &cat.utility.entries {
+        let entry = ListEntry {
+            id: format!("{}/{}", p.name, e.id),
+            display: e.id.clone(),
+            owner: p.name.clone(),
+            limit: e.max_input_tokens.map(std::num::NonZeroU64::get),
+            kind: Some(e.kind),
+            node: node.clone(),
+            nodes: Vec::new(),
+        };
+        push(&mut list, entry);
+    }
+    if !peer_view {
+        let me = node.clone().unwrap_or_else(|| "local".into());
+        for (i, models) in st.peers.advertised() {
+            if st.peers.configs[i].outbound_key.is_none() {
+                continue;
+            }
+            let name = st.peers.configs[i].name.clone();
+            for m in models {
+                let kind = match m.kind {
+                    ModelKind::Chat => None,
+                    ModelKind::Embedding => Some(UtilityKind::Embedding),
+                    ModelKind::Rerank => Some(UtilityKind::Rerank),
+                };
+                if let Some(e) = list.iter_mut().find(|e| e.id == m.id) {
+                    if e.nodes.is_empty() {
+                        let first = e.node.clone().unwrap_or_else(|| me.clone());
+                        e.nodes.push((first, e.limit));
+                    }
+                    e.nodes.push((name.clone(), m.max_input_tokens));
+                    continue;
+                }
+                let (owner, display) = match m.id.split_once('/') {
+                    Some((o, d)) => (o.to_string(), d.to_string()),
+                    None => (name.clone(), m.id.clone()),
+                };
+                list.push(ListEntry {
+                    id: m.id,
+                    display,
+                    owner,
+                    limit: m.max_input_tokens,
+                    kind,
+                    node: Some(name.clone()),
+                    nodes: vec![(name.clone(), m.max_input_tokens)],
+                });
             }
         }
     }
-    // Utility ids after the catalog ids (additive), each with its declared input limit.
-    let mut limits: Vec<Option<u64>> = vec![None; ids.len()];
-    for (p, e) in &cat.utility.entries {
-        let id = format!("{}/{}", p.name, e.id);
-        if !ids.iter().any(|(i, _, _)| *i == id) {
-            ids.push((id, e.id.clone(), p.name.clone()));
-            limits.push(e.max_input_tokens.map(std::num::NonZeroU64::get));
-        }
-    }
-    let with_limit = |mut v: Value, i: usize| {
-        if let Some(n) = limits[i] {
-            v["max_input_tokens"] = json!(n);
-        }
-        v
-    };
     let body = if anthropic {
         json!({
-            "data": ids.iter().enumerate().map(|(i, (id, m, _))| with_limit(json!({"created_at": "1970-01-01T00:00:00Z", "display_name": m, "id": id, "type": "model"}), i)).collect::<Vec<_>>(),
-            "first_id": ids.first().map(|i| i.0.clone()),
+            "data": list.iter().map(|e| e.extra(json!({"created_at": "1970-01-01T00:00:00Z", "display_name": e.display, "id": e.id, "type": "model"}))).collect::<Vec<_>>(),
+            "first_id": list.first().map(|e| e.id.clone()),
             "has_more": false,
-            "last_id": ids.last().map(|i| i.0.clone()),
+            "last_id": list.last().map(|e| e.id.clone()),
         })
     } else {
-        json!({"object": "list", "data": ids.iter().enumerate().map(|(i, (id, _, owner))| with_limit(json!({"id": id, "object": "model", "created": 0, "owned_by": owner}), i)).collect::<Vec<_>>()})
+        json!({"object": "list", "data": list.iter().map(|e| e.extra(json!({"id": e.id, "object": "model", "created": 0, "owned_by": e.owner}))).collect::<Vec<_>>()})
     };
     json_response(200, &body)
 }
@@ -837,17 +1296,19 @@ pub async fn models(State(st): St, headers: HeaderMap) -> Response {
 /// Unauthenticated liveness, plus the live catalog revision, the last reload rejection, and
 /// the generation identity: `activation` (instance name, `unmanaged` outside a unit) and `build`.
 pub async fn health(State(st): St) -> Response {
-    json_response(
-        200,
-        &json!({
-            "status": "ok",
-            "timestamp": iso_now(),
-            "catalogRevision": st.catalog.snapshot().revision,
-            "catalogError": st.catalog.error(),
-            "activation": st.settings.activation,
-            "build": env!("FLEET_BUILD_ID"),
-        }),
-    )
+    let mut v = json!({
+        "status": "ok",
+        "timestamp": iso_now(),
+        "catalogRevision": st.catalog.snapshot().revision,
+        "catalogError": st.catalog.error(),
+        "activation": st.settings.activation,
+        "build": env!("FLEET_BUILD_ID"),
+    });
+    // Federation (additive, only when peers are configured): name, state, age, id count.
+    if !st.peers.is_empty() {
+        v["peers"] = st.peers.health();
+    }
+    json_response(200, &v)
 }
 
 fn iso_now() -> String {

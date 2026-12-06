@@ -113,6 +113,17 @@ pub struct Settings {
     /// `UPSTREAM_CONNECT_TIMEOUT_MS` (>= 1; unset = `DEFAULT_CONNECT_TIMEOUT_MS`).
     pub upstream_connect_timeout_ms: u64,
     pub anthropic_version: String,
+    /// `nodeName`: labels what this node serves in `/v1/models` (`node`); absent = no label.
+    pub node_name: Option<String>,
+    /// `peers` (federation, `crate::peers`); empty = no federation, today's behaviour.
+    pub peers: Vec<crate::peers::PeerConfig>,
+    /// `peerConcurrencyCap` (>= 1): concurrent peer inference requests served; `None` = no cap.
+    pub peer_cap: Option<usize>,
+    /// `localKeyOffLoopback` (default `true`): a local-client key is accepted on a
+    /// non-loopback connection.
+    pub local_key_off_loopback: bool,
+    /// Poll and failover timing (`crate::peers` constants; not a config key).
+    pub peer_timing: crate::peers::Timing,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +132,27 @@ struct FileConfig {
     host: Option<String>,
     port: Option<u16>,
     providers: Vec<Value>,
+    #[serde(rename = "nodeName")]
+    node_name: Option<String>,
+    #[serde(default)]
+    peers: Vec<FilePeer>,
+    #[serde(rename = "peerConcurrencyCap")]
+    peer_concurrency_cap: Option<usize>,
+    #[serde(rename = "localKeyOffLoopback")]
+    local_key_off_loopback: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilePeer {
+    name: String,
+    baseurl: String,
+    #[serde(rename = "outboundKeyEnv")]
+    outbound_key_env: String,
+    #[serde(rename = "inboundKeyEnv")]
+    inbound_key_env: String,
+    #[serde(default, rename = "allowProviders")]
+    allow_providers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +270,11 @@ pub fn load_static_providers(env: Env) -> Result<Vec<Arc<Provider>>, String> {
 
 pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
     let (file, providers) = parse_file(raw, env)?;
+    let mut gateway_keys = list(env("AUTH_STATIC_API_KEYS"));
+    if gateway_keys.is_empty() {
+        gateway_keys = read_str(env(GATEWAY_KEY_ENV)).into_iter().collect();
+    }
+    let peers = parse_peers(&file, &providers, &gateway_keys, env)?;
     let host = read_str(env("HOST"))
         .or_else(|| read_str(file.host))
         .unwrap_or_else(|| "0.0.0.0".into());
@@ -262,10 +299,6 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
             Some(n) => n,
             None => DEFAULT_CONNECT_TIMEOUT_MS,
         };
-    let mut gateway_keys = list(env("AUTH_STATIC_API_KEYS"));
-    if gateway_keys.is_empty() {
-        gateway_keys = read_str(env(GATEWAY_KEY_ENV)).into_iter().collect();
-    }
     let retire_deadline_ms = match envp::integer::<u64>(env, "INFERENCE_ROUTER_RETIRE_DEADLINE_MS")?
     {
         Some(0) => {
@@ -282,7 +315,15 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
                 .into(),
         );
     }
+    if file.peer_concurrency_cap == Some(0) {
+        return Err("gateway config peerConcurrencyCap must be >= 1 (absent = no cap)".into());
+    }
     Ok(Settings {
+        node_name: read_str(file.node_name),
+        peers,
+        peer_cap: file.peer_concurrency_cap,
+        local_key_off_loopback: file.local_key_off_loopback.unwrap_or(true),
+        peer_timing: crate::peers::Timing::default(),
         host,
         port,
         providers,
@@ -295,6 +336,72 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
         anthropic_version: read_str(env("ANTHROPIC_VERSION"))
             .unwrap_or_else(|| "2023-06-01".into()),
     })
+}
+
+/// `peers[]`: unique names, key values read from the env by name (never literals), allowed
+/// providers that exist and are not themselves chains. No key value reaches an error.
+fn parse_peers(
+    file: &FileConfig,
+    providers: &[Arc<Provider>],
+    gateway_keys: &[String],
+    env: Env,
+) -> Result<Vec<crate::peers::PeerConfig>, String> {
+    let mut out: Vec<crate::peers::PeerConfig> = Vec::new();
+    for (i, p) in file.peers.iter().enumerate() {
+        let name = p.name.trim().to_string();
+        let err = |m: &str| format!("gateway config peers[{i}] ({name}): {m}");
+        if name.is_empty() {
+            return Err(err("name is empty"));
+        }
+        if out.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
+            return Err(err("duplicate peer name"));
+        }
+        let baseurl = p.baseurl.trim().trim_end_matches('/').to_string();
+        if !(baseurl.starts_with("http://") || baseurl.starts_with("https://")) {
+            return Err(err("baseurl must be an http(s) URL"));
+        }
+        let (out_env, in_env) = (p.outbound_key_env.trim(), p.inbound_key_env.trim());
+        if out_env.is_empty() || in_env.is_empty() {
+            return Err(err(
+                "outboundKeyEnv and inboundKeyEnv name environment variables",
+            ));
+        }
+        let inbound_key = read_str(env(in_env));
+        if let Some(k) = &inbound_key {
+            if gateway_keys.contains(k) {
+                return Err(err("the inbound key equals a local-client key"));
+            }
+            if out.iter().any(|o| o.inbound_key.as_ref() == Some(k)) {
+                return Err(err("the inbound key equals another peer's"));
+            }
+        }
+        for a in &p.allow_providers {
+            match providers
+                .iter()
+                .find(|q| q.name.eq_ignore_ascii_case(a.trim()))
+            {
+                None => return Err(err(&format!("allowProviders names no provider {a:?}"))),
+                Some(q) if q.credential == Credential::UpstreamGateway => {
+                    return Err(err(&format!(
+                        "allowProviders {a:?} is an upstream-gateway chain"
+                    )))
+                }
+                Some(_) => {}
+            }
+        }
+        out.push(crate::peers::PeerConfig {
+            name,
+            baseurl,
+            outbound_key: read_str(env(out_env)),
+            inbound_key,
+            allow_providers: p
+                .allow_providers
+                .iter()
+                .map(|a| a.trim().to_string())
+                .collect(),
+        });
+    }
+    Ok(out)
 }
 
 /// `GATEWAY_CONFIG_PATH`, else `./gateway.config.json`.
@@ -531,5 +638,84 @@ mod tests {
             e.starts_with("INFERENCE_ROUTER_RETIRE_DEADLINE_MS=0"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn federation_keys_default_to_todays_behaviour_and_validate() {
+        let s = from_json(&json!({"providers": []}), &env_of(&[KEYS])).unwrap();
+        assert!(s.peers.is_empty() && s.node_name.is_none() && s.peer_cap.is_none());
+        assert!(s.local_key_off_loopback);
+        let chain = json!({"name": "chain", "type": "anthropic", "credential": "upstream-gateway", "apiKeyEnv": "CK"});
+        let codex = json!({"name": "codex-c", "type": "anthropic", "apikey": "k"});
+        let cfg = |peers: Value, extra: Value| {
+            let mut c = json!({"nodeName": "n1", "providers": [codex.clone(), chain.clone()], "peers": peers});
+            for (k, v) in extra.as_object().unwrap() {
+                c[k] = v.clone();
+            }
+            c
+        };
+        let p = json!({"name": "p", "baseurl": "http://192.0.2.1:4813/", "outboundKeyEnv": "OUT", "inboundKeyEnv": "IN", "allowProviders": ["codex-c"]});
+        let s = from_json(
+            &cfg(
+                json!([p]),
+                json!({"peerConcurrencyCap": 1, "localKeyOffLoopback": false}),
+            ),
+            &env_of(&[KEYS, ("IN", "pin")]),
+        )
+        .unwrap();
+        assert_eq!(s.node_name.as_deref(), Some("n1"));
+        assert_eq!((s.peer_cap, s.local_key_off_loopback), (Some(1), false));
+        let peer = &s.peers[0];
+        assert_eq!(peer.baseurl, "http://192.0.2.1:4813");
+        assert_eq!(
+            (peer.outbound_key.as_deref(), peer.inbound_key.as_deref()),
+            (None, Some("pin"))
+        );
+        assert!(!format!("{s:?}").contains("pin\""));
+        for (peers, extra, env, want) in [
+            (
+                json!([{"name": "p", "baseurl": "http://h", "outboundKeyEnv": "O", "inboundKeyEnv": "I", "key": "x"}]),
+                json!({}),
+                vec![],
+                "unknown field `key`",
+            ),
+            (json!([p, p]), json!({}), vec![], "duplicate peer name"),
+            (
+                json!([p]),
+                json!({"peerConcurrencyCap": 0}),
+                vec![],
+                "peerConcurrencyCap must be >= 1",
+            ),
+            (
+                json!([{"name": "p", "baseurl": "http://h", "outboundKeyEnv": "O", "inboundKeyEnv": "I", "allowProviders": ["nope"]}]),
+                json!({}),
+                vec![],
+                "names no provider",
+            ),
+            (
+                json!([{"name": "p", "baseurl": "http://h", "outboundKeyEnv": "O", "inboundKeyEnv": "I", "allowProviders": ["chain"]}]),
+                json!({}),
+                vec![],
+                "upstream-gateway chain",
+            ),
+            (
+                json!([{"name": "p", "baseurl": "h:1", "outboundKeyEnv": "O", "inboundKeyEnv": "I"}]),
+                json!({}),
+                vec![],
+                "http(s) URL",
+            ),
+            (
+                json!([p]),
+                json!({}),
+                vec![("IN", "gk")],
+                "equals a local-client key",
+            ),
+        ] {
+            let mut env = env;
+            env.push(KEYS);
+            let e = from_json(&cfg(peers, extra), &env_of(&env)).unwrap_err();
+            assert!(e.contains(want), "{want}: {e}");
+            assert!(!e.contains("\"gk\""), "{e}");
+        }
     }
 }

@@ -20,9 +20,37 @@ pub struct AppState {
     /// Flipped to `true` once, by the retire deadline: every open Anthropic-shape SSE stream
     /// observes it, writes its terminal error frame and ends (`relay::Tap`).
     pub cancel: tokio::sync::watch::Sender<bool>,
+    /// Federation peers: config, discovery cache and the peer inference cap.
+    pub peers: Arc<crate::peers::Peers>,
+    pub seams: Seams,
 }
 
-fn client(settings: &Settings) -> Result<reqwest::Client, String> {
+/// Connection-source seams. Production uses `Default` (the socket peer address's own loopback
+/// test, the system-chosen outbound source); only a Rust caller can replace them (no config
+/// key or env var reaches them), so a request can never spoof its classification. Tests use
+/// them to run two routers on one host: one source address counts as "off loopback".
+#[derive(Clone, Copy)]
+pub struct Seams {
+    /// Whether an accepted connection's peer IP is loopback.
+    pub is_loopback: fn(std::net::IpAddr) -> bool,
+    /// Local address every outbound connection binds (`None` = the kernel's choice).
+    pub outbound_from: Option<std::net::IpAddr>,
+}
+
+fn ip_is_loopback(ip: std::net::IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
+}
+
+impl Default for Seams {
+    fn default() -> Self {
+        Seams {
+            is_loopback: ip_is_loopback,
+            outbound_from: None,
+        }
+    }
+}
+
+fn client(settings: &Settings, seams: &Seams) -> Result<reqwest::Client, String> {
     // No auto-decompression features are compiled in, so bytes relay verbatim; no proxy env.
     // Dead-peer detection that never bounds legitimate silence: a slow upstream (model load,
     // prefill) still ACKs, so neither keepalive (idle connection: 15 s + 3 × 5 s) nor
@@ -35,6 +63,9 @@ fn client(settings: &Settings) -> Result<reqwest::Client, String> {
         .tcp_keepalive_retries(3)
         .tcp_user_timeout(Duration::from_secs(30))
         .pool_idle_timeout(Duration::from_secs(60));
+    if let Some(ip) = seams.outbound_from {
+        b = b.local_address(ip);
+    }
     if settings.upstream_timeout_ms > 0 {
         // The one timeout bounds the wait for headers and every idle gap in the body.
         b = b.read_timeout(Duration::from_millis(settings.upstream_timeout_ms));
@@ -47,13 +78,62 @@ pub fn state_with(
     catalog: Arc<Holder>,
     telemetry: Arc<dyn Telemetry>,
 ) -> Result<Arc<AppState>, String> {
+    state_with_seams(settings, catalog, telemetry, Seams::default())
+}
+
+pub fn state_with_seams(
+    settings: Settings,
+    catalog: Arc<Holder>,
+    telemetry: Arc<dyn Telemetry>,
+    seams: Seams,
+) -> Result<Arc<AppState>, String> {
+    let peers = Arc::new(crate::peers::Peers::new(
+        settings.peers.clone(),
+        settings.peer_timing,
+        settings.peer_cap,
+    ));
     Ok(Arc::new(AppState {
-        client: client(&settings)?,
+        client: client(&settings, &seams)?,
         settings,
         catalog,
         telemetry,
         cancel: tokio::sync::watch::channel(false).0,
+        peers,
+        seams,
     }))
+}
+
+/// Background tasks every serving path starts: the catalog reloader and the peer poller.
+fn spawn_background(state: &Arc<AppState>) {
+    state.catalog.spawn_reloader(catalog::POLL_INTERVAL);
+    state.peers.spawn_poller(state.client.clone());
+}
+
+/// An accepted connection's peer address, taken from the socket by the listener
+/// (`ConnectInfo<PeerAddr>`): trusted metadata, never a header. Works for any listener whose
+/// address is a `SocketAddr` (the bound listener and the generation's `Counted`).
+#[derive(Clone, Copy, Debug)]
+pub struct PeerAddr(pub SocketAddr);
+
+macro_rules! peer_addr_from {
+    ($l:ty) => {
+        impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, $l>>
+            for PeerAddr
+        {
+            fn connect_info(stream: axum::serve::IncomingStream<'_, $l>) -> Self {
+                PeerAddr(*stream.remote_addr())
+            }
+        }
+    };
+}
+peer_addr_from!(tokio::net::TcpListener);
+peer_addr_from!(crate::generation::Counted);
+
+/// The route table as a make-service that attaches each accepted connection's peer address.
+fn service(
+    state: Arc<AppState>,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<Router, PeerAddr> {
+    router(state).into_make_service_with_connect_info::<PeerAddr>()
 }
 
 /// Production state: the catalog from `GATEWAY_CATALOG_PATH` and the optional utility file from
@@ -105,8 +185,8 @@ pub async fn serve_until(
         .await
         .map_err(|e| format!("bind {addr}: {e}"))?;
     on_bound(listener.local_addr().map_err(|e| e.to_string())?);
-    state.catalog.spawn_reloader(catalog::POLL_INTERVAL);
-    let server = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown.triggered());
+    spawn_background(&state);
+    let server = axum::serve(listener, service(state)).with_graceful_shutdown(shutdown.triggered());
     // In-flight proxied streams are bounded by the drain deadline; the watchdog exits at 5 s regardless.
     match shutdown
         .drain(std::future::IntoFuture::into_future(server))
@@ -172,7 +252,7 @@ pub async fn serve_generation(
     }
     let deadline = Duration::from_millis(state.settings.retire_deadline_ms);
     let activation = state.settings.activation.clone();
-    state.catalog.spawn_reloader(catalog::POLL_INTERVAL);
+    spawn_background(&state);
     let open = Arc::new(AtomicUsize::new(0));
     // `accept_tx` ends the accept loops (each listener closes its socket); `stop_tx` then
     // starts axum's graceful shutdown (idle connections close, busy ones after their response).
@@ -184,7 +264,7 @@ pub async fn serve_generation(
         let counted = Counted::new(l, &open, accept_rx.clone());
         let (mut rx, term) = (stop_rx.clone(), shutdown.triggered());
         let server =
-            axum::serve(counted, router(state.clone())).with_graceful_shutdown(async move {
+            axum::serve(counted, service(state.clone())).with_graceful_shutdown(async move {
                 tokio::select! {
                     _ = rx.wait_for(|stop| *stop) => {}
                     () = term => {}

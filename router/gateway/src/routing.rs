@@ -22,6 +22,9 @@ pub enum Leg {
     LocalMessages,
     /// OpenAI chat provider on chat ingress.
     OpenAiChat,
+    /// A federation peer router (`crate::peers`): the same route path on the peer, the
+    /// `upstream-gateway` header rules plus the hop mark. Never produced by `resolve`.
+    Peer,
 }
 
 #[derive(Clone, Debug)]

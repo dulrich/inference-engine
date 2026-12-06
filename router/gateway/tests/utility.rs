@@ -2,81 +2,11 @@
 //! 127.0.0.1:0 against an in-process recording stub. Every fixture (config, catalog, utility
 //! file) is built here (root gate 6). `Node` stands up one gateway; a test may stand up several.
 
-use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, Uri};
-use axum::response::Response;
-use inference_router::{app, catalog, config, telemetry, utility};
+mod common;
+
+use common::{models, post, start, stub, tmpdir, Node, Spec, Stub, KEY};
+use inference_router::{catalog, config, utility};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-
-const KEY: &str = "utility-test-key";
-
-#[derive(Clone, Debug)]
-struct Seen {
-    path: String,
-    headers: HeaderMap,
-    raw: Bytes,
-}
-
-#[derive(Clone)]
-struct Stub {
-    seen: Arc<Mutex<Vec<Seen>>>,
-    addr: SocketAddr,
-}
-
-/// Answers every path with a fixed JSON body naming the path (no model semantics).
-async fn stub() -> Stub {
-    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
-    let s2 = seen.clone();
-    let handler = move |uri: Uri, headers: HeaderMap, raw: Bytes| {
-        let seen = s2.clone();
-        async move {
-            let path = uri.path().to_string();
-            seen.lock().unwrap().push(Seen {
-                path: path.clone(),
-                headers,
-                raw,
-            });
-            let body = if path.ends_with("/rerank") {
-                json!({"results": [{"index": 0, "relevance_score": 0.5}]})
-            } else {
-                json!({"object": "list", "data": [{"embedding": [0.25, -1.0]}], "upstream_path": path})
-            };
-            Response::builder()
-                .status(200)
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap()
-        }
-    };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, axum::Router::new().fallback(handler))
-            .await
-            .unwrap()
-    });
-    Stub { seen, addr }
-}
-
-impl Stub {
-    fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-fn tmpdir(tag: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!(
-        "ir-utility-{tag}-{}-{:?}",
-        std::process::id(),
-        std::time::SystemTime::now()
-    ));
-    std::fs::create_dir_all(&p).unwrap();
-    p
-}
 
 fn config_json(stub: &Stub) -> Value {
     let base = format!("http://{}", stub.addr);
@@ -108,67 +38,13 @@ fn default_utility() -> String {
     ]))
 }
 
-/// One gateway node: its files live in `dir` (catalog always, utility when given), loaded the
-/// production way (`Holder::load_with_utility`).
-struct Node {
-    url: String,
-    holder: Arc<catalog::Holder>,
-    dir: PathBuf,
-}
-
 async fn node(stub: &Stub, utility_file: Option<&str>, extra_env: &[(&str, &str)]) -> Node {
-    let dir = tmpdir("node");
-    std::fs::write(dir.join("catalog.json"), catalog_json()).unwrap();
-    let upath = utility_file.map(|u| {
-        let p = dir.join("utility.json");
-        std::fs::write(&p, u).unwrap();
-        p
-    });
-    let env: HashMap<String, String> = [("AUTH_STATIC_API_KEYS", KEY)]
-        .iter()
-        .chain(extra_env)
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    let get = move |k: &str| env.get(k).cloned();
-    let settings = config::from_json(&config_json(stub), &get).unwrap();
-    let holder = Arc::new(
-        catalog::Holder::load_with_utility(
-            settings.providers.clone(),
-            dir.join("catalog.json"),
-            upath,
-        )
-        .unwrap(),
-    );
-    let state = app::state_with(settings, holder.clone(), telemetry::from_env(&get)).unwrap();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(app::serve(state, move |a| tx.send(a).unwrap()));
-    Node {
-        url: format!("http://{}", rx.await.unwrap()),
-        holder,
-        dir,
+    let mut spec = Spec::new(config_json(stub), catalog_json());
+    spec.utility = utility_file.map(str::to_string);
+    for (k, v) in extra_env {
+        spec = spec.env(k, v);
     }
-}
-
-async fn post(gw: &str, path: &str, key: Option<&str>, body: &str) -> (u16, Value) {
-    let mut req = reqwest::Client::new()
-        .post(format!("{gw}{path}"))
-        .body(body.to_string());
-    if let Some(k) = key {
-        req = req.header("x-gateway-key", k);
-    }
-    let r = req.send().await.unwrap();
-    let s = r.status().as_u16();
-    (s, serde_json::from_str(&r.text().await.unwrap()).unwrap())
-}
-
-async fn models(gw: &str) -> Value {
-    let r = reqwest::Client::new()
-        .get(format!("{gw}/v1/models"))
-        .header("x-gateway-key", KEY)
-        .send()
-        .await
-        .unwrap();
-    serde_json::from_str(&r.text().await.unwrap()).unwrap()
+    start(spec).await
 }
 
 #[tokio::test]
@@ -323,9 +199,12 @@ async fn models_lists_utility_ids_with_their_limit_after_the_catalog() {
     assert_eq!(a["data"][0], b["data"][0]);
     assert_eq!(
         a["data"][2],
-        json!({"id": "claude-local/emb", "object": "model", "created": 0, "owned_by": "claude-local", "max_input_tokens": 512})
+        json!({"id": "claude-local/emb", "object": "model", "created": 0, "owned_by": "claude-local", "max_input_tokens": 512, "kind": "embedding"})
     );
     assert!(a["data"][3].get("max_input_tokens").is_none());
+    assert_eq!(a["data"][3]["kind"], "rerank");
+    // A catalog (chat) entry carries no kind and, without `nodeName`, no node.
+    assert!(a["data"][0].get("kind").is_none() && a["data"][0].get("node").is_none());
 }
 
 #[tokio::test]

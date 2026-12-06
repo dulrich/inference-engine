@@ -29,6 +29,44 @@ pub fn check(keys: &[String], headers: &HeaderMap) -> Result<(), String> {
     }
 }
 
+/// Who a request authenticated as. The connection source comes from the accepted socket's
+/// peer address (`app` attaches it), never from a header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller {
+    /// A local-client key (`gateway_keys`).
+    Local,
+    /// Peer `i`'s inbound key (`Settings::peers[i]`).
+    Peer(usize),
+}
+
+/// Classify by key and connection source (`loopback`: `None` = unknown, which accepts no peer
+/// key and a local key only where off-loopback local keys are allowed). A peer key is accepted
+/// only off loopback; a local key on loopback always and off loopback per the switch.
+pub fn classify(
+    settings: &crate::config::Settings,
+    peers: &crate::peers::Peers,
+    headers: &HeaderMap,
+    loopback: Option<bool>,
+) -> Result<Caller, String> {
+    let token = headers
+        .get(HEADER)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| format!("Missing auth token header: {HEADER}"))?;
+    if settings.gateway_keys.iter().any(|k| k == token) {
+        return if loopback == Some(true) || settings.local_key_off_loopback {
+            Ok(Caller::Local)
+        } else {
+            Err("This key is not accepted on a non-loopback connection.".into())
+        };
+    }
+    match peers.by_inbound_key(token) {
+        Some(i) if loopback == Some(false) => Ok(Caller::Peer(i)),
+        Some(_) => Err("A peer key is not accepted on a loopback connection.".into()),
+        None => Err("Invalid API key.".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

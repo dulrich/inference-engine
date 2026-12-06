@@ -77,7 +77,7 @@ const HOP_BY_HOP: [&str; 9] = [
     "content-length",
 ];
 
-fn relay_headers(src: &HeaderMap) -> HeaderMap {
+pub(crate) fn relay_headers(src: &HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (k, v) in src {
         if !HOP_BY_HOP.contains(&k.as_str()) && k.as_str() != "host" {
@@ -96,7 +96,7 @@ fn io_err(e: reqwest::Error) -> io::Error {
     io::Error::new(kind, e.to_string())
 }
 
-fn failure(e: reqwest::Error) -> UpstreamFailure {
+pub(crate) fn failure(e: reqwest::Error) -> UpstreamFailure {
     UpstreamFailure {
         timeout: e.is_timeout(),
         message: format!("Failed to reach upstream provider: {e}"),
@@ -111,6 +111,8 @@ pub(crate) fn upstream_url(c: &Candidate, route: Route) -> Option<String> {
         format!("{base}/v1")
     };
     Some(match (c.leg, route) {
+        // A peer router serves the same route path this router does.
+        (Leg::Peer, r) => format!("{v1}{}", r.path().trim_start_matches("/v1")),
         (_, Route::Systemone) => format!("{base}/systemone"),
         // Utility legs: the local OpenAI-kind provider's base already ends in `/v1`.
         (_, Route::Embeddings) => format!("{base}/embeddings"),
@@ -198,6 +200,12 @@ pub(crate) fn upstream_headers(
             copy(&mut h, "user-agent");
         }
     }
+    if c.leg == Leg::Peer {
+        h.insert(
+            HeaderName::from_static(crate::peers::HOP_HEADER),
+            HeaderValue::from_static("1"),
+        );
+    }
     match (&p.apikey, p.credential) {
         (None, Credential::CallerOauthPassthrough) if c.leg == Leg::Anthropic => {
             if let Some(key) = fwd(inbound, "x-api-key") {
@@ -211,7 +219,7 @@ pub(crate) fn upstream_headers(
                 return Err(attempt(p, NO_CALLER_CRED_STAGE, 401, NO_CALLER_CRED.into()));
             }
         }
-        (Some(key), Credential::UpstreamGateway) if c.leg == Leg::Anthropic => {
+        (Some(key), Credential::UpstreamGateway) if matches!(c.leg, Leg::Anthropic | Leg::Peer) => {
             // Router chaining: the gateway key alone; the caller's `authorization`, `x-api-key`
             // and `x-gateway-key` are never copied (the header set is built from scratch).
             h.insert(auth::HEADER, config_value(p, "credential", key)?);
@@ -281,7 +289,10 @@ pub(crate) fn prepare(
     })
 }
 
-async fn send_once(st: &AppState, p: &Prepared) -> Result<reqwest::Response, reqwest::Error> {
+pub(crate) async fn send_once(
+    st: &AppState,
+    p: &Prepared,
+) -> Result<reqwest::Response, reqwest::Error> {
     st.client
         .post(&p.url)
         .headers(p.headers.clone())

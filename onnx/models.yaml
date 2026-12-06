@@ -34,7 +34,9 @@
 #                                         row here when the first consumer lands.
 #   hsc-turn-state    a fleet hook        a sibling repo's classifier hook (POST /v1/classify);
 #                                         the alias is stored as the outbox `turn.classified`
-#                                         event's `classifier` field.
+#                                         event's `classifier` field. du-host-c serves this
+#                                         alias from the identical bundle through its own node
+#                                         registry (same alias, type and bundle path).
 #
 # ── Runtime types ─────────────────────────────────────────────────────────────────────────────
 #

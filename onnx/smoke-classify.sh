@@ -122,7 +122,23 @@ tmp=$(mktemp) || {
 }
 trap 'rm -f "$tmp"' EXIT
 check_wrong_type /v1/extract "$(jq -n --arg m "$MODEL" '{model: $m, texts: ["hello"], schema: {entities: ["person"]}}')" seqcls
-check_wrong_type /v1/classify "$(jq -n --arg m "$EXTRACT_MODEL" '{model: $m, texts: ["hello"]}')" gliner2
+
+# The classifier-on-extract check needs a gliner2 model in the node's registry. Ask the service
+# itself (the `type` it reports per alias in /health) so a registry that has none (a classifier-
+# only node) is told apart from a mistyped --extract-model: no extract model at all -> skip with
+# a printed reason; extract models present but --extract-model not among them -> FAIL.
+if ! echo "$health_json" | jq -e '.models | type == "object"' >/dev/null 2>&1; then
+	bad "cannot list the registry's extract models: /health has no models object, so the classify-on-extract check can be neither run nor skipped"
+else
+	extract_aliases=$(echo "$health_json" | jq -c '[.models | to_entries[] | select(.value.type == "gliner2") | .key]')
+	if [ "$extract_aliases" = "[]" ]; then
+		note "SKIP: /v1/classify with an extract (gliner2) model -> 400 wrong_model_type. This node's registry holds no extract-type model (/health reports none), so there is nothing to send; all other checks still ran."
+	elif echo "$extract_aliases" | jq -e --arg m "$EXTRACT_MODEL" 'index($m) != null' >/dev/null 2>&1; then
+		check_wrong_type /v1/classify "$(jq -n --arg m "$EXTRACT_MODEL" '{model: $m, texts: ["hello"]}')" gliner2
+	else
+		bad "--extract-model '$EXTRACT_MODEL' is not an extract model in this registry (extract models per /health: $extract_aliases)"
+	fi
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then

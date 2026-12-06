@@ -4,6 +4,8 @@ All notable changes to the inference-engine `onnx` component, released as `onnx-
 
 ## Unreleased
 
+- `smoke-classify.sh` reads the service's own `/health` model types for the classifier-on-extract check: a registry with no extract model skips it with a printed reason, and a `--extract-model` that is not among a registry's extract models fails (classifier-only nodes now pass without a blind skip).
+- A per-node registry directory holds node-specific registries (stripped from publication); `models.yaml` stays the registry of record.
 - The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
 
 ## 0.1.0 — 2026-11-10

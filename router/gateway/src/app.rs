@@ -232,7 +232,7 @@ pub enum Outcome {
     Deadline,
 }
 
-/// The generation serve (README/AGENTS "Generations"): serve on every inherited socket (or
+/// The generation serve (`router/AGENTS.md` "Host generations (`install.sh`)"): serve on every inherited socket (or
 /// bind `host:port` as `serve_until` does when there are none), declare readiness, and run
 /// until SIGTERM/SIGINT (`shutdown`, unchanged drain) or a SIGUSR1 retire: every accept loop
 /// ends (idle keep-alive connections close, a busy one after its in-flight response), the

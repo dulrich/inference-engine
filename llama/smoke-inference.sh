@@ -627,7 +627,7 @@ fi
 
 # ── 1. /health ───────────────────────────────────────────────────────────────────────────────
 # llama-swap's /health is not JSON: it is a text/plain 200 whose body is the literal "OK". Probe
-# the body per AGENTS.md:62 ("probe by response body, never status code") rather than trusting
+# the body (root AGENTS.md Quirks, "A healthy service has told you nothing") rather than trusting
 # the status alone — status is kept as an additional condition, not the sole one.
 note "checking GET /health ..."
 health_code=$(curl -s -o "$SMOKE_TMPDIR/crucible-smoke-health.json" -w '%{http_code}' --max-time 10 "$URL/health") || health_code="000"

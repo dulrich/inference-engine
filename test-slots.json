@@ -3,8 +3,8 @@
   "ANTHROPIC_CHEAP": "claude-haiku-5-5",
   "CODEX_SIDECAR_CHEAP": "gpt-6-luna",
   "LOCAL_SMALL": "nemotron-4b",
-  "LOCAL_EFFORT": "qwen38-27b-iq3s",
-  "LOCAL_VISION": "gemma-4-12b-qat",
+  "LOCAL_EFFORT": "qwen4-35b-a3b-iq2xxs-kvq8",
+  "LOCAL_VISION": "qwen4-35b-a3b-iq2xxs-kvq8",
   "LOCAL_BLUEBOX_CHAT": "lfm3-1.7b-qadq4-kvf16",
   "OPENROUTER_ADD_PROBE": "@preset/gpt-6-luna"
 }

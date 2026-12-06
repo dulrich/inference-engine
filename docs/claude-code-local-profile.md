@@ -2,6 +2,10 @@
 
 Plan: the `capability-surfacing-and-local-agent-endpoints` plan WP-4. All behavior below was observed live on 2026-08-24 against llama.cpp b10534 / llama-swap v243 (image `b10534-swap243`) with **Claude Code 2.1.243** in headless (`claude -p`, `query_source: "sdk"`) mode. Nothing here is assumed from docs; every claim was probed by response body or captured off the wire with a local sink.
 
+## Current local model (2026-12-06)
+
+The local Claude Code model is Qwen4-35B-A3B, routed as `claude-local/qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3); the findings below predate it and name the models of their time. Its effort levels map through the router catalog row: `low` and `medium` to `reasoning_effort: low`, `high` to `high`, `xhigh` and `max` to `xhigh`, and thinking disabled to `enable_thinking: false` (the template refuses `medium` and `max`). Inkling 2 Mini (`inkling-2-mini-q2kxl-kvq8`) is no longer a picker row and stays reachable by id.
+
 ## Verdict
 
 - **Exit (a) — works end-to-end**: a real Claude Code session completed a multi-tool task (Write → Bash → Write, 4 turns, correct FizzBuzz output) against **`qwen36-a3b`** through `http://127.0.0.1:4811`, with llama.cpp prompt caching engaged (`cache_read_input_tokens` ≈ 18k on turns 2+ of a ~19.8k-token agent prompt — turn latency after the first is seconds, not minutes).

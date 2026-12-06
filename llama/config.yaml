@@ -97,8 +97,19 @@
 #                                            remove+new-alias path (nemotron-4b precedent).
 #   inkling-2-mini-q2kxl-kvq8   router claude-local   NEW 2026-12-04 (plans/fork-serve-trio.md
 #                                                     WP-2): a routed `claude-local.models[]` id in
-#                                                     router/catalog/catalog.json with a Claude
-#                                                     Code picker row (`cc`); fork-only.
+#                                                     router/catalog/catalog.json; fork-only.
+#                                                     No Claude Code picker row since 2026-12-06
+#                                                     (`consumers: []`, plans/qwen4-serve-retire-
+#                                                     gemma.md WP-3); still a routed id.
+#   qwen4-35b-a3b-iq2xxs-kvq8   router claude-local   NEW 2026-12-06 (plans/qwen4-serve-retire-
+#                               Open WebUI            gemma.md WP-3): router/catalog/catalog.json
+#                                                     `claude-local.models[]` with
+#                                                     `consumers: ["cc", "openwebui"]` (the Claude
+#                                                     Code picker row and Open WebUI).
+#                               crucible-datapad      PENDING WP-4: crucible-datapad
+#                                                     `DEFAULT_LLM_MODEL` moves to this alias.
+#                               fleet-tools       PENDING WP-5: `EXTRACT_VISION_MODEL` of the
+#                                                     parked `owui-tools` service moves to it.
 #   bge-small         news-ingestion      Postgres `PRIMARY KEY (event_id, model)` in the
 #                                         `crisis24_enrich` schema. The wire alias and the
 #                                         stored id DIFFER on purpose: `bge-small` on the wire,
@@ -714,6 +725,63 @@ models:
       --spec-type draft-mtp
       -fa on
       -c 262144
+      --jinja
+    ttl: 1800
+    checkEndpoint: /health
+
+  # ── Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF, UD-IQ2_XXS + BF16 projector), the local Claude
+  # Code model and the vision replacement for gemma-4-12b-qat (plans/qwen4-serve-retire-gemma.md
+  # WP-3). Vulkan b13002 (`qwen4exp`). Recipe from the plan's fit spike: all layers on GPU except
+  # the per-layer token embedding (`-ot 'per_layer_token_embd\.weight=CPU'`, read through mmap —
+  # never `--load-mode none` on this architecture, the PLE quirk in llama/AGENTS.md), q8_0 K/V at
+  # 131072, projector on the GPU, `--image-min-tokens 1024`. No MTP, no reasoning flag: the model
+  # thinks by default and the request turns it off (`reasoning_effort: "none"` or
+  # `chat_template_kwargs.enable_thinking: false`); its template refuses effort `medium` and
+  # `max`, so the router catalog row maps those onto `low` and `xhigh`. Fit: see `q4_retrieval`.
+  Qwen4-35B-A3B-UD-IQ2_XXS:
+    name: "Qwen4 35B A3B (UD-IQ2_XXS)"
+    aliases:
+      - qwen4-35b-a3b-iq2xxs-kvq8
+    metadata:
+      context_length: 131072
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "UD-IQ2_XXS"
+        kv_cache_type: "q8_0"
+        flash_attention: true
+        mtp: false
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repetition_penalty: 1.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
+      --mmproj /models/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf
+      --image-min-tokens 1024
+      -ot 'per_layer_token_embd\.weight=CPU'
+      -lm mmap
+      -c 131072
+      -ctk q8_0 -ctv q8_0
+      -fa on
+      -np 1
       --jinja
     ttl: 1800
     checkEndpoint: /health
@@ -1693,6 +1761,7 @@ matrix:
     q27med: Qwen3.8-27B-UD-IQ3_S-reasoning-medium
     q27high: Qwen3.8-27B-UD-IQ3_S-reasoning-high
     ink: Inkling-2-Mini-UD-Q2_K_XL
+    q4: Qwen4-35B-A3B-UD-IQ2_XXS
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
@@ -1723,3 +1792,8 @@ matrix:
     # 196,986 prompt tokens, min free 941 MiB ≥ 512. With --mmproj loaded it read 125 MiB (fail):
     # vision is not served (the image probe itself answered correctly).
     ink: "ink"
+    # Headless fit gate 2026-12-06 (Vulkan b13002, -c 131072, q8_0 KV, -fa on, per-layer token
+    # embedding on CPU via mmap, mmproj on the GPU, no MTP; bge-m3 + reranker + bge-small
+    # resident, 21 image requests around the deep one): deepest request 124,504 prompt tokens,
+    # min free 600 MiB ≥ 512.
+    q4_retrieval: "q4 & m3 & rr & sm"

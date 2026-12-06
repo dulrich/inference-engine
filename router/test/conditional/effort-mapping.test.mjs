@@ -1,8 +1,9 @@
 // CONDITIONAL — lives in router/test/conditional/, outside the per-commit
-// `bun test router/test/*.test.mjs` glob, because every probe loads the Qwen3.8 27B on the GPU
-// tier (plans/test-qwen-load-minimization.md). Trigger surface (router/AGENTS.md "Gates" trigger
-// table): `router/gateway/src/local_leg.rs` effort handling; `effortKwargs` in router/catalog/catalog.json;
-// Qwen3.8 template/recipe changes in llama/config.yaml; this file. Run with EFFORT_MAPPING_LOCAL=1;
+// `bun test router/test/*.test.mjs` glob, because every probe loads the LOCAL_EFFORT slot's model
+// on the GPU tier (plans/test-qwen-load-minimization.md). Trigger surface (router/AGENTS.md "Gates"
+// trigger table): `router/gateway/src/local_leg.rs` effort handling; `effortKwargs` in
+// router/catalog/catalog.json; the LOCAL_EFFORT slot model's template or recipe changes in
+// llama/config.yaml; this file. Run with EFFORT_MAPPING_LOCAL=1;
 // without it the file registers one failing test naming the variable (never skip).
 //
 // effort-mapping.test.mjs — black-box, render-level gate for patch 0007 (+ 0009): the client's
@@ -17,7 +18,7 @@
 //
 // The oracle. Every probe is ONE pinned short body (`system:"Be brief."`, user `"Say hi."`,
 // `max_tokens:1`), so nothing generates beyond one token and the whole file runs in seconds.
-// The Qwen3.8 chat template renders a different prompt per `chat_template_kwargs`, so the
+// The slot model's chat template renders a different prompt per `chat_template_kwargs`, so the
 // PROMPT TOKEN COUNT is a fingerprint of which kwargs reached the template. For each row the
 // router's occupancy (`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`,
 // absent columns = 0 — the usage-projection contract in
@@ -26,18 +27,27 @@
 // measured in the same run; no count is hardcoded.
 //
 // Coverage (the six-row `effortKwargs` map of the LOCAL_EFFORT slot's catalog row plus the no-op):
-//   - low, medium, high (→ medium since 0009), xhigh, max (→ xhigh), thinking disabled
-//     (→ enable_thinking:false): router occupancy == upstream prompt_tokens for the expected kwargs.
+//   - low, medium, high, xhigh, max, thinking disabled: router occupancy == upstream prompt_tokens
+//     for the kwargs the slot's catalog row maps that level to.
 //   - an unknown effort value: the router forwards nothing (no-op invariant), so occupancy ==
 //     upstream with NO kwargs — and the upstream-direct negative control proves forwarding it
-//     would have mattered: llama 500s with `Jinja Exception: Unexpected reasoning effort`.
-//   - upstream low / medium / absent are pairwise distinct, so the oracle can tell those rows apart.
+//     would have mattered: llama refuses the unknown level with an error status and an error body
+//     (the template raises; the status and message are whatever the slot model's template gives).
+//   - the template renders pairwise-distinct prompt TEXT for the row's distinct mapped kwargs
+//     (upstream `apply-template`), so every mapped row means something different to the model; the
+//     token counts of those renders and of absent kwargs are logged beside it, not asserted.
 //   - the LOCAL_EFFORT slot's catalog row exists and has the shape these cases need (keys a superset of
 //     low, medium, high, xhigh, max, disabled; each value a non-empty plain object); every case below
 //     reads its expected kwargs from that row, so the row's contents are operator data, never pinned here.
-// Limit: xhigh (and max → xhigh) is the template DEFAULT, so it renders identically to absent
-// kwargs — this oracle cannot tell a delivered xhigh from a dropped one. Forwarding identity for
-// those two rows is owned by the crate tests in router/gateway/tests/local_leg.rs
+// Limit (measured 2026-12-06 on the Qwen4-35B-A3B slot, plans/qwen4-serve-retire-gemma.md WP-3;
+// user decision the same day): the occupancy oracle is a token COUNT. On this template the renders
+// differ by one word ("Reasoning effort is set to low|high|xhigh|off"), and low, high and absent
+// kwargs (the template default is high) come to the same count (33) while xhigh and
+// enable_thinking:false come to another (34). The per-level cases below therefore prove delivery
+// only across those two count classes: a dropped or swapped mapping inside one class is invisible
+// here. (On the former Qwen3.8 slot, xhigh was the template default and rendered identically to
+// absent.) Forwarding identity per level, xhigh and max included, is owned by the crate tests in
+// router/gateway/tests/local_leg.rs
 // (`uses_the_exact_xhigh_and_max_rows_when_the_model_declares_them`,
 // `derives_max_and_xhigh_as_their_own_levels_case_and_whitespace_insensitively`) (audit M2).
 // Whether the model actually FOLLOWS the ladder (medium thinks longer than low) is not gated: the
@@ -55,7 +65,7 @@
 //      LLAMA_UPSTREAM_URL (default http://127.0.0.1:4811 — the host port of the llama container),
 //      TEST_SLOT_LOCAL_EFFORT (optional; the model is the LOCAL_EFFORT slot of test-slots.json, which
 //      must carry an effortKwargs row),
-//      EFFORT_MAPPING_LOCAL (must be "1": this file loads the 27B).
+//      EFFORT_MAPPING_LOCAL (must be "1": this file loads the slot's model on the GPU).
 
 import { call } from "../gateway-client.mjs";
 import { testSlot } from "../../../scripts/lib/test-slots.mjs";
@@ -92,8 +102,8 @@ const ROUTER_MODEL = `claude-local/${UPSTREAM_MODEL}`;
 // tests are registered through `reg`, which is a no-op in that case.
 const reg = OPT_IN ? test : () => {};
 if (!OPT_IN) {
-  test("local effort mapping loads the 27B and did not run", () => {
-    assert.fail("not run — set EFFORT_MAPPING_LOCAL=1 (loads the Qwen3.8 27B on the GPU tier)");
+  test("local effort mapping loads the LOCAL_EFFORT model and did not run", () => {
+    assert.fail("not run — set EFFORT_MAPPING_LOCAL=1 (loads the LOCAL_EFFORT slot's model on the GPU tier)");
   });
 }
 
@@ -134,6 +144,19 @@ function upstreamCall(kwargs) {
     messages: [{ role: "system", content: SYSTEM }, { role: "user", content: USER }],
     ...(kwargs ? { chat_template_kwargs: kwargs } : {}),
   }, "llama upstream");
+}
+
+// The template's own render of the pinned body for one kwargs object (llama-swap's per-model
+// passthrough to llama-server `apply-template`): the prompt TEXT, no generation.
+async function upstreamRender(kwargs) {
+  const r = await post(`${UPSTREAM_URL}/upstream/${UPSTREAM_MODEL}/apply-template`, { "content-type": "application/json" }, {
+    messages: [{ role: "system", content: SYSTEM }, { role: "user", content: USER }],
+    ...(kwargs ? { chat_template_kwargs: kwargs } : {}),
+  }, "llama upstream apply-template");
+  assert.equal(r.status, 200, `apply-template ${JSON.stringify(kwargs ?? null)}: expected 200, got ${r.status}: ${r.text.slice(0, 400)}`);
+  assert.ok(typeof r.json?.prompt === "string" && r.json.prompt.length > 0,
+    `apply-template ${JSON.stringify(kwargs ?? null)}: no prompt string: ${r.text.slice(0, 400)}`);
+  return r.json.prompt;
 }
 
 function upstreamNativeCall(kwargs) {
@@ -190,7 +213,7 @@ reg("catalog: the LOCAL_EFFORT slot's effortKwargs row exists and has the shape 
   }
 });
 
-// Warm-up (unmeasured): load the slot's model before any measured case, so the 27B's cold
+// Warm-up (unmeasured): load the slot's model before any measured case, so its cold
 // llama-swap spawn never lands inside a measured case's default 5000 ms budget (3 of 10 cases
 // timed out cold on 2026-11-10). It is a TEST, not a before() hook: bun's node:test hooks ignore a
 // timeout option and die at 5000 ms (measured, bun 1.4.4). One upstream call loads the model; one
@@ -202,20 +225,33 @@ reg("warm-up: the LOCAL_EFFORT model is loaded upstream and reachable through th
     await routerOccupancy({}, "warm-up");
   });
 
-reg("upstream control: an unknown reasoning_effort is a 500 Jinja exception at llama", async () => {
+// The slot model's template refuses an unknown level; which 4xx/5xx and which message is that
+// template's business (Qwen3.8 and Qwen4 both 500 with a Jinja exception today), so the control
+// asserts the response CLASS: an error status and a JSON error object, never a success body.
+reg("upstream control: an unknown reasoning_effort is refused at llama (error status, error body)", async () => {
   const r = await upstreamCall({ reasoning_effort: BOGUS });
-  assert.equal(r.status, 500, `upstream bogus effort: expected 500, got ${r.status}: ${r.text.slice(0, 400)}`);
-  assert.match(r.text, /Jinja Exception: Unexpected reasoning effort/,
-    `upstream bogus effort: 500 body lacks the Jinja exception: ${r.text.slice(0, 400)}`);
+  console.log(`[effort] bogus upstream: status=${r.status} ${r.text.slice(0, 200).replace(/\s+/g, " ")}`);
+  assert.ok(r.status >= 400 && r.status < 600, `upstream bogus effort: expected a 4xx/5xx refusal, got ${r.status}: ${r.text.slice(0, 400)}`);
+  assert.ok(r.json && typeof r.json.error === "object" && r.json.error !== null && !r.json.choices,
+    `upstream bogus effort: the refusal carries no error object: ${r.text.slice(0, 400)}`);
 });
 
-reg("upstream control: low, medium and absent kwargs render pairwise-distinct prompts", async () => {
-  const low = await upstreamPromptTokens(ROW.low);
-  const medium = await upstreamPromptTokens(ROW.medium);
-  const absent = await upstreamPromptTokens(undefined);
-  console.log(`[effort] oracle=native upstream occupancy low=${low} medium=${medium} absent=${absent}`);
-  assert.equal(new Set([low, medium, absent]).size, 3,
-    `upstream low/medium/absent are not pairwise distinct (${low}/${medium}/${absent}); the render oracle cannot separate them`);
+// The row's distinct mapped kwargs must each mean something different to the template: their
+// rendered prompt TEXT is pairwise distinct. Token counts need not be (header "Limit"), so the
+// counts, and which mapped value absent kwargs render like (the template default), are logged for
+// the reader and not asserted.
+reg("upstream control: the row's distinct mapped kwargs render pairwise-distinct prompt text", async () => {
+  const distinct = [...new Map(LEVELS.map((l) => [JSON.stringify(ROW[l]), ROW[l]])).values()];
+  const renders = [];
+  for (const kw of distinct) renders.push([JSON.stringify(kw), await upstreamRender(kw), await upstreamPromptTokens(kw)]);
+  const absentText = await upstreamRender(undefined);
+  const absentCount = await upstreamPromptTokens(undefined);
+  const sameAsAbsent = renders.filter(([, text]) => text === absentText).map(([k]) => k);
+  console.log(`[effort] oracle=native upstream occupancy ${renders.map(([k, , n]) => `${k}=${n}`).join(" ")} absent=${absentCount}`);
+  console.log(`[effort] render text: ${renders.length} distinct mapped kwargs; absent renders like ${sameAsAbsent.join(", ") || "none of them"}`);
+  assert.equal(new Set(renders.map(([, text]) => text)).size, renders.length,
+    `the template renders the same prompt text for two distinct mapped kwargs (${JSON.stringify(renders.map(([k]) => k))}); `
+    + "a row that maps two levels to kwargs the template cannot tell apart is a catalog or template defect");
 });
 
 for (const level of ["low", "medium", "high", "xhigh", "max"]) {

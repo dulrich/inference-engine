@@ -4,6 +4,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 
 ## Unreleased
 
+- New alias `qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3): Qwen4-35B-A3B UD-IQ2_XXS on Vulkan with the BF16 vision projector on the GPU, `-c 131072`, q8_0 KV, `-fa on`, `--image-min-tokens 1024`, the per-layer token embedding on CPU through mmap, no MTP. It is resident beside `bge-m3`, `bge-reranker-v2` and `bge-small` in the new set `q4_retrieval`, admitted by the headless fit gate on 2026-12-06: deepest request 124,504 prompt tokens with 21 image requests around it, minimum free VRAM 600 MiB against the 512 MiB floor.
 - llama.cpp pin moves from b10534 to b13002 (plan `qwen4-serve-retire-gemma`), one Vulkan engine for every llama-swap model; the served tag becomes `crucible-llamacpp-vulkan:b13002-swap243-fork86452073ae80`. Embeddings do not move: against b10534, `bge-m3` agrees to a minimum same-text cosine of 0.9999 and `bge-small` to 1.0000, with identical top-10 results (indicative, one run of 200 samples).
 
 ## 0.2.0 — 2026-12-05

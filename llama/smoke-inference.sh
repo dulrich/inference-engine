@@ -404,19 +404,15 @@ else
 fi
 
 # ── 6. /v1/chat/completions (one check per configured chat model) ──────────────────────────
-# The `chat` group in config.yaml is swap:true/exclusive:true, so the FIRST request below
-# evicts the retrieval group (and any other chat model) and cold-spawns its own llama-server
-# child — expect this to be slower than the retrieval checks above, hence the longer timeout.
-# max_tokens is >=128 deliberately: gemma-4's chat template is a reasoning template, and a
-# reasoning model spends its early completion tokens on `reasoning_content` before it ever
-# emits `content` — a smaller budget (16 was the value that first exposed this at cutover)
-# yields an empty `content` and a false FAIL even though the model answered correctly. Only
-# `content` is asserted non-empty here; `reasoning_content` (if present) is not inspected.
-# gemma-4-12b → gemma-4-12b-qat 2026-08-25: the non-QAT alias was removed from serving
-# (plans/mtp-serving-rollout.md WP-2); the QAT entry is its chat+vision+MTP replacement.
-# The second chat model is the LOCAL_SMALL slot (test-slots.json; $TEST_SLOT_LOCAL_SMALL overrides one run).
-# The first is the LOCAL_VISION slot (the gemma QAT chat+vision alias; a slot since it became a
-# routed catalog id, plan fork-serve-trio WP-2).
+# The two chat aliases come from test-slots.json: the LOCAL_VISION slot (a chat+vision model) and
+# the LOCAL_SMALL slot ($TEST_SLOT_<NAME> overrides one run). Residency follows the `matrix:` sets
+# in config.yaml: a chat request moves residency to a set that contains that model, keeping the
+# retrieval models resident where the set has them, and may cold-spawn the model's llama-server
+# child — expect it to be slower than the retrieval checks above, hence the longer timeout.
+# max_tokens is >=128 deliberately: a model that thinks by default spends its early completion
+# tokens on `reasoning_content` before it emits `content`, so a small budget (16 was the value
+# that first exposed this) yields an empty `content` and a false FAIL even though the model
+# answered. Only `content` is asserted non-empty here; `reasoning_content` is not inspected.
 local_vision=$(test_slot LOCAL_VISION) || exit 2
 local_small=$(test_slot LOCAL_SMALL) || exit 2
 CHAT_ALIASES="$local_vision $local_small"

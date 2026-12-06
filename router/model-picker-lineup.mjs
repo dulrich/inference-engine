@@ -128,6 +128,10 @@ const FAMILIES = [
   // persona's own default level.
   { kind: "prefix", id: "qwen38-27b-iq3s", family: "Qwen3.8 27B", defaultEffort: "default" },
   { kind: "exact", id: "nemotron-4b", family: "Nemotron 4B" },
+  // The local Claude Code model (plans/qwen4-serve-retire-gemma.md WP-3). One unsuffixed id: the
+  // effort comes from the harness per request (router/catalog/catalog.json `effortKwargs`), not
+  // from the id, so the row carries no `defaultEffort`, like the other exact rows.
+  { kind: "exact", id: "qwen4-35b-a3b-iq2xxs-kvq8", family: "Qwen4 35B A3B" },
 ];
 
 function die(message, code = 2) {

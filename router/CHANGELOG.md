@@ -2,6 +2,10 @@
 
 All notable changes to the inference-engine `router` component, released as `router-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
+## Unreleased
+
+- The local leg no longer relays `output_config.effort` to a local model (plan `qwen4-serve-retire-gemma` WP-1): effort reaches it only through the catalog row's `effortKwargs`. An `output_config` left empty is dropped; its other keys and `thinking` are forwarded unchanged.
+
 ## 0.2.0 — 2026-12-06
 
 - Federation (plan `inference-federation`): a router may list `peers` in its config and relay a model id it does not serve itself to the peer that does. Peer lists are polled every 15 s and treated as stale after 60 s; a peer that is down, stale or over its cap is skipped cleanly. New optional config keys: `nodeName`, `peers`, `peerConcurrencyCap`, `localKeyOffLoopback` (default `true`).

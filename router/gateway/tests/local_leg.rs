@@ -158,13 +158,13 @@ fn merges_the_mapped_kwargs_for_each_level() {
 
 #[test]
 fn leaves_the_rest_of_the_body_including_the_model_id_untouched() {
-    let b = effort(
-        &four_rows(),
+    let b = transform_body(
         json!({"model": M, "max_tokens": 9, "output_config": {"effort": "low"}}),
+        &ctx(Route::Messages, false),
     );
     assert_eq!(b["model"], M);
     assert_eq!(b["max_tokens"], 9);
-    assert_eq!(b["output_config"], json!({"effort": "low"}));
+    assert!(b.get("output_config").is_none());
 }
 
 #[test]
@@ -429,6 +429,63 @@ fn count_tokens_gets_merge_and_effort_but_not_the_clamp() {
         json!({"enable_thinking": false})
     );
     assert_eq!(out["messages"].as_array().unwrap().len(), 1);
+}
+
+// ---- output_config.effort removal -----------------------------------------------------------
+
+const ROUTES: [Route; 2] = [Route::Messages, Route::CountTokens];
+
+fn no_row_ctx(route: Route) -> LocalLegContext {
+    let mut c = ctx(route, false);
+    let mut p = (*c.provider).clone();
+    p.effort_kwargs = EffortKwargs::new();
+    c.provider = Arc::new(p);
+    c
+}
+
+#[test]
+fn effort_with_a_mapped_row_merges_kwargs_and_drops_the_field() {
+    for r in ROUTES {
+        let out = transform_body(eff("low"), &ctx(r, false));
+        assert_eq!(
+            out["chat_template_kwargs"],
+            json!({"reasoning_effort": "low"})
+        );
+        assert!(out.get("output_config").is_none(), "{r:?}");
+    }
+}
+
+#[test]
+fn effort_without_a_row_still_drops_the_field() {
+    for r in ROUTES {
+        let out = transform_body(eff("high"), &no_row_ctx(r));
+        assert!(out.get("chat_template_kwargs").is_none(), "{r:?}");
+        assert!(out.get("output_config").is_none(), "{r:?}");
+    }
+}
+
+#[test]
+fn an_unknown_effort_level_adds_no_kwargs_and_drops_the_field() {
+    for r in ROUTES {
+        let out = transform_body(eff("ludicrous"), &ctx(r, false));
+        assert!(out.get("chat_template_kwargs").is_none(), "{r:?}");
+        assert!(out.get("output_config").is_none(), "{r:?}");
+    }
+}
+
+#[test]
+fn other_output_config_keys_survive_and_thinking_is_forwarded() {
+    for r in ROUTES {
+        let thinking = json!({"type": "enabled", "budget_tokens": 1024});
+        let b = json!({"thinking": thinking, "output_config": {"effort": "high", "format": {"type": "json"}}});
+        let out = transform_body(b, &ctx(r, false));
+        assert_eq!(
+            out["output_config"],
+            json!({"format": {"type": "json"}}),
+            "{r:?}"
+        );
+        assert_eq!(out["thinking"], thinking, "{r:?}");
+    }
 }
 
 // ---- keepalive -------------------------------------------------------------------------------

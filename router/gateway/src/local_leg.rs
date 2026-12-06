@@ -39,6 +39,7 @@ pub fn transform_body(mut body: Value, ctx: &LocalLegContext) -> Value {
     }
     merge_system_messages(&mut body);
     apply_effort_kwargs(&mut body, &ctx.provider.effort_kwargs, &ctx.model);
+    strip_output_config_effort(&mut body);
     if ctx.route == Route::Messages {
         apply_max_tokens_clamp(&mut body, &ctx.provider.max_output_tokens, &ctx.model);
     }
@@ -237,6 +238,28 @@ pub fn apply_effort_kwargs(body: &mut Value, effort_kwargs: &EffortKwargs, model
     };
     let merged = merge_kwargs(row, body.get("chat_template_kwargs"));
     body["chat_template_kwargs"] = merged;
+}
+
+/// Removes `output_config.effort` from the relayed body, after the level was derived and the
+/// row merged: the catalog's `effortKwargs` row is the only effort surface that reaches a local
+/// model (b13002 and the HIP fork act on the raw field). An `output_config` left empty is
+/// dropped; other keys and a non-object `output_config` are forwarded unchanged.
+pub fn strip_output_config_effort(body: &mut Value) {
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    let emptied = match obj.get_mut("output_config") {
+        Some(Value::Object(oc)) => {
+            if oc.remove("effort").is_none() {
+                return;
+            }
+            oc.is_empty()
+        }
+        _ => return,
+    };
+    if emptied {
+        obj.remove("output_config");
+    }
 }
 
 // ---- max-tokens clamp (0010) ------------------------------------------------------------

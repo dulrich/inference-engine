@@ -54,3 +54,7 @@ Two independent RAM sweeps bound how much host memory an on-disk-PLE model like 
 ## 4. The GenerelSchwerz fork's recipe — what applies here
 
 The GenerelSchwerz llama.cpp fork's "16GB-VRAM-Setup" wiki (external reference, `the `moe-offload-load-mode-and-qwen4exp-fit-math` plan) recommends `--moe-expert-cache-size` / `--load-mode none` / `--cache-ram 0` together. Only the load-mode half applies on this fleet: `--moe-expert-cache-size` and `--cache-ram` are CUDA-only, and production serving here is Vulkan by fleet policy (the root contract's "Quirks": production stays Vulkan, the Mesa version in the base image is load-bearing). `--load-mode none` alone is exactly topic 1's rule — this fleet already independently measured and adopted the flag that transfers, and left out the two that don't.
+
+## Open leads
+
+- **Fill the GPU for offloaded MoE** — Vulkan with CPU expert offload runs 68–78% busy at 94–135 W vs HIP 95–98% at ~200–217 W (`docs/dedicated-card-250k-bakeoff.md` utilisation table); investigate the Vulkan stall path.

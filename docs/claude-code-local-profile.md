@@ -1,19 +1,21 @@
-# Claude Code on local models via `:4811` — live-verified profile and wire findings
+# Claude Code on local models via `:4811` (historical, pre-router) — live-verified profile and wire findings
 
 Plan: the `capability-surfacing-and-local-agent-endpoints` plan WP-4. All behavior below was observed live on 2026-08-24 against llama.cpp b10534 / llama-swap v243 (image `b10534-swap243`) with **Claude Code 2.1.243** in headless (`claude -p`, `query_source: "sdk"`) mode. Nothing here is assumed from docs; every claim was probed by response body or captured off the wire with a local sink.
 
 ## Current local model (2026-12-06)
 
-The local Claude Code model is Qwen4-35B-A3B, routed as `claude-local/qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3); the findings below predate it and name the models of their time. The Qwen3.6 and Qwen3.8 aliases they name (`qwen36-a3b`, `qwen38-27b-iq3s` and its effort ids) were retired from serving on 2026-12-06 (WP-6 of the same plan); they are history, not served or routed ids. Its effort levels map through the router catalog row: `low` and `medium` to `reasoning_effort: low`, `high` to `high`, `xhigh` and `max` to `xhigh`, and thinking disabled to `enable_thinking: false` (the template refuses `medium` and `max`). Inkling 2 Mini (`inkling-2-mini-q2kxl-kvq8`) is no longer a picker row and stays reachable by id.
+The local Claude Code model is Qwen4-35B-A3B, routed as `claude-local/qwen4-35b-a3b-iq2xxs-kvq8` (plan `qwen4-serve-retire-gemma` WP-3); the findings below predate it and name the models of their time. The Qwen3.6 and Qwen3.8 aliases they name (`qwen36-a3b`, `qwen38-27b-iq3s` and its effort ids) were retired from serving on 2026-12-06 (WP-6 of the same plan); they are history, not served or routed ids. Its effort levels map through the router catalog row: `low` and `medium` to `reasoning_effort: low`, `high` to `high`, `xhigh` and `max` to `xhigh`, and thinking disabled to `enable_thinking: false` (the template refuses `medium` and `max`). Inkling 2 Mini (`inkling-2-mini-q2kxl-kvq8`) is no longer a picker row and stays reachable by id. Clients now use the node's router front door `127.0.0.1:4813`, not raw `:4811` (root `AGENTS.md` "Front door"); this doc is the pre-router record of the wire findings.
 
 ## Verdict
 
 - **Exit (a) — works end-to-end**: a real Claude Code session completed a multi-tool task (Write → Bash → Write, 4 turns, correct FizzBuzz output) against **`qwen36-a3b`** through `http://127.0.0.1:4811`, with llama.cpp prompt caching engaged (`cache_read_input_tokens` ≈ 18k on turns 2+ of a ~19.8k-token agent prompt — turn latency after the first is seconds, not minutes).
 - **Exit (b) — negative result for `qwen38-27b-iq3s`** (the plan's target coding alias): every real harness request 500s at template render. Root cause and the mandatory WP-5 proxy requirement are below.
 
-## Working profile (fixture-verified snippet)
+## Working profile (historical, pre-router; fixture-verified snippet)
 
-Project `.claude/settings.json` in the session's working directory:
+Historical, do not copy: the profile below targets raw `:4811` and the retired `qwen36-a3b` (tombstoned 2026-12-06, `llama/config.yaml` header). Current clients point at `127.0.0.1:4813` with a routed `claude-local/<id>` model.
+
+Project `.claude/settings.json` in the session's working directory (as observed 2026-08-24):
 
 ```json
 {

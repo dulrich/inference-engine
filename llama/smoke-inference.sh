@@ -9,12 +9,12 @@
 #   llama/smoke-inference.sh [--url http://127.0.0.1:4811] [--wait-ttl]
 #   llama/smoke-inference.sh --profile du-host-c [--url <url>] [--config <node-config>] [--only <probe>[,<probe>...]]
 #
-# --profile du-host-c runs the smoke of a node that serves only du-host-c's four models (llama/nodes/du-host-c.config.yaml:
+# --profile du-host-c runs the smoke of a node that serves only du-host-c's four models (its node config:
 # bge-m3, bge-reranker-v2, bge-small and the LOCAL_BLUEBOX_CHAT slot of test-slots.json; $TEST_SLOT_LOCAL_BLUEBOX_CHAT overrides
 # it for one run) instead of host-a's checks. Probes, all by response body: health (body OK), models (the four aliases are
 # listed), embed (bge-m3 1024-d, bge-small 384-d), rerank (a known relevant document outranks an irrelevant one), chat (non-empty
 # content, no <think> tag in it) and ctx (/v1/models context_length of the chat entry equals the -c in --config, default
-# llama/nodes/du-host-c.config.yaml beside this script). --only selects a subset; an unknown or empty selection exits 2, and every
+# the du-host-c node config in the nodes directory beside this script). --only selects a subset; an unknown or empty selection exits 2, and every
 # selected probe must run or the run fails. Without --profile nothing about the host-a run changes. --url is the base URL, so the
 # smoke runs from any host that can reach the node (the node publishes on loopback only).
 #

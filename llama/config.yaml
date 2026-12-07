@@ -607,7 +607,7 @@ models:
     checkEndpoint: /health
 
   # The coding recipe of the Qwen4 entry above (plans/qwen4-coding-recipe-and-replay-trial.md WP-1;
-  # measured in docs/spikes/qwen4-coding-fit/FIT-SPIKE.md): c262144 with q4_0 K/V, MTP draft 2
+  # measured in that plan's entry spike): c262144 with q4_0 K/V, MTP draft 2
   # (`--spec-type draft-mtp --spec-draft-n-max 2`) and the projector on the CPU
   # (`--no-mmproj-offload`, first image warms ~1 min); same thinking/tool contract. Solo set.
   # Fit: see `q4c`.
@@ -780,6 +780,6 @@ matrix:
     # Headless fit gate 2026-12-06, served container (Vulkan b13002, -c 262144, q4_0 KV, -fa on,
     # per-layer token embedding on CPU via mmap, CPU projector, MTP draft 2; solo, nothing else on
     # the dGPU): deepest request 258,048 prompt tokens + 4,096 generated, 4 image requests around
-    # it, min free 537 MiB >= 512 (docs/spikes/qwen4-coding-fit/WP-1-GATE.md). The margin is thin: any
+    # it, min free 537 MiB >= 512 (plan WP-1 gate record). The margin is thin: any
     # other dGPU tenant (e.g. a 1.1 GiB llama-server) fails it, and any other set evicts the coder.
     q4c: "q4c"

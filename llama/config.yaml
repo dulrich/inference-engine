@@ -89,12 +89,19 @@
 #                                                     gemma.md WP-3); still a routed id.
 #   qwen4-35b-a3b-iq2xxs-kvq8   router claude-local   NEW 2026-12-06 (plans/qwen4-serve-retire-
 #                               Open WebUI            gemma.md WP-3): router/catalog/catalog.json
-#                                                     `claude-local.models[]` with
-#                                                     `consumers: ["cc", "openwebui"]` (the Claude
-#                                                     Code picker row and Open WebUI).
+#                                                     `claude-local.models[]`; `consumers` was
+#                                                     `["cc", "openwebui"]`, now `["openwebui"]`
+#                                                     (the `cc` picker row moved to the coder alias
+#                                                     below, plans/qwen4-coding-recipe-and-replay-
+#                                                     trial.md WP-1).
 #                               crucible-datapad      `DEFAULT_LLM_MODEL` (WP-4, landed).
 #                               fleet-tools       `EXTRACT_VISION_MODEL` of the parked
 #                                                     `owui-tools` service (WP-5, landed).
+#   qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4   router claude-local   NEW 2026-12-06 (plans/qwen4-coding-
+#                                                     recipe-and-replay-trial.md WP-1):
+#                                                     router/catalog/catalog.json `claude-local.models[]`
+#                                                     with `consumers: ["cc"]` (the Claude Code picker
+#                                                     row); solo set `q4c`, c262144 q4_0 KV + MTP.
 #   bge-small         news-ingestion      Postgres `PRIMARY KEY (event_id, model)` in the
 #                                         `crisis24_enrich` schema. The wire alias and the
 #                                         stored id DIFFER on purpose: `bge-small` on the wire,
@@ -599,6 +606,61 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
+  # The coding recipe of the Qwen4 entry above (plans/qwen4-coding-recipe-and-replay-trial.md WP-1;
+  # measured in docs/spikes/qwen4-coding-fit/FIT-SPIKE.md): c262144 with q4_0 K/V, MTP draft 2
+  # (`--spec-type draft-mtp --spec-draft-n-max 2`) and the projector on the CPU
+  # (`--no-mmproj-offload`, first image warms ~1 min); same thinking/tool contract. Solo set.
+  # Fit: see `q4c`.
+  Qwen4-35B-A3B-UD-IQ2_XXS-coder:
+    name: "Qwen4 35B A3B (UD-IQ2_XXS) coder, c256k MTP"
+    aliases:
+      - qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4
+    metadata:
+      context_length: 262144
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "UD-IQ2_XXS"
+        kv_cache_type: "q4_0"
+        flash_attention: true
+        mtp: true
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repetition_penalty: 1.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf
+      --mmproj /models/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf
+      --no-mmproj-offload
+      --image-min-tokens 1024
+      -ot 'per_layer_token_embd\.weight=CPU'
+      -lm mmap
+      -c 262144
+      -ctk q4_0 -ctv q4_0
+      -fa on
+      -np 1
+      --jinja
+      --spec-type draft-mtp --spec-draft-n-max 2
+    ttl: 1800
+    checkEndpoint: /health
+
   # Retired from serving 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6/WP-7): Qwen3.6-35B-A3B,
   # Qwen3.8-27B IQ3_S with its four effort entries, and Gemma 12B QAT. Their entry comments live in
   # docs/models/{qwen3.6-35b-a3b,qwen3.8-27b,gemma-4-12b}.md "Serving-config history".
@@ -694,6 +756,7 @@ matrix:
     lq4: Ling-3.0-tiny-UD-Q4_K_XL
     ink: Inkling-2-Mini-UD-Q2_K_XL
     q4: Qwen4-35B-A3B-UD-IQ2_XXS
+    q4c: Qwen4-35B-A3B-UD-IQ2_XXS-coder
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
@@ -714,3 +777,9 @@ matrix:
     # resident, 21 image requests around the deep one): deepest request 124,504 prompt tokens,
     # min free 600 MiB ≥ 512.
     q4_retrieval: "q4 & m3 & rr & sm"
+    # Headless fit gate 2026-12-06, served container (Vulkan b13002, -c 262144, q4_0 KV, -fa on,
+    # per-layer token embedding on CPU via mmap, CPU projector, MTP draft 2; solo, nothing else on
+    # the dGPU): deepest request 258,048 prompt tokens + 4,096 generated, 4 image requests around
+    # it, min free 537 MiB >= 512 (docs/spikes/qwen4-coding-fit/WP-1-GATE.md). The margin is thin: any
+    # other dGPU tenant (e.g. a 1.1 GiB llama-server) fails it, and any other set evicts the coder.
+    q4c: "q4c"

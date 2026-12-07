@@ -4,6 +4,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 
 ## Unreleased
 
+- New `Qwen4-35B-A3B-UD-IQ2_XXS-coder` entry (alias `qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4`) and solo matrix set `q4c` (plan `qwen4-coding-recipe-and-replay-trial` WP-1): the Qwen4 35B A3B coding recipe at `-c 262144` with q4_0 K/V, MTP draft 2 and the projector on the CPU. Admitted by the served-container fit gate (258,048 prompt tokens, 537 MiB minimum free). The existing `Qwen4-35B-A3B-UD-IQ2_XXS` entry and `q4_retrieval` set are unchanged.
 - `config.yaml` comments trimmed from 1,500 to 716 lines (plan `tn-review-federation-contract-diet` WP-R11). Comment-only: the parsed config is identical. Retired-model and measurement history moved to the model dossiers and `docs/test-matrix-results.md`; the base-URL note now points consumers at the router `:4813`.
 - `smoke-inference.sh` (plan `tn-review-federation-contract-diet` WP-R8): a fork cell checks that a fork-served entry is really served by the HIP fork binary and answers the shared probe prompts in `llama/probe-prompts.tsv` with the required words; `--profile <node>` derives its probes from that node's config instead of a node-named code path; `--selftest` runs the offline fixtures. New test slot `LOCAL_FORK`.
 - Removed `tools/trio-sessions.sh` (plan `tn-review-federation-contract-diet` WP-R9); the script can be rebuilt from git.

@@ -80,6 +80,13 @@ impl Guard {
         }
     }
 
+    /// The admitted named client (`client` in the record; the name, never a credential).
+    pub(crate) fn client(&mut self, name: &str) {
+        if let Some(h) = self.handle.as_mut() {
+            h.client(name);
+        }
+    }
+
     pub(crate) fn chunk(&mut self, b: &[u8]) {
         if let Some(h) = self.handle.as_mut() {
             h.upstream_chunk(b);

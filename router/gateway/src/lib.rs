@@ -3,6 +3,7 @@
 pub mod app;
 pub mod auth;
 pub mod catalog;
+pub mod clients;
 pub mod config;
 pub mod env;
 pub mod federation;

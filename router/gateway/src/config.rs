@@ -130,6 +130,11 @@ pub struct Settings {
     /// `localKeyOffLoopback` (default `true`): a local-client key is accepted on a
     /// non-loopback connection.
     pub local_key_off_loopback: bool,
+    /// `clients[]` (named client keys, `crate::clients`); empty = today's behaviour.
+    pub clients: Vec<crate::clients::Client>,
+    /// `INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS`: the local address whose connections are the
+    /// bridge listener class; `None` = no bridge listener.
+    pub bridge_address: Option<std::net::IpAddr>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +151,8 @@ struct FileConfig {
     peer_concurrency_cap: Option<usize>,
     #[serde(rename = "localKeyOffLoopback")]
     local_key_off_loopback: Option<bool>,
+    #[serde(default)]
+    clients: Vec<crate::clients::FileClient>,
 }
 
 #[derive(Deserialize)]
@@ -308,6 +315,31 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
                 .into(),
         );
     }
+    let mut reserved: Vec<String> = vec!["AUTH_STATIC_API_KEYS".into(), GATEWAY_KEY_ENV.into()];
+    reserved.extend(file.peers.iter().flat_map(crate::peers::FilePeer::key_envs));
+    let clients = crate::clients::parse_clients(&file.clients, &reserved, env)?;
+    for c in &clients {
+        let local = gateway_keys.iter().any(|k| c.key_is(k));
+        let peer = peers
+            .iter()
+            .filter_map(|p| p.inbound_key.as_deref())
+            .any(|k| c.key_is(k));
+        if local || peer {
+            return Err(format!(
+                "gateway config client {}: its key equals the local key or a peer key",
+                c.name
+            ));
+        }
+    }
+    let bridge_address = match read_str(env(crate::clients::BRIDGE_ENV)) {
+        None => None,
+        Some(v) => Some(
+            v.trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| format!("{} is not an IP address", crate::clients::BRIDGE_ENV))?,
+        ),
+    };
     if file.peer_concurrency_cap == Some(0) {
         return Err("gateway config peerConcurrencyCap must be >= 1 (absent = no cap)".into());
     }
@@ -316,6 +348,8 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
         peers,
         peer_cap: file.peer_concurrency_cap,
         local_key_off_loopback: file.local_key_off_loopback.unwrap_or(true),
+        clients,
+        bridge_address,
         host,
         port,
         providers,
@@ -348,7 +382,7 @@ fn read_path(path: &str) -> Result<Value, String> {
 /// `--check-config`: parse the config at `path` against a placeholder environment, never the
 /// process environment or an env file. Every credential variable the config names (the gateway
 /// keys `AUTH_STATIC_API_KEYS`/`INFERENCE_ROUTER_GATEWAY_KEY`, each provider's `apiKeyEnv`, each
-/// peer's `outboundKeyEnv`/`inboundKeyEnv`) resolves to a distinct placeholder
+/// peer's `outboundKeyEnv`/`inboundKeyEnv`, each client's `keyEnv`) resolves to a distinct placeholder
 /// `placeholder-<NAME>`; every other variable (`PORT`, timeouts, …) is unset, so file defaults
 /// apply. A credential the config needs but does not name still fails.
 pub fn check_file(path: &str) -> Result<Settings, String> {
@@ -367,6 +401,7 @@ pub fn check_file(path: &str) -> Result<Settings, String> {
     names.extend(named("providers", "apiKeyEnv"));
     names.extend(named("peers", "outboundKeyEnv"));
     names.extend(named("peers", "inboundKeyEnv"));
+    names.extend(named("clients", "keyEnv"));
     let env = move |k: &str| {
         names
             .iter()

@@ -165,6 +165,59 @@ test("the WireGuard socket is opt-in and refuses a wildcard address", t => {
   }
 });
 
+test("the bridge socket is opt-in, removed when the env drops it, and required by a bridge client", t => {
+  const bridgeEnv = "INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS=198.51.100.1\n";
+  const f = fixture(t, { envExtra: bridgeEnv });
+  const r = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
+  assert.equal(r.code, 0, r.err);
+  const sockPath = path.join(units(f.home), "inference-router-bridge.socket");
+  const sock = fs.readFileSync(sockPath, "utf8");
+  assert.match(sock, /^ListenStream=172\.29\.13\.1:4813$/m);
+  assert.match(sock, /^FreeBind=yes$/m);
+  assert.match(fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8"),
+    /^Sockets=inference-router\.socket inference-router-bridge\.socket$/m);
+  assert.equal(fs.readFileSync(genFile(f.home, current(f.home), "capabilities"), "utf8"), "bridge-admission\n");
+  // Opt-out: the env no longer carries the address → the rendered socket is removed.
+  fs.writeFileSync(f.env, fs.readFileSync(f.env, "utf8").replace(bridgeEnv, ""));
+  const o = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
+  assert.equal(o.code, 0, o.err);
+  assert.match(o.out, /inference-router-bridge\.socket \(removed/);
+  assert.ok(!fs.existsSync(sockPath));
+  // A client listed on "bridge" with no bridge address is refused before anything is written.
+  const g = fixture(t, { extra: { clients: [{ name: "owui", keyEnv: "K_OWUI", listeners: ["bridge"] }] } });
+  const w = run(["--home", g.home, "--env-file", g.env, "--rust-bin", g.bin]);
+  assert.equal(w.code, 1);
+  assert.match(w.err, /client on the bridge listener .* no INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS/);
+  assert.ok(!fs.existsSync(lib(g.home)) || genEntries(g.home).length === 0);
+  for (const wild of ["0.0.0.0", "::", ""]) {
+    const h = fixture(t, { envExtra: `INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS=${wild}\n` });
+    assert.match(run(["--home", h.home, "--env-file", h.env, "--rust-bin", h.bin]).err, /wildcard or empty address/);
+  }
+});
+
+test("--rollback to a generation that predates bridge admission withholds the bridge socket, keeps loopback and WG", t => {
+  const f = fixture(t, { envExtra: "INFERENCE_ROUTER_WG_BIND_ADDRESS=192.0.2.1\nINFERENCE_ROUTER_BRIDGE_BIND_ADDRESS=198.51.100.1\n" });
+  assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  const sockPath = path.join(units(f.home), "inference-router-bridge.socket");
+  assert.ok(fs.existsSync(sockPath));
+  // The previous generation as an older build would have left it: no capability marker.
+  const prev = fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim();
+  fs.rmSync(genFile(f.home, prev, "capabilities"));
+  const rb = run(["--rollback", "--home", f.home, "--env-file", f.env]);
+  assert.equal(rb.code, 0, rb.err);
+  assert.match(rb.out, /^bridge {2}withheld: the rollback generation predates bridge admission$/m);
+  assert.ok(!fs.existsSync(sockPath), "bridge socket removed");
+  assert.match(fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8"),
+    /^Sockets=inference-router\.socket inference-router-wg\.socket$/m);
+  assert.ok(fs.existsSync(path.join(units(f.home), "inference-router.socket")));
+  assert.ok(fs.existsSync(path.join(units(f.home), "inference-router-wg.socket")));
+  // Rolling back again (to the capable build) renders it again.
+  const back = run(["--rollback", "--home", f.home, "--env-file", f.env]);
+  assert.equal(back.code, 0, back.err);
+  assert.ok(fs.existsSync(sockPath), "capable generation gets the bridge socket back");
+});
+
 test("--preflight prints the topology and writes nothing; a missing env file is an error", t => {
   const f = fixture(t);
   const r = run(["--preflight", "--home", f.home, "--env-file", f.env]);

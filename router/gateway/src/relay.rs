@@ -172,8 +172,19 @@ async fn inference(
         Ok(v) => v,
         Err(r) => return r,
     };
+    // A named client's credential (either header) is consumed here and reaches no upstream.
+    let stripped;
+    let headers = if let crate::auth::Caller::Client(_) = adm.caller {
+        stripped = strip_client_credential(headers);
+        &stripped
+    } else {
+        headers
+    };
     let cat = st.catalog.snapshot();
     let mut guard = start(st, &cat, route, &body);
+    if let crate::auth::Caller::Client(i) = adm.caller {
+        guard.client(&st.settings.clients[i].name);
+    }
     let requested = requested_model(&body);
     let cls = cat.classify(route, &requested);
     let r = match federate(st, &adm, &mut guard, route, &requested, &cls) {
@@ -182,6 +193,15 @@ async fn inference(
         Ok(Federated::Local) => serve_local(st, guard, route, headers, &body, cls.local).await,
     };
     hold(r, adm.permit)
+}
+
+/// The inbound headers without any credential a named client may have sent.
+fn strip_client_credential(h: &HeaderMap) -> HeaderMap {
+    let mut out = h.clone();
+    for k in [crate::auth::HEADER, "authorization", "x-api-key"] {
+        out.remove(k);
+    }
+    out
 }
 
 /// Serve the classifier's local result on this node.

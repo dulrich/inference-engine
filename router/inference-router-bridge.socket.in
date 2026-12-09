@@ -1,0 +1,15 @@
+[Unit]
+Description=inference-router bridge listen socket (opt-in per node; named clients only; held for every generation)
+# Rendered by install.sh only when the projected env carries INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS
+# (a container bridge network's gateway address); a wildcard address is an install error.
+# The router admits only named client keys listed on "bridge" here (never the local or a peer
+# key). FreeBind=yes holds the address before the bridge network exists. A --rollback to a
+# generation that predates bridge admission withholds and removes this unit.
+
+[Socket]
+ListenStream=@BRIDGE_LISTEN@
+FreeBind=yes
+Service=inference-router-hold.service
+
+[Install]
+WantedBy=sockets.target

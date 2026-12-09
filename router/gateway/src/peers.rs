@@ -94,6 +94,16 @@ pub(crate) struct FilePeer {
     allow_providers: Vec<String>,
 }
 
+impl FilePeer {
+    /// The two key variable names (a client `keyEnv` may reuse neither).
+    pub(crate) fn key_envs(&self) -> [String; 2] {
+        [
+            self.outbound_key_env.trim().to_string(),
+            self.inbound_key_env.trim().to_string(),
+        ]
+    }
+}
+
 /// `peers[]`: unique names, key values read from the env by name (never literals), allowed
 /// providers that exist and are not themselves chains. No key value reaches an error.
 pub(crate) fn parse_peers(

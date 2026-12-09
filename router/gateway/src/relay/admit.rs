@@ -11,9 +11,9 @@ use axum::extract::FromRequestParts;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 
-/// The accepted connection's peer address, from the socket (`app::service` attaches it as
-/// `ConnectInfo`); never from a request header. `None` when served without connect info.
-pub struct Source(Option<std::net::SocketAddr>);
+/// The accepted connection's peer and local address, from the socket (`app::service` attaches
+/// them as `ConnectInfo`); never from a request header. `None` when served without connect info.
+pub struct Source(Option<crate::app::PeerAddr>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Source {
     type Rejection = std::convert::Infallible;
@@ -26,7 +26,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Source {
             parts
                 .extensions
                 .get::<ConnectInfo<crate::app::PeerAddr>>()
-                .map(|c| c.0 .0),
+                .map(|c| c.0),
         ))
     }
 }
@@ -46,8 +46,15 @@ pub(crate) fn authenticate(
     headers: &HeaderMap,
     src: &Source,
 ) -> Result<Caller, Response> {
-    let loopback = src.0.map(|a| (st.seams.is_loopback)(a.ip()));
-    auth::classify(&st.settings, &st.peers, headers, loopback)
+    let conn = auth::Conn {
+        loopback: src.0.map(|a| (st.seams.is_loopback)(a.remote.ip())),
+        listener: src
+            .0
+            .and_then(|a| a.local)
+            .map(|l| crate::clients::listener_class(l.ip(), st.settings.bridge_address)),
+        remote: src.0.map(|a| a.remote.ip()),
+    };
+    auth::classify_conn(&st.settings, &st.peers, headers, conn)
         .map_err(|m| json_response(401, &error_body(&m)))
 }
 
@@ -60,7 +67,7 @@ pub(crate) fn admit(
 ) -> Result<Admitted, Response> {
     let caller = authenticate(st, headers, src)?;
     let permit = match caller {
-        Caller::Local => None,
+        Caller::Local | Caller::Client(_) => None,
         Caller::Peer(_) => match st.peers.try_acquire() {
             Some(p) => Some(p),
             None => {

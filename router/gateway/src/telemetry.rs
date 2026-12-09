@@ -79,6 +79,8 @@ pub trait RequestTelemetry: Send + 'static {
     fn resolved(&mut self, resolution: &Resolution<'_>);
     fn upstream_chunk(&mut self, chunk: &[u8]);
     fn finalize(self: Box<Self>, outcome: &Outcome);
+    /// The named client the request authenticated as (`client`; absent for every other caller).
+    fn client(&mut self, _name: &str) {}
 }
 
 pub trait Telemetry: Send + Sync + 'static {

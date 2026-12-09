@@ -69,6 +69,17 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         hdr(&headers, "anthropic-version").is_some() || hdr(&headers, "anthropic-beta").is_some();
     let cat = st.catalog.snapshot();
     let peer_view = matches!(caller, Caller::Peer(_));
+    // A named client sees only its scope, never a caller-OAuth passthrough provider.
+    let client = match caller {
+        Caller::Client(i) => Some(&st.settings.clients[i]),
+        _ => None,
+    };
+    let passthrough = |p: &crate::config::Provider| {
+        p.credential == crate::config::Credential::CallerOauthPassthrough
+    };
+    let hidden = |p: &crate::config::Provider, id: &str| {
+        client.is_some_and(|c| passthrough(p) || !c.permits_id(id))
+    };
     let node = st.settings.node_name.clone();
     let mut list: Vec<ListEntry> = Vec::new();
     let push = |list: &mut Vec<ListEntry>, e: ListEntry| {
@@ -81,6 +92,9 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
             continue;
         }
         for m in p.models.iter().filter(|m| !m.is_empty()) {
+            if hidden(p, &format!("{}/{m}", p.name)) {
+                continue;
+            }
             let e = ListEntry {
                 id: format!("{}/{m}", p.name),
                 display: m.clone(),
@@ -95,6 +109,9 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
     }
     // Utility ids after the catalog ids (additive), each with its kind and declared limit.
     for (p, e) in &cat.utility.entries {
+        if hidden(p, &format!("{}/{}", p.name, e.id)) {
+            continue;
+        }
         let entry = ListEntry {
             id: format!("{}/{}", p.name, e.id),
             display: e.id.clone(),
@@ -111,6 +128,9 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         for (i, models) in st.peers.advertised() {
             let name = st.peers.configs[i].name.clone();
             for m in models {
+                if client.is_some_and(|c| !c.permits_id(&m.id)) {
+                    continue;
+                }
                 let kind = m.kind;
                 if let Some(e) = list.iter_mut().find(|e| e.id == m.id) {
                     if e.nodes.is_empty() {

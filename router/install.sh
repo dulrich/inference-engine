@@ -14,6 +14,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE="$SCRIPT_DIR/inference-router@.service.in"
 WG_TEMPLATE="$SCRIPT_DIR/inference-router-wg.socket.in"
+BRIDGE_TEMPLATE="$SCRIPT_DIR/inference-router-bridge.socket.in"
+# Written into every generation this checkout builds: its binary admits named clients by
+# listener class (the bridge socket is safe to hand it). A generation without it predates that.
+CAPABILITIES="bridge-admission"
 STATIC_UNITS="inference-router.socket inference-router-hold.service"
 HEALTH_BASE="${INFERENCE_ROUTER_HEALTH_BASE:-http://127.0.0.1:4813}"
 VERIFY_TRIES="${INFERENCE_ROUTER_VERIFY_TRIES:-60}"
@@ -52,7 +56,11 @@ usage: install.sh [--env-file <path>] [--home <dir>] [--rust-bin <path>] [--roll
       renders inference-router@.service, inference-router.socket (127.0.0.1:4813),
       inference-router-hold.service and, only when the env file carries
       INFERENCE_ROUTER_WG_BIND_ADDRESS, inference-router-wg.socket (a wildcard address is
-      refused);
+      refused); only when it carries INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS (same address rule),
+      inference-router-bridge.socket, the named-client listener; a config with a client listed
+      on "bridge" and no bridge address is refused. Each generation records `capabilities`
+      (bridge-admission); a --rollback to a generation without it withholds and removes the
+      bridge socket (that binary would admit peer keys on it by remote address alone);
    5. (real home) starts the sockets, starts inference-router@<activation>, polls /health
       until that activation id answers; a failed verify retires the new generation and
       leaves the old one serving;
@@ -182,6 +190,19 @@ if env_has INFERENCE_ROUTER_WG_BIND_ADDRESS; then
   LISTEN="$LISTEN $WG_LISTEN"
 fi
 
+BRIDGE_LISTEN=""
+if env_has INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS; then
+  br="$(env_value INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS)"
+  case "$br" in
+    ''|0.0.0.0|'::'|'[::]'|'*'|:*) die "INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS='$br' is a wildcard or empty address; name the bridge network's gateway address" ;;
+  esac
+  case "$br" in *[!0-9A-Fa-f.:]*) die "INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS='$br' is not an IP address" ;; esac
+  case "$br" in
+    *:*) BRIDGE_LISTEN="[$br]:4813" ;;
+    *) BRIDGE_LISTEN="$br:4813" ;;
+  esac
+fi
+
 # --- the topology check (perl + JSON::PP; no python/node/jq) ----------------------------
 # Parses the committed config, refuses a container-only provider host and prints the topology
 # on stderr. The generation gets a byte copy of the file; nothing is rewritten.
@@ -206,6 +227,9 @@ topology() { # <source config>: topology lines on stderr; non-zero on a refused 
       my $allow = $q->{allowProviders} ? " allow=" . join(",", @{ $q->{allowProviders} }) : "";
       print STDERR "peer $q->{name}$allow\n";
     }
+    for my $c (@{ $cfg->{clients} || [] }) {
+      print STDERR "client $c->{name} listeners=" . join(",", @{ $c->{listeners} || [] }) . "\n";
+    }
   ' "$1"
 }
 
@@ -214,7 +238,7 @@ if [ "$PREFLIGHT" -eq 1 ]; then
   printf 'env     %s\n' "$ENV_FILE"
   printf 'catalog %s\n' "$CATALOG"
   printf 'utility %s\n' "$UTILITY"
-  printf 'listen  %s\n' "$LISTEN"
+  printf 'listen  %s\n' "$LISTEN${BRIDGE_LISTEN:+ $BRIDGE_LISTEN}"
   { topology "$SRC_CONFIG"; } 2>&1 || die "topology check failed for $SRC_CONFIG"
   printf 'preflight: nothing written\n'
   exit 0
@@ -241,14 +265,23 @@ if [ "$ROLLBACK" -eq 1 ]; then
   done
   src_bin="$GEN_ROOT/$rb/inference-router"
   cp -- "$GEN_ROOT/$rb/gateway.config.json" "$tmp_gen/gateway.config.json"
+  if [ -f "$GEN_ROOT/$rb/capabilities" ]; then
+    cp -- "$GEN_ROOT/$rb/capabilities" "$tmp_gen/capabilities"
+  else
+    : > "$tmp_gen/capabilities"
+  fi
   printf 'build   skipped: rollback to generation %s\n' "$rb"
 else
   if ! topology "$SRC_CONFIG" 2> "$tmp_gen/topology.err"; then
     die "topology check failed: $(tail -n 1 -- "$tmp_gen/topology.err")"
   fi
-  grep -E '^(node|peer) ' -- "$tmp_gen/topology.err" | sed 's/^/render  /' || true
+  grep -E '^(node|peer|client) ' -- "$tmp_gen/topology.err" | sed 's/^/render  /' || true
+  if [ -z "$BRIDGE_LISTEN" ] && grep -Eq '^client .* listeners=(.*,)?bridge(,|$)' -- "$tmp_gen/topology.err"; then
+    die "the config lists a client on the bridge listener but the env file carries no INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS"
+  fi
   rm -f -- "$tmp_gen/topology.err"
   cp -- "$SRC_CONFIG" "$tmp_gen/gateway.config.json"
+  printf '%s\n' "$CAPABILITIES" > "$tmp_gen/capabilities"
   src_bin="$RUST_BIN"
   if [ -z "$src_bin" ]; then
     command -v cargo >/dev/null 2>&1 || die "cargo not found; needed to build the router (or pass --rust-bin)"
@@ -263,7 +296,16 @@ fi
 [ -x "$src_bin" ] || die "rust binary not found or not executable: $src_bin"
 cp -- "$src_bin" "$tmp_gen/inference-router"
 chmod 0755 -- "$tmp_gen/inference-router" "$tmp_gen"
-chmod 0644 -- "$tmp_gen/gateway.config.json"
+chmod 0644 -- "$tmp_gen/gateway.config.json" "$tmp_gen/capabilities"
+if [ -n "$BRIDGE_LISTEN" ]; then
+  if grep -qx 'bridge-admission' -- "$tmp_gen/capabilities"; then
+    SOCKETS="$SOCKETS inference-router-bridge.socket"
+    LISTEN="$LISTEN $BRIDGE_LISTEN"
+  else
+    printf 'bridge  withheld: the rollback generation predates bridge admission\n'
+    BRIDGE_LISTEN=""
+  fi
+fi
 # The selection the unit points this generation at (a rollback generation too: the unit's
 # GATEWAY_*_PATH are the current CATALOG/UTILITY, not the previous generation's).
 printf 'catalog=%s\nutility=%s\n' "$CATALOG" "${UTILITY:-none}" > "$tmp_gen/selection"
@@ -319,6 +361,13 @@ elif [ -f "$UNIT_DIR/inference-router-wg.socket" ]; then
   printf 'unit    %s (removed: no INFERENCE_ROUTER_WG_BIND_ADDRESS)\n' "$UNIT_DIR/inference-router-wg.socket"
 fi
 
+if [ -n "$BRIDGE_LISTEN" ]; then
+  gen_put_unit "$UNIT_DIR" "inference-router-bridge.socket" "$(sed -e "s|@BRIDGE_LISTEN@|$BRIDGE_LISTEN|g" -- "$BRIDGE_TEMPLATE")"
+elif [ -f "$UNIT_DIR/inference-router-bridge.socket" ]; then
+  rm -f -- "$UNIT_DIR/inference-router-bridge.socket"
+  printf 'unit    %s (removed: no bridge listener for this generation)\n' "$UNIT_DIR/inference-router-bridge.socket"
+fi
+
 if [ "$REAL_HOME" -ne 1 ]; then
   gen_record
   gen_prune "$ACTIVATION" "$PREVIOUS"
@@ -343,11 +392,10 @@ admission() { # HTTP code of the running generation for the projected key; "skip
 
 gen_sc daemon-reload
 printf 'reload  systemctl --user daemon-reload: done\n'
-if [ -n "$WG_LISTEN" ]; then
-  gen_sockets_up inference-router-hold.service "$SOCKETS"
-else
-  gen_sockets_up inference-router-hold.service "$SOCKETS" inference-router-wg.socket
-fi
+SOCKETS_OFF=""
+[ -n "$WG_LISTEN" ] || SOCKETS_OFF="inference-router-wg.socket"
+[ -n "$BRIDGE_LISTEN" ] || SOCKETS_OFF="$SOCKETS_OFF inference-router-bridge.socket"
+gen_sockets_up inference-router-hold.service "$SOCKETS" "$SOCKETS_OFF"
 
 gen_running
 gen_admission admission 'KEY ROTATION: the running generation refuses the projected INFERENCE_ROUTER_GATEWAY_KEY. This switch is a key rotation with a short failure window (clients holding the old key fail until they carry the new one), not a zero-failure cutover.'

@@ -86,14 +86,72 @@ pub(crate) fn federate(
         let b = typed_error(&msg, "permission_error", Some(SCOPE_CODE));
         return Err(refuse(guard, 403, "peer_scope", &b));
     }
-    if route == Route::Systemone || adm.marked || st.peers.is_empty() || cls.declaration.declared()
+    let decided = if route == Route::Systemone
+        || adm.marked
+        || st.peers.is_empty()
+        || cls.declaration.declared()
     {
-        return Ok(Federated::Local);
+        Federated::Local
+    } else {
+        match st.peers.advertisers(requested, route.utility_kind()) {
+            v if v.is_empty() => Federated::Local,
+            v => Federated::Peers(v),
+        }
+    };
+    if let Caller::Client(i) = adm.caller {
+        let client = &st.settings.clients[i];
+        if !in_client_scope(client, requested, cls, &decided) {
+            let msg = format!(
+                "Model \"{}\" is not in client {}'s scope.",
+                requested.trim(),
+                client.name
+            );
+            let b = typed_error(&msg, "permission_error", Some("client_scope"));
+            return Err(refuse(guard, 403, "client_scope", &b));
+        }
     }
-    match st.peers.advertisers(requested, route.utility_kind()) {
-        v if v.is_empty() => Ok(Federated::Local),
-        v => Ok(Federated::Peers(v)),
+    Ok(decided)
+}
+
+/// A named client's scope, on the send decision already taken: relayed to peers = every
+/// advertised id in scope; served here = no `caller-oauth-passthrough` provider among the local
+/// targets (a client has no caller OAuth) and every target provider in scope, or the requested
+/// id listed in `allowIds`. A local refusal with no target is checked by the requested id.
+fn in_client_scope(
+    client: &crate::clients::Client,
+    requested: &str,
+    cls: &Classified,
+    decided: &Federated,
+) -> bool {
+    use crate::config::Credential;
+    if let Federated::Peers(v) = decided {
+        return v.iter().all(|(_, id)| client.permits_id(id));
     }
+    let providers: Vec<&crate::config::Provider> = match &cls.local {
+        Local::Targets(t) | Local::CountTokens { targets: t, .. } => {
+            t.iter().map(|t| t.provider.as_ref()).collect()
+        }
+        Local::Utility(c) | Local::Systemone(c) => vec![c.provider.as_ref()],
+        Local::Refused(_) => Vec::new(),
+    };
+    if providers
+        .iter()
+        .any(|p| p.credential == Credential::CallerOauthPassthrough)
+    {
+        return false;
+    }
+    if client
+        .allow_ids
+        .iter()
+        .flatten()
+        .any(|a| a == requested.trim())
+    {
+        return true;
+    }
+    if providers.is_empty() {
+        return client.permits_id(requested);
+    }
+    providers.iter().all(|p| client.permits_provider(&p.name))
 }
 
 /// The peer relay: peers in order, the next one only on a failure before a connection was

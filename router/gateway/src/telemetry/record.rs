@@ -148,6 +148,7 @@ struct State {
     model_requested: Option<String>,
     session_id: Option<String>,
     is_subagent: bool,
+    client: Option<String>,
     stream: bool,
     leg: Option<String>,
     provider_type: Option<String>,
@@ -341,7 +342,7 @@ impl State {
             self.json_body();
         }
         let since = |t: Option<Instant>| t.map(|t| ms(t.saturating_duration_since(self.started)));
-        json!({
+        let mut v = json!({
             "kind": "request",
             "ts": iso8601(SystemTime::now()),
             "reqId": self.req_id,
@@ -368,7 +369,12 @@ impl State {
             "stopReason": self.stop_reason,
             "error": o.error.as_ref().map(|(stage, message)| json!({"stage": stage, "message": message})),
             "catalogRevision": self.catalog_revision,
-        })
+        });
+        // Additive, only for a named client: its configured name, never a credential.
+        if let Some(c) = &self.client {
+            v["client"] = json!(c);
+        }
+        v
     }
 }
 
@@ -402,6 +408,7 @@ impl Telemetry for JsonlTelemetry {
                 .map(str::to_string),
             session_id: read_session_id(body),
             is_subagent: read_subagent_witness(body),
+            client: None,
             stream: s.streaming,
             leg: None,
             provider_type: None,
@@ -466,6 +473,12 @@ impl RequestTelemetry for JsonlRequest {
     fn upstream_chunk(&mut self, chunk: &[u8]) {
         if let Ok(mut st) = self.shared.state.lock() {
             st.chunk(chunk);
+        }
+    }
+
+    fn client(&mut self, name: &str) {
+        if let Ok(mut st) = self.shared.state.lock() {
+            st.client = Some(name.to_string());
         }
     }
 

@@ -112,11 +112,15 @@ fn spawn_background(state: &Arc<AppState>) {
     state.peers.spawn_poller(state.client.clone());
 }
 
-/// An accepted connection's peer address, taken from the socket by the listener
-/// (`ConnectInfo<PeerAddr>`): trusted metadata, never a header. Works for any listener whose
-/// address is a `SocketAddr` (the bound listener and the generation's `Counted`).
+/// An accepted connection's peer address and the local address it was accepted on, taken from
+/// the socket by the listener (`ConnectInfo<PeerAddr>`): trusted metadata, never a header. The
+/// local address gives the listener class (`clients::listener_class`). Works for any listener
+/// whose stream is a `TcpStream` (the bound listener and the generation's `Counted`).
 #[derive(Clone, Copy, Debug)]
-pub struct PeerAddr(pub SocketAddr);
+pub struct PeerAddr {
+    pub remote: SocketAddr,
+    pub local: Option<SocketAddr>,
+}
 
 macro_rules! peer_addr_from {
     ($l:ty) => {
@@ -124,7 +128,10 @@ macro_rules! peer_addr_from {
             for PeerAddr
         {
             fn connect_info(stream: axum::serve::IncomingStream<'_, $l>) -> Self {
-                PeerAddr(*stream.remote_addr())
+                PeerAddr {
+                    remote: *stream.remote_addr(),
+                    local: stream.io().local_addr().ok(),
+                }
             }
         }
     };

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Sync llama-router capability metadata into Open WebUI's per-model admin config.
+"""Sync serving-node capability metadata into Open WebUI's per-model admin config.
 
-Source of truth: `GET <router>/v1/models` (default `http://127.0.0.1:4811`) — the capability
-contract pinned in `docs/model-capabilities.md`, merged flat under `meta.llamaswap` on each
-entry. `id` on that endpoint is the config model KEY (not the alias); that is also the id Open
-WebUI stores its per-model rows under (see the consumer-registry row in `llama/config.yaml`'s
-header).
+Sources (a two-source join, plan open-webui-to-host-c WP-2; `scripts/openwebui_sync/README.md`): the OFFERED ids are the
+`claude-local/<id>` ids of Open WebUI's own listing (`GET {OPENWEBUI_URL}/api/models`, admin Bearer key); every fact about an id
+comes from in-repo declarations -- a node utility file marks a utility id (held hidden, not joined), and the one node catalog that
+declares a chat id gives its `modelKey`, whose `metadata` block in that node's served config (`llama/config.yaml` for host-a,
+`llama/nodes/du-host-c.config.yaml` for du-host-c) carries the capability contract pinned in `docs/model-capabilities.md`.
+Row ids are the router ids. An id declared by both catalogs, by neither, or whose joined metadata cannot be read, fails the
+run before the first write. (The paragraphs below predate the join: read "router entry" as the joined entry, "router model
+key" as the router id, and "the catalog" as the declaring node's catalog.)
 
 Target: Open WebUI's admin "Models" API (`/api/v1/models/*`, live-verified 2026-08-24 against
 v0.11.0). This script owns exactly three sub-fields of a model's stored `meta`, plus the
@@ -81,14 +84,13 @@ is their union; a single row is re-read via `GET /api/v1/models/model?id=<id>`.
 
 Credentials: `OPENWEBUI_URL` and `OPENWEBUI_API_KEY` come from the environment (or the
 `--openwebui-url`/`--openwebui-key` flags) — there is no default and nothing is ever written to
-a file or logged. The router URL is not a credential and defaults to the loopback publish.
+a file or logged. Nothing is ever sent to the router or the llama tier.
 
 Dry-run (the default) prints the intended per-model diff and makes no mutating call. For a
 model with NO existing row the dry-run prints `CREATE` plus the INTENDED `is_active` — there is
 no observed value to transition from, so it never prints a fabricated transition. `--apply`
 performs the sync; running `--apply` twice in a row must show an empty diff on the second run
-(the desired state is a pure function of the router's live capability block plus
-`router/catalog/catalog.json`).
+(the desired state is a pure function of Open WebUI's offered ids plus the in-repo declarations).
 
 Fail-closed: a missing, unparseable or unknown-schema declaration (catalog OR policy), an
 entry carrying a consumer token outside the closed vocabulary, or a
@@ -127,11 +129,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from openwebui_sync import client, planner, runner  # noqa: E402
 from openwebui_sync.client import (  # noqa: E402  (re-exported: stable public names)
-    DEFAULT_ROUTER_URL,
     apply_model,
+    fetch_offered_ids,
     fetch_openwebui_row,
     fetch_openwebui_rows,
-    fetch_router_models,
+    fetch_saved_defaults,
     retire_row,
     toggle_is_active,
 )
@@ -153,6 +155,8 @@ from openwebui_sync.declarations import (  # noqa: E402
     load_visibility,
 )
 from openwebui_sync.errors import SyncError  # noqa: E402
+from openwebui_sync import sources  # noqa: E402
+from openwebui_sync.served_config import parse_served_config  # noqa: E402
 from openwebui_sync.planner import (  # noqa: E402
     DERIVED_ID_MARKER,
     DERIVED_NAME_SEPARATOR,
@@ -173,7 +177,6 @@ from openwebui_sync.planner import (  # noqa: E402
 # should see the whole vocabulary in one place. They are imports, not wrappers -- the owner
 # module above is the single definition site for each.
 __all__ = [
-    "DEFAULT_ROUTER_URL",
     "DERIVED_ID_MARKER",
     "DERIVED_NAME_SEPARATOR",
     "CATALOG_SCHEMA",
@@ -196,7 +199,10 @@ __all__ = [
     "effort_levels_for",
     "fetch_openwebui_row",
     "fetch_openwebui_rows",
-    "fetch_router_models",
+    "fetch_offered_ids",
+    "fetch_saved_defaults",
+    "parse_served_config",
+    "sources",
     "gateway_id_for",
     "is_retirement_candidate",
     "load_catalog",
@@ -215,13 +221,20 @@ __all__ = [
 ]
 
 
-RETIRED_FLAGS = ("--visibility", "--gateway-config")
+# Retired input flags -> the error naming what replaced them.
+RETIRED_FLAGS = {
+    "--visibility": "visibility and the effort ladder come from the node catalogs under --repo-root",
+    "--gateway-config": "visibility and the effort ladder come from the node catalogs under --repo-root",
+    "--catalog": "the declarations (every node's catalog, utility file and served config) are read under --repo-root <path>",
+    "--router-url": "the offered ids come from Open WebUI's own listing (--openwebui-url / $OPENWEBUI_URL, GET /api/models)",
+}
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=(
-            "Sync llama-router /v1/models capability metadata into Open WebUI per-model config."
+            "Sync the router ids Open WebUI is offered (its own /api/models listing) into Open WebUI per-model config, "
+            "joined to the serving node's catalog and served-config metadata."
         ),
         epilog=(
             "OPENWEBUI_URL and OPENWEBUI_API_KEY must come from the environment or the "
@@ -229,11 +242,6 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
             "environment variables: a flag value is visible in shell history and process "
             "listings on a shared host."
         ),
-    )
-    p.add_argument(
-        "--router-url",
-        default=os.environ.get("LLAMA_ROUTER_URL", DEFAULT_ROUTER_URL),
-        help=f"llama router base URL (default: {DEFAULT_ROUTER_URL}, or $LLAMA_ROUTER_URL)",
     )
     p.add_argument(
         "--openwebui-url",
@@ -246,20 +254,18 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
         help="Open WebUI admin API key (default: $OPENWEBUI_API_KEY; required, never logged)",
     )
     p.add_argument(
-        "--catalog",
+        "--repo-root",
         default=None,
         metavar="PATH",
         help=(
-            "model catalog path, the visibility + effort-ladder source (default: "
-            "<repo>/router/catalog/catalog.json, resolved from this script's own location, "
-            "never from the cwd)"
+            "repo root the declarations are read under -- each node's catalog, utility file and served config "
+            "(default: this script's own repo, never the cwd)"
         ),
     )
-    # Retired with `router/visibility.json` and the gateway config's `effortKwargs`
-    # (plans/serving-control-redesign.md WP-3): still parsed so naming one is a clear error
-    # rather than an argparse usage dump or a silently ignored path.
+    # Retired flags (`--visibility`/`--gateway-config` with router/visibility.json; `--catalog`/`--router-url` with the
+    # two-source join, plan open-webui-to-host-c WP-2): still parsed so naming one is a clear error naming the replacement.
     for retired in RETIRED_FLAGS:
-        p.add_argument(retired, default=None, metavar="PATH", help=argparse.SUPPRESS)
+        p.add_argument(retired, default=None, metavar="VALUE", help=argparse.SUPPRESS)
     p.add_argument(
         "--policy",
         default=None,
@@ -274,7 +280,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
         action="append",
         default=None,
         metavar="MODEL_ID",
-        help="restrict the sync to this router model id (repeatable); default is all models",
+        help="restrict the sync to this router id, e.g. claude-local/<id> (repeatable); default is all offered ids",
     )
     p.add_argument(
         "--apply",
@@ -295,15 +301,14 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
 
 def print_header(
     args: argparse.Namespace,
-    catalog_path: Path,
+    repo_root: Path,
     policy_path: Path,
     model_count: int,
 ) -> None:
     """The run banner: mode plus every input this run resolved, before the first row."""
     print(f"=== sync-openwebui-capabilities: {'APPLY' if args.apply else 'DRY-RUN'} ===")
-    print(f"router:     {args.router_url}")
     print(f"open webui: {args.openwebui_url}")
-    print(f"catalog:    {catalog_path}")
+    print(f"repo root:  {repo_root}")
     print(f"policy:     {policy_path}")
     print(f"models:     {model_count}")
     print()
@@ -326,49 +331,48 @@ def main(argv: List[str]) -> int:
         )
         return 2
 
-    for retired in RETIRED_FLAGS:
+    for retired, replacement in RETIRED_FLAGS.items():
         if getattr(args, retired.lstrip("-").replace("-", "_")) is not None:
-            print(
-                f"error: {retired} is retired -- visibility and the effort ladder come from the "
-                "model catalog; pass --catalog <path>",
-                file=sys.stderr,
-            )
+            print(f"error: {retired} is retired -- {replacement}", file=sys.stderr)
             return 2
 
-    catalog_path = Path(args.catalog) if args.catalog else default_catalog_path()
+    repo_root = Path(args.repo_root) if args.repo_root else sources.default_repo_root()
     policy_path = Path(args.policy) if args.policy else default_policy_path()
 
-    # Fail-closed, and deliberately BEFORE the first HTTP call: a malformed catalog or policy
+    # Fail-closed, and deliberately BEFORE the first HTTP call: a malformed declaration or policy
     # must stop the run without a single mutating request having been possible.
     try:
-        visibility_models = load_visibility(catalog_path)
+        declarations = sources.load_declarations(repo_root)
         policy = load_policy(policy_path)
-        effort_levels = load_effort_levels(catalog_path)
     except SyncError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
     try:
-        router_models = fetch_router_models(args.router_url)
+        offered = sources.offered_router_ids(fetch_offered_ids(args.openwebui_url, args.openwebui_key))
         existing_rows = fetch_openwebui_rows(args.openwebui_url, args.openwebui_key)
+        # The whole UNFILTERED listing is classified and joined before `--only` narrows the walk and before any write: an
+        # undeclared, doubly declared or unreadable id stops the run here (and, computed after the filter, every other
+        # model's rows would look like orphans).
+        joined = sources.join(offered, declarations)
     except SyncError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-
-    # Computed against the UNFILTERED listing, BEFORE `--only` narrows the walk (see
-    # `planner.managed_row_ids`: after the filter, every other model's rows look like orphans).
-    managed_ids = planner.managed_row_ids(router_models, visibility_models, effort_levels)
+    router_models = joined.router_models
+    visibility_models = joined.visibility
+    effort_levels = declarations.effort_levels
+    managed_ids = joined.managed_ids
 
     if args.only:
         wanted = set(args.only)
         router_models = [m for m in router_models if m["id"] in wanted]
         missing = wanted - {m["id"] for m in router_models}
         for mid in sorted(missing):
-            print(f"warning: --only {mid} not found in router /v1/models", file=sys.stderr)
+            print(f"warning: --only {mid} not found in Open WebUI's offered ids", file=sys.stderr)
 
     router_models = sorted(router_models, key=lambda m: m["id"])
     if not args.quiet:
-        print_header(args, catalog_path, policy_path, len(router_models))
+        print_header(args, repo_root, policy_path, len(router_models))
 
     counts: Dict[str, int] = {"create": 0, "derive": 0, "update": 0, "toggle": 0, "noop": 0}
     failures = 0
@@ -398,6 +402,10 @@ def main(argv: List[str]) -> int:
         openwebui_url=args.openwebui_url,
         api_key=args.openwebui_key,
         quiet=args.quiet,
+    )
+
+    runner.report_saved_defaults(
+        retirement, openwebui_url=args.openwebui_url, api_key=args.openwebui_key, quiet=args.quiet
     )
 
     nothing_done = not failures and not any(

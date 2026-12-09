@@ -130,7 +130,7 @@ def sync_model(
         print(f"[{router_id}] skip: meta.llamaswap.type={llamaswap.get('type')!r}, not a model")
         return counts, 0
 
-    desired = planner.compute_desired(entry)
+    desired = planner.compute_utility_desired(entry) if "utility" in entry else planner.compute_desired(entry)
     try:
         wanted_active = desired_is_active(visibility_models, router_id)
     except SyncError as exc:
@@ -213,8 +213,26 @@ def retire_rows(
     return failures
 
 
+def report_saved_defaults(
+    plan: RetirementPlan, *, openwebui_url: str, api_key: str, quiet: bool = False
+) -> None:
+    """Report (never rewrite) saved Open WebUI defaults that point at a deactivated row: a stdout line per hit. Read-only; with
+    `quiet` only rows retired by this pass are checked (an already-inactive row's stale default is standing state)."""
+    retired = set(plan.active) if quiet else set(plan.active) | set(plan.already_inactive)
+    if not retired:
+        return
+    defaults = client.fetch_saved_defaults(openwebui_url, api_key)
+    if defaults is None:
+        print("warning: saved defaults not readable (GET /api/v1/configs/models); not checked")
+        return
+    for setting, ids in sorted(defaults.items()):
+        for model_id in ids:
+            if model_id in retired:
+                print(f"saved default {setting} points at deactivated {model_id} (not rewritten; re-pin by hand)")
+
+
 def _print_unmatched(plan: RetirementPlan, only: Optional[List[str]]) -> None:
-    print("Open WebUI rows with no current router match (never deleted -- deactivated only):")
+    print("Open WebUI rows no declaration manages (never deleted -- deactivated only):")
     skipped = "  (skipped: --only)" if only else ""
     for row_id in plan.active:
         print(f"    RETIRE {row_id}{skipped}")

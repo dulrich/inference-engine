@@ -146,30 +146,31 @@
 #                     for the 4 GB card) where this file's runs the shared utility flags. They are
 #                     treated as interchangeable across nodes only after the utility agreement
 #                     check (plan host-c-serving-tier WP-4).
-#   (model keys)      Open WebUI          per-model settings (capability toggles, description)
-#                                         in Open WebUI's own config DB, keyed by `/v1/models`
-#                                         `id` — which llama-swap sets to the model KEY, not the
-#                                         alias (aliases ride in `meta.llamaswap.aliases`).
-#                                         Synced by the capability-sync script
-#                                         (plans/capability-surfacing-and-local-agent-endpoints.md
-#                                         WP-3). A key rename orphans that model's Open WebUI
-#                                         settings until the next sync — keys are therefore
-#                                         rename-sensitive for this consumer, though re-syncable
-#                                         (unlike the stored-alias consumers above, whose state
-#                                         is NOT regenerable). Capability field contract:
-#                                         docs/model-capabilities.md.
-#                                         The sync also OWNS `is_active` for every served key
-#                                         (router/catalog/catalog.json: active iff `openwebui` is in
-#                                         the key's `consumers`; router-only and embed/rerank keys
-#                                         are held INACTIVE, never deleted) and DERIVED effort rows
-#                                         with the stored id `<model key>--effort-<none|low|medium|
-#                                         xhigh>` (`base_model_id` = the model key,
+#   (router ids)      Open WebUI          per-model settings (capability toggles, description)
+#                                         in Open WebUI's own config DB, keyed by the ROUTER id
+#                                         `claude-local/<catalog id>` (plan open-webui-to-host-c
+#                                         WP-2; rows under the earlier raw model keys are
+#                                         deactivated by the sync, never deleted). The
+#                                         capability-sync script reads the offered ids from Open
+#                                         WebUI's own listing and joins each to the one node
+#                                         catalog declaring it, then by `modelKey` to that node's
+#                                         `metadata` here or in llama/nodes/du-host-c.config.yaml
+#                                         — so a model-KEY rename must move the catalog's
+#                                         `modelKey` in the same edit (as above), and a catalog
+#                                         id rename orphans that row until the next sync.
+#                                         Capability field contract: docs/model-capabilities.md;
+#                                         sync spec: scripts/openwebui_sync/README.md.
+#                                         The sync also OWNS `is_active` for every offered id
+#                                         (active iff `openwebui` is in the declaring catalog
+#                                         entry's `consumers`; utility ids from the node utility
+#                                         files are held INACTIVE, never deleted) and DERIVED effort
+#                                         rows with the stored id `claude-local/<id>--effort-<none|
+#                                         low|medium|xhigh>` (`base_model_id` = the router id,
 #                                         `params.reasoning_effort` = the level, from
 #                                         `effortKwargs` + none). That id family is a stored
 #                                         identifier, append-only from the first row landed; the
-#                                         `Qwen3.8-27B-UD-IQ3_S--effort-*` ids stay reserved with no
-#                                         backing model since 2026-12-06 (the Open WebUI stack is
-#                                         parked; fleet-tools `open_webui/AGENTS.md`).
+#                                         `<model key>--effort-*` ids (incl. `Qwen3.8-27B-UD-IQ3_S
+#                                         --effort-*`) stay reserved with no backing model.
 #
 # The onnx tier next door keeps its own registry with the same rules and the same header:
 # `onnx/models.yaml` (aliases `gliner2-base`, `gliner2-pii`).

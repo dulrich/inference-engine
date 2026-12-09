@@ -113,6 +113,115 @@ def _catalog_doc(visibility=None, ladders=None):
     }
 
 
+# ---------------------------------------------------------------------------
+# WP-2 (plan open-webui-to-host-c): the two-source join's declaration tree and Open WebUI listing.
+# ---------------------------------------------------------------------------
+
+PREFIX = "claude-local/"
+
+
+def _yaml_scalar(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_yaml_scalar(v) for v in value) + "]"
+    return json.dumps(value)
+
+
+def _yaml_map(mapping, indent):
+    lines = []
+    for key, value in mapping.items():
+        if isinstance(value, dict):
+            lines.append(" " * indent + f"{key}:")
+            lines.extend(_yaml_map(value, indent + 2))
+        else:
+            lines.append(" " * indent + f"{key}: {_yaml_scalar(value)}")
+    return lines
+
+
+def _metadata(context_length=131072, vision=False, sampling=None, quant="Q4_K_XL"):
+    """A served-config `metadata` block (the capability contract of docs/model-capabilities.md)."""
+    meta = {
+        "context_length": context_length,
+        "input_modalities": ["text", "image"] if vision else ["text"],
+        "output_modalities": ["text"],
+        "tool_calling": True,
+        "reasoning": "none",
+        "serving": {"quant": quant, "kv_cache_type": "f16", "flash_attention": False, "mtp": False},
+    }
+    if sampling is not None:
+        meta["sampling"] = dict(sampling)
+    return meta
+
+
+def _config_text(models):
+    """A served config in the fixed llama-swap layout: {model key: (display name, metadata dict or raw metadata text)}."""
+    lines = ["# fixture served config", "healthCheckTimeout: 120", "", "models:"]
+    for key, (name, metadata) in models.items():
+        lines += [f"  {key}:", f"    name: {json.dumps(name)}", "    aliases:", f"      - {key.lower()}", "    metadata:"]
+        if isinstance(metadata, str):
+            lines += metadata.splitlines()
+        else:
+            lines += _yaml_map(metadata, 6)
+            lines += ["      sources:", '        "sampling.temperature": {url: "https://example.invalid", verified: "2026-12-08"}']
+        lines += ["    cmd: |", "      /usr/local/bin/llama-server", "    checkEndpoint: /health", ""]
+    return "\n".join(lines) + "\n"
+
+
+def _chat_entry(gateway_id, model_key, consumers, effort=None):
+    entry = {"id": gateway_id, "modelKey": model_key, "consumers": list(consumers)}
+    if effort is not None:
+        entry["effortKwargs"] = effort
+    return entry
+
+
+def _node_files(chat=(), utility=(), config=None):
+    """One node's three declarations: catalog entries, utility entries ({id, kind}), served-config models."""
+    return {
+        "catalog": {"schema": "model-catalog-v1", "providers": {"claude-local": {"models": list(chat)}}},
+        "utility": {"schema": "model-utility-v1", "providers": {"claude-local": {"models": list(utility)}}},
+        "config": _config_text(config or {}),
+    }
+
+
+def _decl_tree(case, tower=None, host-c=None):
+    """Write a repo-root tree with both nodes' declarations at the production relative paths; return the root (cleaned up)."""
+    root = Path(tempfile.mkdtemp(prefix="owui-sync-decl-"))
+    case.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+    layout = {
+        "host-a": ("router/catalog/catalog.json", "router/catalog/utility.json", "llama/config.yaml"),
+        "du-host-c": (
+            "router/nodes/du-host-c.catalog.json",
+            "router/nodes/du-host-c.utility.json",
+            "llama/nodes/du-host-c.config.yaml",
+        ),
+    }
+    for node, files in (("host-a", tower or _node_files()), ("du-host-c", host-c or _node_files())):
+        catalog, utility, config = layout[node]
+        for rel, content in ((catalog, files["catalog"]), (utility, files["utility"]), (config, files["config"])):
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+    return root
+
+
+def _listing_entry(model_id):
+    """One `GET /api/models` entry in the production shape (an OpenAI-connection model as Open WebUI merges it)."""
+    return {
+        "id": model_id,
+        "name": model_id,
+        "object": "model",
+        "created": 1765152000,
+        "owned_by": "openai",
+        "connection_type": "external",
+        "openai": {"id": model_id, "object": "model", "owned_by": "inference-router"},
+        "urlIdx": 0,
+        "tags": [],
+    }
+
+
 class _RecordingHttp:
     """Stands in for `sync.client._http_json`; records every call and replays scripted responses.
 
@@ -147,7 +256,7 @@ class _RecordingHttp:
 
 
 class _FakeOpenWebUI:
-    """In-memory router + Open WebUI: serves both enumeration routes and APPLIES every write.
+    """In-memory Open WebUI: serves its own listing (`/api/models`), both enumeration routes, and APPLIES every write.
 
     Built for the `main()`-level tests, where the point is end-to-end behaviour (including
     idempotence on a second run) rather than one planned body. `/base` answers only rows with
@@ -156,9 +265,10 @@ class _FakeOpenWebUI:
     matching row sees it move the wrong way instead of silently passing.
     """
 
-    def __init__(self, router_models=(), rows=(), created_active=True):
+    def __init__(self, offered=(), rows=(), created_active=True, defaults=None):
         self.calls = []
-        self.router_models = [dict(m) for m in router_models]
+        self.offered = list(offered)
+        self.defaults = defaults
         self.rows = {row["id"]: dict(row) for row in rows}
         self.created_active = created_active
 
@@ -167,8 +277,20 @@ class _FakeOpenWebUI:
 
     def __call__(self, method, url, *, headers=None, body=None, timeout=None):
         self.calls.append((method, url, body))
-        if url.endswith("/v1/models") and "/api/" not in url:
-            return 200, {"data": [dict(m) for m in self.router_models]}
+        if url.endswith("/api/models"):
+            # Production shape: the connection's models, then every ACTIVE derived workspace row (a row WITH a base_model_id;
+            # a base-less row only overrides a connection model of the same id and is never listed on its own).
+            data = [_listing_entry(i) for i in self.offered]
+            data += [
+                dict(_listing_entry(r["id"]), info=dict(r))
+                for r in self.rows.values()
+                if r.get("base_model_id") is not None and r.get("is_active")
+            ]
+            return 200, {"data": data}
+        if url.endswith("/api/v1/configs/models"):
+            if self.defaults is None:
+                return 404, {"detail": "Not Found"}
+            return 200, dict(self.defaults)
         if url.endswith("/api/v1/models/base"):
             return 200, [dict(r) for r in self.rows.values() if r.get("base_model_id") is None]
         if url.endswith("/api/v1/models/export"):

@@ -20,10 +20,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import SyncError
-from .types import OpenWebUIRow, OpenWebUIRows, RequestBody, RouterEntry
-
-DEFAULT_ROUTER_URL = "http://127.0.0.1:4811"
-
+from .types import OpenWebUIRow, OpenWebUIRows, RequestBody
 
 REQUEST_TIMEOUT_S = 15
 
@@ -65,15 +62,40 @@ def _http_json(
     return status, parsed
 
 
-def fetch_router_models(router_url: str) -> List[RouterEntry]:
-    """GET <router>/v1/models, return the `data` list. Raises SyncError on any shape surprise."""
-    status, body = _http_json("GET", router_url.rstrip("/") + "/v1/models")
-    if status != 200 or not isinstance(body, dict) or "data" not in body:
+def fetch_offered_ids(openwebui_url: str, api_key: str) -> List[str]:
+    """Every model id Open WebUI itself lists: `GET {OPENWEBUI_URL}/api/models` with the admin Bearer key.
+
+    This is the merged listing Open WebUI offers (its connections' models plus workspace rows), so the ids it carries for the
+    router connection are exactly the ids Open WebUI is offered. Only `id` is relied on -- never `owned_by`, `kind`, `node` or
+    any other field Open WebUI may or may not relay. Raises SyncError on any shape surprise.
+    """
+    url = openwebui_url.rstrip("/") + "/api/models"
+    status, body = _http_json("GET", url, headers={"Authorization": f"Bearer {api_key}"})
+    data = body.get("data") if isinstance(body, dict) else None
+    if status != 200 or not isinstance(data, list):
         raise SyncError(
-            f"router capability discovery failed: GET {router_url}/v1/models "
-            f"returned status={status} body={body!r}"
+            f"offered-id discovery failed: GET {openwebui_url}/api/models returned status={status} body={body!r}"
         )
-    return body["data"]
+    return [entry["id"] for entry in data if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
+
+
+def fetch_saved_defaults(openwebui_url: str, api_key: str) -> Optional[Dict[str, List[str]]]:
+    """Open WebUI's saved model defaults (`GET /api/v1/configs/models`): {setting: [model id, ...]} for `DEFAULT_MODELS` and
+    `DEFAULT_PINNED_MODELS` (comma-separated strings or lists). Read-only and report-only: None when the route answers anything
+    else, never a failure."""
+    status, body = _http_json(
+        "GET", openwebui_url.rstrip("/") + "/api/v1/configs/models", headers={"Authorization": f"Bearer {api_key}"}
+    )
+    if status != 200 or not isinstance(body, dict):
+        return None
+    out: Dict[str, List[str]] = {}
+    for key in ("DEFAULT_MODELS", "DEFAULT_PINNED_MODELS"):
+        value = body.get(key)
+        if isinstance(value, str):
+            out[key] = [item.strip() for item in value.split(",") if item.strip()]
+        elif isinstance(value, list):
+            out[key] = [item for item in value if isinstance(item, str)]
+    return out
 
 
 def fetch_openwebui_rows(openwebui_url: str, api_key: str) -> OpenWebUIRows:

@@ -128,7 +128,7 @@ def build_description(entry: RouterEntry) -> str:
     return (
         f"{name} — {serving_str}. Tool calling: {tool_str}; reasoning: {reasoning}; "
         f"context: {ctx} tokens{modality_str}. Synced from inference-engine capability "
-        "metadata (llama router /v1/models)."
+        "metadata (the serving node's catalog + served config)."
     )
 
 
@@ -145,6 +145,17 @@ def compute_desired(entry: RouterEntry) -> DesiredRow:
         "sampling_params": {
             key: sampling[key] for key in SAMPLING_PARAM_KEYS if key in sampling
         },
+    }
+
+
+def compute_utility_desired(entry: RouterEntry) -> DesiredRow:
+    """A utility id (embed/rerank, declared in a node utility file) is not joined to any served config: its row carries only a
+    fixed description and no context length or sampling, and is held hidden by its empty consumers."""
+    return {
+        "vision": False,
+        "description": entry["utility"]["description"],
+        "context_length": None,
+        "sampling_params": {},
     }
 
 

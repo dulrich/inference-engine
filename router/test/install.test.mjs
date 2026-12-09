@@ -172,7 +172,7 @@ test("the bridge socket is opt-in, removed when the env drops it, and required b
   assert.equal(r.code, 0, r.err);
   const sockPath = path.join(units(f.home), "inference-router-bridge.socket");
   const sock = fs.readFileSync(sockPath, "utf8");
-  assert.match(sock, /^ListenStream=172\.29\.13\.1:4813$/m);
+  assert.match(sock, /^ListenStream=198\.51\.100\.1:4813$/m);
   assert.match(sock, /^FreeBind=yes$/m);
   assert.match(fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8"),
     /^Sockets=inference-router\.socket inference-router-bridge\.socket$/m);

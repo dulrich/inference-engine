@@ -225,6 +225,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 # The HIP launcher ships in both targets. Here (no fork payload) it exits 1 naming the missing payload and the `fork`
 # target; it never falls back to the Vulkan llama-server above (plan fork-serve-trio, "public boundary").
 COPY --chmod=0755 hip-llama-server /usr/local/bin/hip-llama-server
+# The Strata launcher likewise: without the strata-payload layer (every target but `fork`) it exits 1 naming the payload.
+COPY --chmod=0755 strata-server /usr/local/bin/strata-server
 
 # Read-only mount point for the GGUF library. Nothing in this image ever writes to it.
 VOLUME ["/models"]
@@ -264,13 +266,26 @@ RUN m=$(cat /usr/local/share/llama-hip/fork-commit); \
 # runtime stage's marker, as above, so this apt transaction cannot move glibc on sid.
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      "libc6=$(cat /usr/local/share/llama-abi/libc6.version)" libnuma1 \
+      "libc6=$(cat /usr/local/share/llama-abi/libc6.version)" libnuma1 python3 python3-venv \
     && rm -rf /var/lib/apt/lists/* && ln -s /opt/rocm-7.2.4 /opt/rocm
 USER app
 COPY --from=hip-payload rocm-7.2.4 /opt/rocm-7.2.4
 COPY --from=hip-payload llama /opt/llama-hip
 COPY --from=hip-payload fork-commit /opt/llama-hip/fork-commit
 RUN cmp /opt/llama-hip/fork-commit /usr/local/share/llama-hip/fork-commit
+# Strata (plan strata-qwen4-serving): the named context `strata-payload` = hip/data/strata-payload, filled by
+# `hip/strata/export.sh` (pin hip/strata/strata.txt). Layout /opt/strata/{bin/strata, bin/strata-vision,
+# bin/strata-vision-hip, terminal/, strata-commit, venv/}; the venv holds the payload's own pinned terminal/requirements.txt.
+# Launched only through /usr/local/bin/strata-server (llama/strata-server); run configs are bind-mounted at /app/strata.
+USER root
+COPY --from=strata-payload strata-commit /opt/strata/strata-commit
+RUN grep -Eqx '[0-9a-f]{40}' /opt/strata/strata-commit \
+    || { echo "strata payload marker '$(cat /opt/strata/strata-commit)' is not a 40-hex SHA, refusing" >&2; exit 1; }
+COPY --from=strata-payload bin /opt/strata/bin
+COPY --from=strata-payload terminal /opt/strata/terminal
+RUN python3 -m venv /opt/strata/venv \
+    && /opt/strata/venv/bin/pip install --no-cache-dir -q -r /opt/strata/terminal/requirements.txt \
+    && cd /opt/strata/terminal && PYTHONDONTWRITEBYTECODE=1 /opt/strata/venv/bin/python -c 'import serve.server'
 USER app
 
 # Build id baked last (after every RUN, so a per-commit GIT_SHA never invalidates the apt/payload layers): the fleet view's

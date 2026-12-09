@@ -148,6 +148,13 @@
 #                                         alias is reserved here so the append-only contract
 #                                         covers both nodes; its first consumers are the
 #                                         always-on agents planned for du-host-c.
+#   minicpm5-15b-q4km-c128k-kvq8  openwebui  NEW 2026-12-09 (plans/host-a-lfm3-minicpm5-15b.md WP-1):
+#   minicpm5-15b-q4km-c256k-kvq8             Open WebUI only, no external consumer. Routed `claude-local` rows
+#   lfm3-1.7b-qadq4-c256k-kvf16              in router/catalog/catalog.json (`consumers: ["openwebui",
+#   lfm3-vl-2b-q8-c128k-kvf16                "router"]`, no `cc`), reached by Open WebUI on du-host-c through
+#                                            the router federation; Open WebUI keys rows by the router id
+#                                            `claude-local/<alias>` (row below). Distinct from du-host-c's
+#                                            `lfm3-1.7b-qadq4-kvf16` (64k), which this file never serves.
 #   (du-host-c)      the three utility aliases `bge-m3`, `bge-reranker-v2` and `bge-small` are
 #                     ALSO served by du-host-c's node config from byte-identical files (same
 #                     /models-relative paths, sha256 recorded there), with one flag difference:
@@ -559,6 +566,179 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
+  # ── host-a additions, plan host-a-lfm3-minicpm5-15b WP-1 (2026-12-09): MiniCPM5-15B-A2.5B
+  # (Q4_K_M, q8_0 KV; c131072 and c262144) and LiquidAI LFM3-1.7B QAD-Q4_0 (c262144, f16 KV) and
+  # LFM3-VL-2B Q8_0 + F16 projector (c128000, f16 KV, image input), all on Vulkan b13002 with `-np 1`
+  # (the spike's slot shape). Open WebUI only, through the routed `claude-local` rows. Sampling from
+  # the openbmb and LiquidAI cards (2026-12-09); `reasoning` and `tool_calling` from body probes on
+  # :4811 (docs/spikes/host-a-lfm3-minicpm5-15b/wp1/). Fit: see the `matrix` sets below.
+  MiniCPM5-15B-A2.5B-Q4_K_M-c128k-q8_0:
+    name: "MiniCPM5-15B-A2.5B (Q4_K_M, 128k, q8_0 KV)"
+    aliases:
+      - minicpm5-15b-q4km-c128k-kvq8
+    metadata:
+      context_length: 131072
+      input_modalities: ["text"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "Q4_K_M"
+        kv_cache_type: "q8_0"
+        flash_attention: true
+        mtp: false
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        min_p: 0.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B", verified: "2026-12-09"}
+        "sampling.top_p": {url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B", verified: "2026-12-09"}
+        "sampling.top_k": {url: "none", reason: "card states top_k=20 only for non-thinking mode; the served default is thinking (card general-task thinking set states temperature/top_p/min_p only)"}
+        "sampling.min_p": {url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B", verified: "2026-12-09"}
+        "sampling.presence_penalty": {url: "none", reason: "card states presence_penalty only for non-thinking mode; silent for the thinking set served by default"}
+        "sampling.repetition_penalty": {url: "none", reason: "card gives repetition_penalty=1.05 only as a fallback 'if you encounter repetitive outputs', not as the recommended default"}
+        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this model; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/bartowski/MiniCPM5-15B-A2.5B-GGUF/MiniCPM5-15B-A2.5B-Q4_K_M.gguf
+      -c 131072
+      -ctk q8_0
+      -ctv q8_0
+      -np 1
+      -fa on
+      --jinja
+    ttl: 1800
+    checkEndpoint: /health
+
+  MiniCPM5-15B-A2.5B-Q4_K_M-c256k-q8_0:
+    name: "MiniCPM5-15B-A2.5B (Q4_K_M, 256k, q8_0 KV)"
+    aliases:
+      - minicpm5-15b-q4km-c256k-kvq8
+    metadata:
+      context_length: 262144
+      input_modalities: ["text"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "Q4_K_M"
+        kv_cache_type: "q8_0"
+        flash_attention: true
+        mtp: false
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        min_p: 0.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B", verified: "2026-12-09"}
+        "sampling.top_p": {url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B", verified: "2026-12-09"}
+        "sampling.top_k": {url: "none", reason: "card states top_k=20 only for non-thinking mode; the served default is thinking (card general-task thinking set states temperature/top_p/min_p only)"}
+        "sampling.min_p": {url: "https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B", verified: "2026-12-09"}
+        "sampling.presence_penalty": {url: "none", reason: "card states presence_penalty only for non-thinking mode; silent for the thinking set served by default"}
+        "sampling.repetition_penalty": {url: "none", reason: "card gives repetition_penalty=1.05 only as a fallback 'if you encounter repetitive outputs', not as the recommended default"}
+        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this model; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/bartowski/MiniCPM5-15B-A2.5B-GGUF/MiniCPM5-15B-A2.5B-Q4_K_M.gguf
+      -c 262144
+      -ctk q8_0
+      -ctv q8_0
+      -np 1
+      -fa on
+      --jinja
+    ttl: 1800
+    checkEndpoint: /health
+
+  LFM3-1.7B-QAD-Q4_0-c256k-f16:
+    name: "LiquidAI LFM3 1.7B (QAD-Q4_0, 256k, f16 KV)"
+    aliases:
+      - lfm3-1.7b-qadq4-c256k-kvf16
+    metadata:
+      context_length: 262144
+      input_modalities: ["text"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "QAD-Q4_0"
+        kv_cache_type: "f16"
+        flash_attention: true
+        mtp: false
+      sampling:
+        temperature: 0.1
+        top_k: 50
+        repetition_penalty: 1.1
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF", verified: "2026-12-09"}
+        "sampling.top_p": {url: "none", reason: "card states top_p 0.95 only for the math and science preset (temperature 1.0, top_k 20), not for the chat default served here"}
+        "sampling.top_k": {url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF", verified: "2026-12-09"}
+        "sampling.min_p": {url: "none", reason: "card silent on min_p"}
+        "sampling.presence_penalty": {url: "none", reason: "card silent on presence_penalty"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF", verified: "2026-12-09"}
+        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this model; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/LiquidAI/LFM3-1.7B-GGUF/LFM3-1.7B-QAD-Q4_0.gguf
+      -c 262144
+      -np 1
+      -fa on
+      --jinja
+    ttl: 1800
+    checkEndpoint: /health
+
+  LFM3-VL-2B-Q8_0-c128k-f16:
+    name: "LiquidAI LFM3-VL 2B (Q8_0, 128k, f16 KV, vision)"
+    aliases:
+      - lfm3-vl-2b-q8-c128k-kvf16
+    metadata:
+      context_length: 128000
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "Q8_0"
+        kv_cache_type: "f16"
+        flash_attention: true
+        mtp: false
+      sampling:
+        temperature: 0.1
+        top_p: 1.0
+        top_k: 50
+        min_p: 0.0
+        repetition_penalty: 1.1
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF", verified: "2026-12-09"}
+        "sampling.top_p": {url: "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF", verified: "2026-12-09"}
+        "sampling.top_k": {url: "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF", verified: "2026-12-09"}
+        "sampling.min_p": {url: "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF", verified: "2026-12-09"}
+        "sampling.presence_penalty": {url: "none", reason: "card silent on presence_penalty"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/LiquidAI/LFM3-VL-2B-GGUF", verified: "2026-12-09"}
+        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this model; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
+    cmd: |
+      ${llama_server_chat_common}
+      -m /models/LiquidAI/LFM3-VL-2B-GGUF/LFM3-VL-2B-Q8_0.gguf
+      -c 128000
+      -np 1
+      -fa on
+      --jinja
+      --mmproj /models/LiquidAI/LFM3-VL-2B-GGUF/mmproj-LFM3-VL-2B-F16.gguf
+    ttl: 1800
+    checkEndpoint: /health
+
   # ── Qwen4-35B-A3B (unsloth/Qwen4-35B-A3B-GGUF, UD-IQ2_XXS + BF16 projector), the local Claude
   # Code model and the vision replacement for gemma-4-12b-qat (plans/qwen4-serve-retire-gemma.md
   # WP-3). Vulkan b13002 (`qwen4exp`). Recipe from the plan's fit spike: all layers on GPU except
@@ -852,6 +1032,10 @@ matrix:
     q4c: Qwen4-35B-A3B-UD-IQ2_XXS-coder
     q4s: Qwen4-35B-A3B-UD-IQ2_XXS-strata
     cr4s: Qwen4-35B-A3B-Cloudroom-4bit-strata
+    mc128: MiniCPM5-15B-A2.5B-Q4_K_M-c128k-q8_0
+    mc256: MiniCPM5-15B-A2.5B-Q4_K_M-c256k-q8_0
+    lfm256: LFM3-1.7B-QAD-Q4_0-c256k-f16
+    lfmvl: LFM3-VL-2B-Q8_0-c128k-f16
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
@@ -889,3 +1073,17 @@ matrix:
     # prompt tokens + 6,000 generated, 4 image requests around it, recall correct, min free 773 MiB
     # >= 512 (reserve 512 read 118: fail).
     cr4s: "cr4s"
+    # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 131072, q8_0 KV, -fa on, -np 1; bge-m3 +
+    # reranker + bge-small resident, all four witnessed in /running): deepest request 126,874 prompt tokens, needle
+    # recalled, min free 3,460 MiB >= 512 (plan host-a-lfm3-minicpm5-15b WP-1; docs/spikes/host-a-lfm3-minicpm5-15b/wp1/).
+    mc128_retrieval: "mc128 & m3 & rr & sm"
+    # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 262144, q8_0 KV, -fa on, -np 1; solo, nothing
+    # else on the dGPU): deepest request 257,816 prompt tokens, needle recalled, min free 2,470 MiB >= 512.
+    mc256: "mc256"
+    # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 262144, f16 KV, -fa on, -np 1; bge-m3 +
+    # reranker + bge-small resident): deepest request 257,791 prompt tokens, needle recalled, min free 10,428 MiB >= 512.
+    lfm256_retrieval: "lfm256 & m3 & rr & sm"
+    # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 128000, f16 KV, -fa on, -np 1, F16 mmproj on the
+    # GPU; bge-m3 + reranker + bge-small resident): deepest request 123,807 prompt tokens, needle recalled, plus one
+    # image request (donut chart, answered 30% correctly), min free 10,636 MiB >= 512.
+    lfmvl_retrieval: "lfmvl & m3 & rr & sm"

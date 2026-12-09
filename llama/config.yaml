@@ -102,6 +102,15 @@
 #                                                     router/catalog/catalog.json `claude-local.models[]`
 #                                                     with `consumers: ["cc"]` (the Claude Code picker
 #                                                     row); solo set `q4c`, c262144 q4_0 KV + MTP.
+#   qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8   router claude-local   NEW 2026-12-08 (plans/strata-qwen4-
+#                               Open WebUI            serving.md WP-3): router/catalog/catalog.json
+#                                                     `claude-local.models[]` with `consumers: ["cc",
+#                                                     "openwebui"]`; Strata engine, solo set `q4s`,
+#                                                     c262144 int8 KV + MTP `--spec 3`.
+#   qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8   router claude-local   NEW 2026-12-08 (plans/strata-qwen4-
+#                               Open WebUI            serving.md WP-3): same catalog shape, `consumers:
+#                                                     ["cc", "openwebui"]`; the Cloudroom 4-bit on Strata,
+#                                                     solo set `cr4s`.
 #   bge-small         news-ingestion      Postgres `PRIMARY KEY (event_id, model)` in the
 #                                         `crisis24_enrich` schema. The wire alias and the
 #                                         stored id DIFFER on purpose: `bge-small` on the wire,
@@ -662,6 +671,89 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
+  # ── Strata-served Qwen4 (plans/strata-qwen4-serving.md WP-3): the Strata engine (HIP, MTP `--spec 3`,
+  # int8 KV, c262144, GPU picture reader) launched by `strata-server` from a tracked run config under
+  # llama/strata/ (bind-mounted at /app/strata). Run-config JSON is the projection source for the metadata
+  # block below (docs/model-capabilities.md "Strata entries"); `drafting: "mtp"` names the drafter. Solo
+  # set `q4s`; thinking is request-controlled like the llama.cpp Qwen4 entries. Fit: see `q4s`.
+  Qwen4-35B-A3B-UD-IQ2_XXS-strata:
+    name: "Qwen4 35B A3B (UD-IQ2_XXS) Strata, c256k MTP"
+    aliases:
+      - qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8
+    metadata:
+      context_length: 262144
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "UD-IQ2_XXS"
+        kv_cache_type: "int8"
+        flash_attention: false
+        mtp: true
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repetition_penalty: 1.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+    cmd: |
+      /usr/local/bin/strata-server --port ${PORT} --run-config /app/strata/qwen4-iq2xxs-mtp.json
+    ttl: 1800
+    checkEndpoint: /health
+
+  # The Cloudroom abliterated 4-bit on the same Strata recipe (its five gate tensors re-quantized
+  # IQ4_XS -> Q4_K by the prep recipe so Strata can pack it; experts spill to RAM). Solo set `cr4s`.
+  Qwen4-35B-A3B-Cloudroom-4bit-strata:
+    name: "Qwen4 35B A3B (Cloudroom 4-bit) Strata, c256k MTP"
+    aliases:
+      - qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8
+    metadata:
+      context_length: 262144
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "Cloudroom-4bit"
+        kv_cache_type: "int8"
+        flash_attention: false
+        mtp: true
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repetition_penalty: 1.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+    cmd: |
+      /usr/local/bin/strata-server --port ${PORT} --run-config /app/strata/qwen4-cloudroom4-mtp.json
+    ttl: 1800
+    checkEndpoint: /health
+
   # Retired from serving 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6/WP-7): Qwen3.6-35B-A3B,
   # Qwen3.8-27B IQ3_S with its four effort entries, and Gemma 12B QAT. Their entry comments live in
   # docs/models/{qwen3.6-35b-a3b,qwen3.8-27b,gemma-4-12b}.md "Serving-config history".
@@ -758,6 +850,8 @@ matrix:
     ink: Inkling-2-Mini-UD-Q2_K_XL
     q4: Qwen4-35B-A3B-UD-IQ2_XXS
     q4c: Qwen4-35B-A3B-UD-IQ2_XXS-coder
+    q4s: Qwen4-35B-A3B-UD-IQ2_XXS-strata
+    cr4s: Qwen4-35B-A3B-Cloudroom-4bit-strata
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
@@ -784,3 +878,14 @@ matrix:
     # it, min free 537 MiB >= 512 (plan WP-1 gate record). The margin is thin: any
     # other dGPU tenant (e.g. a 1.1 GiB llama-server) fails it, and any other set evicts the coder.
     q4c: "q4c"
+    # Headless fit gate 2026-12-08, served container (Strata v0.2.29 HIP engine, c262144, int8 KV, MTP
+    # --spec 3, GPU picture reader, --vram-reserve-mib 1152, expert cache auto = 6549 MiB; solo, nothing
+    # else on the dGPU): deepest request 254,507 prompt tokens + 6,000 generated, 4 image requests around
+    # it, recall correct, min free 794 MiB >= 512 (the spike's 512 MiB reserve read 144: fail). Any other
+    # set evicts it (retrieval traffic does, and the next Strata request reloads it).
+    q4s: "q4s"
+    # Headless fit gate 2026-12-08, served container (same recipe on the gate-fixed Cloudroom 4-bit,
+    # experts spill to RAM, expert cache auto = 6197 MiB at reserve 1152; solo): deepest request 254,507
+    # prompt tokens + 6,000 generated, 4 image requests around it, recall correct, min free 773 MiB
+    # >= 512 (reserve 512 read 118: fail).
+    cr4s: "cr4s"

@@ -571,7 +571,7 @@ models:
   # LFM3-VL-2B Q8_0 + F16 projector (c128000, f16 KV, image input), all on Vulkan b13002 with `-np 1`
   # (the spike's slot shape). Open WebUI only, through the routed `claude-local` rows. Sampling from
   # the openbmb and LiquidAI cards (2026-12-09); `reasoning` and `tool_calling` from body probes on
-  # :4811 (docs/spikes/host-a-lfm3-minicpm5-15b/wp1/). Fit: see the `matrix` sets below.
+  # :4811 (the plan's WP-1 gate record). Fit: see the `matrix` sets below.
   MiniCPM5-15B-A2.5B-Q4_K_M-c128k-q8_0:
     name: "MiniCPM5-15B-A2.5B (Q4_K_M, 128k, q8_0 KV)"
     aliases:
@@ -1075,7 +1075,7 @@ matrix:
     cr4s: "cr4s"
     # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 131072, q8_0 KV, -fa on, -np 1; bge-m3 +
     # reranker + bge-small resident, all four witnessed in /running): deepest request 126,874 prompt tokens, needle
-    # recalled, min free 3,460 MiB >= 512 (plan host-a-lfm3-minicpm5-15b WP-1; docs/spikes/host-a-lfm3-minicpm5-15b/wp1/).
+    # recalled, min free 3,460 MiB >= 512 (plan host-a-lfm3-minicpm5-15b WP-1 gate record).
     mc128_retrieval: "mc128 & m3 & rr & sm"
     # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 262144, q8_0 KV, -fa on, -np 1; solo, nothing
     # else on the dGPU): deepest request 257,816 prompt tokens, needle recalled, min free 2,470 MiB >= 512.

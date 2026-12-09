@@ -42,6 +42,21 @@ Landed by the `capability-surfacing-and-local-agent-endpoints` plan WP-1 (canary
 
 Optional `serving.*` keys appear only when the underlying flag is present — absence means "macro default", never "unknown". Optional `sampling.*` keys appear only when the model's HF card states that value — absence means "card silent", never "unknown" or a server default (see the `sampling` advisory-exception ground rule above); provenance lives in the sibling `sources` map, never in a `sampling.source` scalar (retired by the recipe audit), and the whole block is absent on non-chat (embed/rerank) models — as are `max_output` and `sources`, which are chat-only for the same reason, and which `check:recipes` therefore never asks of an `--embeddings`/`--reranking` entry. On a served chat entry "the card is silent" is not expressible as silence: each of the six `sampling.*` keys must either carry a value or carry a `sources` gap record naming it.
 
+### Strata entries
+
+Added by the `strata-qwen4-serving` plan WP-2. A served entry whose macro-expanded `cmd:` launches `strata-server` (launcher basename, e.g. `/usr/local/bin/strata-server --port ${PORT} --run-config /app/strata/<file>.json`) is a **Strata entry**: its projections are checked against its **run-config JSON, the source of truth** — llama.cpp flags in a Strata `cmd:` are not read for them. The container path `/app/strata/<file>.json` resolves to `<directory of the checked config>/strata/<file>.json` (the compose mount `llama/strata → /app/strata:ro`; node configs resolve relative to their own file). A missing `--port`/`--run-config`, a path outside `/app/strata/` or not `.json`, or an unreadable/unparseable run config (or one with no string `args` array) is a `strata-run-config` finding, never a skip. Projections, from the run config's `args` (reader: Strata `terminal/serve/server.py`, pinned v0.2.29):
+
+| Field | Projects from | Default when absent |
+| --- | --- | --- |
+| `context_length` | `--max-context` (else `--max-ctx`, else `--context`; server.py `StrataEngine` ~903-904) | `4096` |
+| `serving.kv_cache_type` | `--kv` value verbatim, `fp16` spelled `f16`; adds the value `int8` (Strata's 8-bit symmetric KV) to this field's vocabulary | `f16` (Strata's `fp16`, `qwen4_kind.py` ~687-689) |
+| `serving.mtp` | `true` requires both `--mtp <runtime>` and `--spec <n>`; `false` requires no `--mtp` | — |
+| `"image" ∈ input_modalities` | ⇔ the run config carries a `vision` object (server.py ~4103 adds `--vision` for it; ~10145 loads the picture reader from it) | no image |
+| `serving.quant` | must appear in the `--pack`, `--native` or `--ple-gguf` path | — |
+| `serving.flash_attention` | always `false` (it projects llama.cpp `-fa on`, which a Strata entry never carries) | — |
+
+Every other rule (required keys, sources, sampling, `max_output.*`, the optional `serving.*` flags whose absence means the default, vocabularies) applies to a Strata entry unchanged.
+
 ### Per-model provenance notes
 
 Recorded only where an approved source **contradicts** a value already landed — a source that merely confirms a landed value needs no note (the `sources` entry is the record).

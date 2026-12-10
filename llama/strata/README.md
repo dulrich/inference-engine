@@ -6,4 +6,4 @@ Schema: Strata's own run-config JSON (`exe`, `args`, `cwd`, `tokenizer`, `model_
 
 Plan `strata-qwen4-serving` WP-3 adds the per-model files.
 
-The UD-IQ2_XXS config (`qwen4-iq2xxs-mtp.json`) pins the conversation cache to 16,384 MiB (`--conversation-cache-mib 16384`; plan `local-agent-concurrency` WP-2, evidence `docs/spikes/local-agent-concurrency/WP-1-RESULT.md`). The Cloudroom and Q4_K_XL configs stay on the automatic budget (sized from free RAM at start): they place experts differently and have no memory evidence of their own.
+The UD-IQ2_XXS config (`qwen4-iq2xxs-mtp.json`) pins the conversation cache to 16,384 MiB (`--conversation-cache-mib 16384`; plan `local-agent-concurrency` WP-2, measured in its WP-1 five-session replay). The Cloudroom and Q4_K_XL configs stay on the automatic budget (sized from free RAM at start): they place experts differently and have no memory evidence of their own.

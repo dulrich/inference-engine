@@ -1,0 +1,8 @@
+{"exe": "/opt/strata/bin/strata",
+ "args": ["--pack", "/models/strata/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL/pack", "--native", "/models/strata/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL/trunk40.gguf", "--native-dense-gguf", "/models/strata/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL/trunk40.gguf",
+          "--ple-gguf", "/models/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf", "--expert-profile", "/models/strata/qwen4/profile-40x256.bin", "--expert-cache", "auto",
+          "--prefill", "4096", "--vram-reserve-mib", "1152", "--kv", "int8", "--mtp", "/models/strata/qwen4/mtp-rt", "--spec", "3", "--spec-min-p", "0.5",
+          "--max-context", "262144"],
+ "cwd": "/opt/strata/terminal", "tokenizer": "/models/strata/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL/pack/tokenizer", "model_name": "qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8", "arch": "qwen4exp_q4_lite", "drafting": "mtp",
+ "log": "/tmp/strata-qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8.log",
+ "vision": {"exe": "/opt/strata/bin/strata-vision-hip", "cpu_exe": "/opt/strata/bin/strata-vision", "mmproj": "/models/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf", "model": "/models/strata/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL/trunk40.gguf", "gpu": true, "max_tokens": 1024}}

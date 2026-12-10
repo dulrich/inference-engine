@@ -111,6 +111,10 @@
 #                               Open WebUI            serving.md WP-3): same catalog shape, `consumers:
 #                                                     ["cc", "openwebui"]`; the Cloudroom 4-bit on Strata,
 #                                                     solo set `cr4s`.
+#   qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8   router claude-local   NEW 2026-12-09 (plans/strata-qwen4-q4kxl-
+#                               Open WebUI            serving.md WP-1): same catalog shape, `consumers:
+#                                                     ["cc", "openwebui"]`; the UD-Q4_K_XL on Strata,
+#                                                     solo set `q4xs`.
 #   bge-small         news-ingestion      Postgres `PRIMARY KEY (event_id, model)` in the
 #                                         `crisis24_enrich` schema. The wire alias and the
 #                                         stored id DIFFER on purpose: `bge-small` on the wire,
@@ -934,6 +938,46 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
+  # Unsloth UD-Q4_K_XL on the same Strata recipe (plans/strata-qwen4-q4kxl-serving.md WP-1; the PLE
+  # source is the UD-IQ2_XXS shard 2, byte-identical). Solo set `q4xs`.
+  Qwen4-35B-A3B-UD-Q4_K_XL-strata:
+    name: "Qwen4 35B A3B (UD-Q4_K_XL) Strata, c256k MTP"
+    aliases:
+      - qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8
+    metadata:
+      context_length: 262144
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "UD-Q4_K_XL"
+        kv_cache_type: "int8"
+        flash_attention: false
+        mtp: true
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 20
+        min_p: 0.0
+        presence_penalty: 0.0
+        repetition_penalty: 1.0
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.top_k": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.min_p": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.presence_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "sampling.repetition_penalty": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+        "max_output.answer_tokens": {url: "https://huggingface.co/Qwen/Qwen4-35B-A3B", verified: "2026-12-06"}
+    cmd: |
+      /usr/local/bin/strata-server --port ${PORT} --run-config /app/strata/qwen4-q4kxl-mtp.json
+    ttl: 1800
+    checkEndpoint: /health
+
   # Retired from serving 2026-12-06 (plans/qwen4-serve-retire-gemma.md WP-6/WP-7): Qwen3.6-35B-A3B,
   # Qwen3.8-27B IQ3_S with its four effort entries, and Gemma 12B QAT. Their entry comments live in
   # docs/models/{qwen3.6-35b-a3b,qwen3.8-27b,gemma-4-12b}.md "Serving-config history".
@@ -1032,6 +1076,7 @@ matrix:
     q4c: Qwen4-35B-A3B-UD-IQ2_XXS-coder
     q4s: Qwen4-35B-A3B-UD-IQ2_XXS-strata
     cr4s: Qwen4-35B-A3B-Cloudroom-4bit-strata
+    q4xs: Qwen4-35B-A3B-UD-Q4_K_XL-strata
     mc128: MiniCPM5-15B-A2.5B-Q4_K_M-c128k-q8_0
     mc256: MiniCPM5-15B-A2.5B-Q4_K_M-c256k-q8_0
     lfm256: LFM3-1.7B-QAD-Q4_0-c256k-f16
@@ -1073,6 +1118,12 @@ matrix:
     # prompt tokens + 6,000 generated, 4 image requests around it, recall correct, min free 773 MiB
     # >= 512 (reserve 512 read 118: fail).
     cr4s: "cr4s"
+    # Headless fit gate 2026-12-09, served container (Strata v0.2.29 HIP engine, c262144, int8 KV, MTP
+    # --spec 3, GPU picture reader, --vram-reserve-mib 1152, expert cache auto = 5937 MiB; solo, nothing
+    # else on the dGPU): deepest request 254,357 prompt tokens + 6,000 generated, 4 image requests around
+    # it, recall correct, min free 759 MiB >= 512 (plan strata-qwen4-q4kxl-serving WP-1 gate record).
+    # Any other set evicts it (retrieval traffic does, and the next Strata request reloads it).
+    q4xs: "q4xs"
     # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 131072, q8_0 KV, -fa on, -np 1; bge-m3 +
     # reranker + bge-small resident, all four witnessed in /running): deepest request 126,874 prompt tokens, needle
     # recalled, min free 3,460 MiB >= 512 (plan host-a-lfm3-minicpm5-15b WP-1 gate record).

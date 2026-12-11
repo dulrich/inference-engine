@@ -2,7 +2,7 @@
 
 All notable changes to the inference-engine `llama` component, released as `llama-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.5.0 — 2026-12-11
 
 - Strata run configs (plan `strata-4bit-cache-and-ple-tmpfs`): `qwen4-cloudroom4-mtp.json` pins `--conversation-cache-mib 16384` (was automatic; in the five-session replay makespan -34%, re-reads -79%, container peak 28.5 GiB), and `qwen4-q4kxl-mtp.json` pins `--ple-io direct --conversation-cache-mib 4864 --conversation-cache-min-tokens 0` (its previous live behaviour: at the 40 GiB ceiling the automatic choice moves its embedding table into RAM, measured slower, 2,857 s against 2,687 s five-session makespan). The llama container's memory ceiling rises 36 GiB to 40 GiB (`mem_limit: 40g`, `memswap_limit: 80g` in the fleet compose file; image unchanged), which the Cloudroom 16,384 MiB cache needs. Both packs re-passed the headless fit gate at the new state (254,357 prompt + 6,000 generated, min free 777 and 773 MiB >= 512). Existing aliases, models and sets are unchanged.
 - Strata `Qwen4-35B-A3B-UD-IQ2_XXS-strata` run config `llama/strata/qwen4-iq2xxs-mtp.json` pins the conversation cache with `--conversation-cache-mib 16384` (was auto-sized from free RAM, 6,656 MiB at the last start; plan `local-agent-concurrency` WP-2): in the plan's five-session replay (WP-1) it cut makespan 49.5% and re-reads 82.3% with a 21.41 GiB container peak and no OOM against the 36 GiB limit. The Cloudroom and Q4_K_XL configs keep the automatic budget. Existing aliases, models and sets are unchanged.

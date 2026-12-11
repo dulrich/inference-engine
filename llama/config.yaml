@@ -1116,13 +1116,17 @@ matrix:
     # Headless fit gate 2026-12-08, served container (same recipe on the gate-fixed Cloudroom 4-bit,
     # experts spill to RAM, expert cache auto = 6197 MiB at reserve 1152; solo): deepest request 254,507
     # prompt tokens + 6,000 generated, 4 image requests around it, recall correct, min free 773 MiB
-    # >= 512 (reserve 512 read 118: fail).
+    # >= 512 (reserve 512 read 118: fail). Re-gated 2026-12-11 at the 40 GiB container ceiling with
+    # --conversation-cache-mib 16384 (plan strata-4bit-cache-and-ple-tmpfs WP-2): deepest request 254,357
+    # prompt tokens + 6,000 generated, recall correct, min free 777 MiB >= 512.
     cr4s: "cr4s"
     # Headless fit gate 2026-12-09, served container (Strata v0.2.29 HIP engine, c262144, int8 KV, MTP
     # --spec 3, GPU picture reader, --vram-reserve-mib 1152, expert cache auto = 5937 MiB; solo, nothing
     # else on the dGPU): deepest request 254,357 prompt tokens + 6,000 generated, 4 image requests around
     # it, recall correct, min free 759 MiB >= 512 (plan strata-qwen4-q4kxl-serving WP-1 gate record).
     # Any other set evicts it (retrieval traffic does, and the next Strata request reloads it).
+    # Re-gated 2026-12-11 at the 40 GiB container ceiling with --ple-io direct and --conversation-cache-mib
+    # 4864 (plan strata-4bit-cache-and-ple-tmpfs WP-2): same depth, recall correct, min free 773 MiB >= 512.
     q4xs: "q4xs"
     # Headless fit gate 2026-12-09, served container (Vulkan b13002, -c 131072, q8_0 KV, -fa on, -np 1; bge-m3 +
     # reranker + bge-small resident, all four witnessed in /running): deepest request 126,874 prompt tokens, needle

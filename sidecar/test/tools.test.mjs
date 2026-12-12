@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { withSidecar, req, msgBody, sentTo, waitFor } from "./helpers.mjs";
+import { withSidecar, req, msgBody, sentTo, waitFor, SIMPLE_TURN } from "./helpers.mjs";
 
 const call = (callId, tool, args) => ({ request: "item/tool/call", params: { callId, tool, arguments: args } });
 const toolResponses = h => h.trace().filter(e => e.kind === "in" && e.frame?.result?.contentItems).map(e => e.frame.result);
@@ -215,4 +215,87 @@ test("a duplicate second request joins the in-flight turn: both connections get 
   assert.equal(log.filter(l => l.kind === "orphan-tool-result").length, 0, "the duplicate's echo of c1 is absorbed, not reported");
   assert.equal(log.filter(l => l.kind === "http" && l.mode === "tool-result").length, 2, "one http row per request");
   assert.equal(sentTo(h.trace(), "turn/start").length, 1, "no fresh turn/start on the blocked thread");
+});
+
+// ---- mid-thread interleaved system text (WP-1 of sidecar-context-signals-and-images) ----
+
+const HOOK = text => ({ role: "system", content: [{ type: "text", text: `PostToolUse:Read hook additional context: ${text}` }] });
+const BASH = [{ name: "Bash", description: "run", input_schema: { type: "object" } }];
+const wrap = text => `<harness-context>\n${text}\n</harness-context>`;
+const toolUse = id => ({ type: "tool_use", id, name: "Bash", input: {} });
+const result = id => ({ role: "user", content: [{ type: "tool_result", tool_use_id: id, content: `out-${id}` }] });
+const turnTexts = h => sentTo(h.trace(), "turn/start").map(f => f.params.input[0].text);
+
+test("a new interleaved system message rides the tool output as an extra inputText item, once", async t => {
+  const h = await withSidecar({
+    scenario: { turns: [[call("c1", "Bash", {}), { awaitToolResults: 1 }, call("c2", "Bash", {}), { awaitToolResults: 1 }, { text: "done" }, { complete: {} }]] },
+  });
+  t.after(() => h.close());
+  const first = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH, messages: [{ role: "user", content: "hi" }, HOOK("folded")] }) });
+  assert.equal(first.json.stop_reason, "tool_use");
+  const hist = [{ role: "user", content: "hi" }, { role: "assistant", content: [toolUse("c1")] }, result("c1")];
+
+  // a repeat of the folded message: nothing new, so the frame is exactly today's
+  const second = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH, messages: [...hist, HOOK("folded")] }) });
+  assert.equal(second.json.stop_reason, "tool_use");
+  assert.deepEqual(toolResponses(h)[0], { contentItems: [{ type: "inputText", text: "out-c1" }], success: true });
+  assert.equal(h.log().filter(l => l.kind === "http")[1].nSystemForwarded, 0);
+
+  // a new one rides the next tool output; the folded one is not repeated
+  const hist2 = [...hist, { role: "assistant", content: [toolUse("c2")] }, result("c2")];
+  const third = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH, messages: [...hist2, HOOK("folded"), HOOK("fresh")] }) });
+  assert.equal(third.json.stop_reason, "end_turn");
+  const answers = toolResponses(h);
+  assert.deepEqual(answers[1], {
+    contentItems: [{ type: "inputText", text: "out-c2" }, { type: "inputText", text: wrap("PostToolUse:Read hook additional context: fresh") }],
+    success: true,
+  });
+  assert.equal(h.log().filter(l => l.kind === "http")[2].nSystemForwarded, 1);
+});
+
+test("in next-turn mode a new interleaved system message is prepended to the turn input; a repeat is not", async t => {
+  const h = await withSidecar({ scenario: { defaultTurn: SIMPLE_TURN } });
+  t.after(() => h.close());
+  const turn1 = [{ role: "user", content: "one" }, HOOK("a")];
+  await req(h, "/codex-a/v1/messages", { body: msgBody({ messages: turn1 }) });
+  const carry = [{ role: "user", content: "one" }, { role: "assistant", content: "hello world" }];
+  await req(h, "/codex-a/v1/messages", { body: msgBody({ messages: [...carry, { role: "user", content: "two" }, HOOK("a"), HOOK("b")] }) });
+  const more = [...carry, { role: "user", content: "two" }, { role: "assistant", content: "hello world" }];
+  await req(h, "/codex-a/v1/messages", { body: msgBody({ messages: [...more, { role: "user", content: "three" }, HOOK("a"), HOOK("b")] }) });
+  const texts = turnTexts(h);
+  assert.equal(texts[0], "one", "a request with nothing new is byte-identical to today's");
+  assert.equal(texts[1], `${wrap("PostToolUse:Read hook additional context: b")}\n\ntwo`);
+  assert.equal(texts[2], "three", "a repeat is never re-sent");
+  assert.deepEqual(h.log().filter(l => l.kind === "http").map(l => l.nSystemForwarded), [0, 1, 0]);
+});
+
+test("equal text at a second position is a new occurrence", async t => {
+  const h = await withSidecar({ scenario: { defaultTurn: SIMPLE_TURN } });
+  t.after(() => h.close());
+  await req(h, "/codex-a/v1/messages", { body: msgBody({ messages: [{ role: "user", content: "one" }, HOOK("same")] }) });
+  const carry = [{ role: "user", content: "one" }, { role: "assistant", content: "hello world" }];
+  await req(h, "/codex-a/v1/messages", { body: msgBody({ messages: [...carry, { role: "user", content: "two" }, HOOK("same"), HOOK("same")] }) });
+  assert.equal(turnTexts(h)[1], `${wrap("PostToolUse:Read hook additional context: same")}\n\ntwo`);
+});
+
+test("a signal on a replayed request rides the next turn/start", async t => {
+  const h = await withSidecar({
+    scenario: { turns: [[call("c1", "Bash", {}), { awaitToolResults: 1 }, { text: "done" }, { complete: {} }], SIMPLE_TURN] },
+  });
+  t.after(() => h.close());
+  await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH }) });
+  const hist = [{ role: "user", content: "hi" }, { role: "assistant", content: [toolUse("c1")] }, result("c1")];
+  const done = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH, messages: hist }) });
+  assert.equal(done.json.stop_reason, "end_turn");
+  // the straggler retry of that request carries a new signal; it is answered by replay
+  const retry = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH, messages: [...hist, HOOK("late")] }) });
+  assert.equal(retry.status, 200, retry.text);
+  assert.ok(h.log().some(l => l.kind === "replayed-outcome"), "the retry is a replay");
+  assert.equal(turnTexts(h).length, 1);
+  // the next turn carries it, once
+  await req(h, "/codex-a/v1/messages", {
+    body: msgBody({ tools: BASH, messages: [...hist, { role: "assistant", content: "done" }, { role: "user", content: "next" }, HOOK("late")] }),
+  });
+  assert.equal(turnTexts(h)[1], `${wrap("PostToolUse:Read hook additional context: late")}\n\nnext`);
+  assert.deepEqual(h.log().filter(l => l.kind === "http").map(l => l.nSystemForwarded), [0, 0, 0, 1]);
 });

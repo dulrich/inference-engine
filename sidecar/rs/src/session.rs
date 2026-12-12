@@ -12,6 +12,7 @@ use crate::persona;
 use crate::request::Token;
 use crate::sidecar::{err, lock, with_world, Shared, World};
 use crate::sinks;
+use crate::sysctx::SysTracker;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use tokio::sync::oneshot;
@@ -75,6 +76,8 @@ pub struct Session {
     /// callId -> JSON-RPC request id, in insertion order (abandonment answers in order).
     pub parked: Vec<(CallId, Value)>,
     pub delivered: HashSet<String>,
+    /// Interleaved system text given to the thread / waiting for the next frame.
+    pub sysctx: SysTracker,
     pub turn_open: bool,
     pub batch: Vec<ToolCall>,
     /// The batch debounce: when the open batch settles (moved by each new call), and the
@@ -137,6 +140,7 @@ impl Session {
             last_effort: None,
             parked: Vec::new(),
             delivered: HashSet::new(),
+            sysctx: SysTracker::default(),
             turn_open: false,
             batch: Vec::new(),
             batch_due: None,
@@ -520,6 +524,18 @@ pub fn on_frame(w: &mut World, sid: u64, ev: Frame) {
 
 /// Answers a parked tool call; false when there is none to answer.
 pub fn answer_parked(w: &mut World, sid: u64, call: &CallId, text: &str, success: bool) -> bool {
+    answer_parked_with(w, sid, call, text, success, None)
+}
+
+/// [`answer_parked`], with an optional extra `inputText` item (harness context) after the result.
+pub fn answer_parked_with(
+    w: &mut World,
+    sid: u64,
+    call: &CallId,
+    text: &str,
+    success: bool,
+    extra: Option<&str>,
+) -> bool {
     let Some(s) = w.sessions.get_mut(&sid) else {
         return false;
     };
@@ -529,10 +545,14 @@ pub fn answer_parked(w: &mut World, sid: u64, call: &CallId, text: &str, success
     let (_, id) = s.parked.remove(i);
     let pi = s.persona;
     let text = if text.is_empty() { "(empty)" } else { text };
+    let mut items = vec![json!({ "type": "inputText", "text": text })];
+    if let Some(x) = extra {
+        items.push(json!({ "type": "inputText", "text": x }));
+    }
     persona::send(
         w,
         pi,
-        &json!({ "jsonrpc": "2.0", "id": id, "result": { "contentItems": [{ "type": "inputText", "text": text }], "success": success } }),
+        &json!({ "jsonrpc": "2.0", "id": id, "result": { "contentItems": items, "success": success } }),
     );
     true
 }

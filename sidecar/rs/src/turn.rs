@@ -11,8 +11,10 @@ use crate::protocol::{base_instructions_of, text_of, to_dynamic_tools};
 use crate::request::{renders_transcript, turn_input_text, Content, ContentBlock};
 use crate::session;
 use crate::sidecar::{err, lock, Shared, World};
+use crate::sysctx;
 use crate::thread_config::{feature_readings, verify_features, verify_instruction_sources};
 use serde_json::{json, Map, Value};
+use std::sync::atomic::Ordering;
 
 pub fn still_mine(w: &World, rc: &Rc) -> Result<(), SidecarError> {
     if w.sessions.get(&rc.sid).and_then(|s| s.owner_id()) == Some(rc.token_id) {
@@ -63,6 +65,7 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         let tid = crate::codex::started_thread_id(&started);
         if let Some(s) = w.sessions.get_mut(&rc.sid) {
             s.thread_id = tid.clone();
+            s.sysctx.reset_to(&rc.norm.system_occurrences);
             s.model = Some(rc.ident.parsed.model.clone());
         }
         let Some(tid) = tid else {
@@ -250,12 +253,27 @@ fn relayed_text(content: Option<&Content>, tools: &[Value]) -> String {
 /// Returns the number of re-sent results silently absorbed.
 pub fn deliver_tool_results(w: &mut World, rc: &Rc) -> usize {
     let mut deduped = 0;
+    let mut attached = false;
     for tr in &rc.norm.tool_results() {
         let text = relayed_text(tr.content.as_ref(), rc.norm.req.tool_list());
         let id = tr.tool_use_id.clone().unwrap_or(Value::Null);
         let ok = !tr.is_error();
         let call = CallId(session::id_key(&id));
-        if session::answer_parked(w, rc.sid, &call, &text, ok) {
+        // Queued harness context rides once, on the first answered call's output.
+        let extra = match w.sessions.get(&rc.sid) {
+            Some(s) if !attached && s.parked_get(&call).is_some() && s.sysctx.has_queued() => {
+                Some(sysctx::wrapped(s.sysctx.peek()))
+            }
+            _ => None,
+        };
+        if session::answer_parked_with(w, rc.sid, &call, &text, ok, extra.as_deref()) {
+            if extra.is_some() {
+                attached = true;
+                if let Some(s) = w.sessions.get_mut(&rc.sid) {
+                    let n = s.sysctx.take().len();
+                    rc.forwarded.fetch_add(n, Ordering::Relaxed);
+                }
+            }
             continue;
         }
         let delivered = w
@@ -280,7 +298,7 @@ pub async fn start_turn(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         let mut w = lock(me);
         let w = &mut *w;
         let n = &rc.norm;
-        let text = turn_input_text(rc.mode, &n.msgs);
+        let mut text = turn_input_text(rc.mode, &n.msgs);
         if renders_transcript(rc.mode, &n.msgs) {
             w.log(
                 "rehydrated",
@@ -290,6 +308,12 @@ pub async fn start_turn(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         let Some(s) = w.sessions.get_mut(&rc.sid) else {
             return Err(superseded());
         };
+        if s.sysctx.has_queued() {
+            // sent by the `turn/start` below, in this same critical section
+            let occs = s.sysctx.take();
+            rc.forwarded.fetch_add(occs.len(), Ordering::Relaxed);
+            text = format!("{}\n\n{text}", sysctx::wrapped(&occs));
+        }
         let mut tp = Map::new();
         tp.insert(
             "threadId".into(),

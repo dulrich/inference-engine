@@ -44,6 +44,8 @@ pub struct Rc {
     pub token: Token,
     pub token_id: u64,
     pub sink: u64,
+    /// Interleaved system occurrences this request's frames carried (`nSystemForwarded`).
+    pub forwarded: std::sync::atomic::AtomicUsize,
 }
 
 enum Plan {
@@ -186,7 +188,12 @@ pub async fn run(
             token,
             token_id,
             sink,
+            forwarded: std::sync::atomic::AtomicUsize::new(0),
         };
+        // every request offers its occurrences, whether it drives, joins or is replayed
+        if let Some(s) = w.sessions.get_mut(&sid) {
+            s.sysctx.observe(&rc.norm.system_occurrences);
+        }
         let sess = &w.sessions[&sid];
         let plan = match disposition_of(sess, &rc.token) {
             Disposition::Replay { outcome } => {

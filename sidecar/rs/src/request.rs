@@ -512,6 +512,8 @@ pub struct Normalized {
     pub other_msgs: Vec<Message>,
     pub raw_cwd: Option<String>,
     pub interleaved_text: String,
+    /// The interleaved system entries as ordered occurrences (see `sysctx`).
+    pub system_occurrences: Vec<crate::sysctx::Occ>,
     pub stream: bool,
 }
 
@@ -546,6 +548,7 @@ pub fn normalize_request(mut req: Request, headers: Option<HeaderMap>) -> Normal
     Normalized {
         raw_cwd: protocol::extract_cwd(&other_msgs, &system_text),
         interleaved_text: protocol::interleaved_system_text(&other_msgs),
+        system_occurrences: crate::sysctx::occurrences(&other_msgs),
         stream: req.stream,
         headers: headers.unwrap_or_default(),
         req,

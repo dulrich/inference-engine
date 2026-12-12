@@ -92,6 +92,10 @@ pub(crate) fn log_http(w: &mut World, rc: &Rc, h: HttpRow<'_>) {
     put("stop_reason", stop_reason.clone());
     put("nMessages", Value::from(n.msgs.len()));
     put("nSystemRole", Value::from(n.other_msgs.len()));
+    put(
+        "nSystemForwarded",
+        Value::from(rc.forwarded.load(std::sync::atomic::Ordering::Relaxed)),
+    );
     put("nTools", Value::from(n.req.tool_list().len()));
     put("toolCalls", tool_calls.clone());
     put("usage", usage_out(Some(usage)));

@@ -2,6 +2,10 @@
 
 All notable changes to the inference-engine `llama` component, released as `llama-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
+## Unreleased
+
+- llama-swap build stage moves to `golang:1.27.5-trixie` and its image-only `klauspost/compress` override to v1.20.2 (plan `devops-round-2026-12-12` WP-2), closing the go1.27.4 `stdlib` and compress 1.18.7 advisories in the `fork` and `cuda` images. llama-swap stays at v243; aliases, models and sets are unchanged.
+
 ## 0.5.0 — 2026-12-11
 
 - Strata run configs (plan `strata-4bit-cache-and-ple-tmpfs`): `qwen4-cloudroom4-mtp.json` pins `--conversation-cache-mib 16384` (was automatic; in the five-session replay makespan -34%, re-reads -79%, container peak 28.5 GiB), and `qwen4-q4kxl-mtp.json` pins `--ple-io direct --conversation-cache-mib 4864 --conversation-cache-min-tokens 0` (its previous live behaviour: at the 40 GiB ceiling the automatic choice moves its embedding table into RAM, measured slower, 2,857 s against 2,687 s five-session makespan). The llama container's memory ceiling rises 36 GiB to 40 GiB (`mem_limit: 40g`, `memswap_limit: 80g` in the fleet compose file; image unchanged), which the Cloudroom 16,384 MiB cache needs. Both packs re-passed the headless fit gate at the new state (254,357 prompt + 6,000 generated, min free 777 and 773 MiB >= 512). Existing aliases, models and sets are unchanged.

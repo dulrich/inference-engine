@@ -108,6 +108,8 @@ pub struct Config {
     pub app_server_cmd: String,
     pub ping_ms: u64,
     pub batch_ms: u64,
+    /// Most tool calls per client response (`SIDECAR_MAX_TOOL_BATCH`); 0 = uncapped.
+    pub max_tool_batch: usize,
     pub turn_timeout_ms: u64,
     pub backoff_ms: u64,
     pub bind_retry_ms: u64,
@@ -217,6 +219,7 @@ pub fn read_config(env: &HashMap<String, String>) -> Result<Config, String> {
         app_server_cmd: get("SIDECAR_APP_SERVER_CMD").unwrap_or("").to_string(),
         ping_ms: int(env, "SIDECAR_PING_MS", 15_000)?,
         batch_ms: int(env, "SIDECAR_BATCH_MS", 200)?,
+        max_tool_batch: int(env, "SIDECAR_MAX_TOOL_BATCH", 8)?,
         turn_timeout_ms: int(env, "SIDECAR_TURN_TIMEOUT_MS", 300_000)?,
         backoff_ms: int(env, "SIDECAR_BACKOFF_MS", 1000)?,
         bind_retry_ms: int(env, "SIDECAR_BIND_RETRY_MS", 500)?,

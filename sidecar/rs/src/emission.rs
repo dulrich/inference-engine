@@ -231,15 +231,32 @@ pub(crate) fn emit_outcome(
                 sinks::tool_use(w, *sk, block);
             }
         }
-        if batch.len() > 1 {
+        let (capped, held) = w.sessions.get(&rc.sid).map_or((false, 0), |s| {
+            let held: usize = s
+                .pending_outcomes
+                .iter()
+                .map(|o| match o {
+                    Outcome::ToolUse(b) => b.len(),
+                    _ => 0,
+                })
+                .sum();
+            (s.capped_open, held)
+        });
+        if batch.len() > 1 || capped {
             let tid = w.sessions[&rc.sid]
                 .thread_id
                 .as_ref()
                 .map_or(Value::Null, Value::from);
             w.log(
                 "parallel-tool-batch",
-                json!({ "persona": rc.persona, "threadId": tid, "n": batch.len() }),
+                json!({ "persona": rc.persona, "threadId": tid, "n": batch.len(),
+                        "capped": capped, "held": held }),
             );
+        }
+        if held == 0 {
+            if let Some(s) = w.sessions.get_mut(&rc.sid) {
+                s.capped_open = false;
+            }
         }
     }
     let Some(s) = w.sessions.get_mut(&rc.sid) else {

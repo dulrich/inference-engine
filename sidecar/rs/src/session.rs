@@ -99,6 +99,8 @@ pub struct Session {
     pub turn_text: Vec<String>,
     pub last_outcome: Option<LastOutcome>,
     pub pending_outcomes: Vec<Outcome>,
+    /// A cap split is in flight: this and the held slices came from one capped batch.
+    pub capped_open: bool,
     pub resolve: Option<oneshot::Sender<Outcome>>,
     pub closed: bool,
     /// A weak-key session whose key now maps to a successor: it runs its in-flight work to
@@ -159,6 +161,7 @@ impl Session {
             turn_text: Vec::new(),
             last_outcome: None,
             pending_outcomes: Vec::new(),
+            capped_open: false,
             resolve: None,
             closed: false,
             displaced: false,
@@ -367,6 +370,7 @@ fn arm_batch(w: &mut World, sid: u64) {
             };
             tokio::time::sleep_until(due).await;
             let fired = with_world(&me, |w| {
+                let cap = w.cfg.max_tool_batch;
                 let Some(s) = w.sessions.get_mut(&sid) else {
                     return true;
                 };
@@ -380,8 +384,22 @@ fn arm_batch(w: &mut World, sid: u64) {
                 if s.batch.is_empty() {
                     return true;
                 }
-                let batch = std::mem::take(&mut s.batch);
+                let mut batch = std::mem::take(&mut s.batch);
+                // The first `cap` calls leave now; the rest are held as further slices queued
+                // behind them and released one per client request through `drain`.
+                let mut held = Vec::new();
+                if cap > 0 && batch.len() > cap {
+                    s.capped_open = true;
+                    let mut rest = batch.split_off(cap);
+                    while !rest.is_empty() {
+                        let tail = rest.split_off(cap.min(rest.len()));
+                        held.push(Outcome::ToolUse(std::mem::replace(&mut rest, tail)));
+                    }
+                }
                 settle(w, sid, Outcome::ToolUse(batch));
+                if let Some(s) = w.sessions.get_mut(&sid) {
+                    s.pending_outcomes.extend(held);
+                }
                 true
             });
             if fired != Some(false) {

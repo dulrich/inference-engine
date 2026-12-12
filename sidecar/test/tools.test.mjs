@@ -299,3 +299,90 @@ test("a signal on a replayed request rides the next turn/start", async t => {
   assert.equal(turnTexts(h)[1], `${wrap("PostToolUse:Read hook additional context: late")}\n\nnext`);
   assert.deepEqual(h.log().filter(l => l.kind === "http").map(l => l.nSystemForwarded), [0, 0, 0, 1]);
 });
+
+// ---- SIDECAR_MAX_TOOL_BATCH: per-response parallel tool-call cap ----
+const manyCalls = n => Array.from({ length: n }, (_, i) => call(`m${i}`, "Read", { path: String(i) }));
+const useIds = r => r.json.content.filter(b => b.type === "tool_use").map(b => b.id);
+
+// Drives a parallel batch round by round, answering every tool_use of each response.
+async function drive(h, first) {
+  const rounds = [first];
+  const hist = [{ role: "user", content: "hi" }];
+  let cur = first;
+  while (cur.json.stop_reason === "tool_use") {
+    hist.push({ role: "assistant", content: cur.json.content },
+      { role: "user", content: cur.json.content.filter(b => b.type === "tool_use").map(b => ({ type: "tool_result", tool_use_id: b.id, content: `r-${b.id}` })) });
+    cur = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: READ, messages: hist.map(m => ({ ...m })) }) });
+    assert.equal(cur.status, 200, cur.text);
+    rounds.push(cur);
+  }
+  return rounds;
+}
+
+test("a cap of 8 splits 20 parallel calls into 8, 8 and 4 across three rounds; codex resumes only after all 20 results", async t => {
+  const h = await withSidecar({
+    env: { SIDECAR_MAX_TOOL_BATCH: "8" },
+    scenario: { turns: [[...manyCalls(20), { awaitToolResults: 20 }, { text: "done" }, { complete: {} }]] },
+  });
+  t.after(() => h.close());
+
+  const first = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: READ }) });
+  assert.equal(first.status, 200, first.text);
+  const rounds = await drive(h, first);
+  assert.deepEqual(rounds.slice(0, 3).map(r => useIds(r).length), [8, 8, 4]);
+  assert.deepEqual(rounds.slice(0, 3).flatMap(useIds), manyCalls(20).map(c => c.params.callId));
+  assert.equal(rounds.length, 4);
+  assert.equal(rounds[3].json.content[0].text, "done");
+  assert.equal(toolResponses(h).length, 20, "every result reached the app-server");
+  assert.equal(sentTo(h.trace(), "turn/start").length, 1);
+  const rows = h.log().filter(l => l.kind === "parallel-tool-batch").map(l => [l.n, l.capped, l.held]);
+  assert.deepEqual(rows, [[8, true, 12], [8, true, 4], [4, true, 0]]);
+});
+
+test("a cap of 0 is uncapped: one response carries all 20 calls", async t => {
+  const h = await withSidecar({
+    env: { SIDECAR_MAX_TOOL_BATCH: "0" },
+    scenario: { turns: [[...manyCalls(20), { awaitToolResults: 20 }, { text: "done" }, { complete: {} }]] },
+  });
+  t.after(() => h.close());
+
+  const first = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: READ }) });
+  const rounds = await drive(h, first);
+  assert.deepEqual(rounds.map(r => useIds(r).length), [20, 0]);
+  assert.deepEqual(h.log().filter(l => l.kind === "parallel-tool-batch").map(l => [l.n, l.capped, l.held]), [[20, false, 0]]);
+});
+
+test("a batch at or under the cap is unchanged: one response, row not capped", async t => {
+  const h = await withSidecar({
+    env: { SIDECAR_MAX_TOOL_BATCH: "8" },
+    scenario: { turns: [[...manyCalls(8), { awaitToolResults: 8 }, { text: "done" }, { complete: {} }]] },
+  });
+  t.after(() => h.close());
+
+  const first = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: READ }) });
+  const rounds = await drive(h, first);
+  assert.deepEqual(rounds.map(r => useIds(r).length), [8, 0]);
+  assert.deepEqual(h.log().filter(l => l.kind === "parallel-tool-batch").map(l => [l.n, l.capped, l.held]), [[8, false, 0]]);
+});
+
+test("a non-integer SIDECAR_MAX_TOOL_BATCH is rejected at startup", async () => {
+  await assert.rejects(withSidecar({ env: { SIDECAR_MAX_TOOL_BATCH: "-1" }, scenario: { turns: [[{ complete: {} }]] } }));
+});
+
+test("a harness-context signal queued while slices are held rides the next delivered tool output", async t => {
+  const h = await withSidecar({
+    env: { SIDECAR_MAX_TOOL_BATCH: "2" },
+    scenario: { turns: [[call("c1", "Bash", {}), call("c2", "Bash", {}), call("c3", "Bash", {}), { awaitToolResults: 3 }, { text: "done" }, { complete: {} }]] },
+  });
+  t.after(() => h.close());
+  const first = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH }) });
+  assert.deepEqual(useIds(first), ["c1", "c2"]);
+  const hist = [{ role: "user", content: "hi" }, { role: "assistant", content: [toolUse("c1"), toolUse("c2")] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", content: "out-c1" }, { type: "tool_result", tool_use_id: "c2", content: "out-c2" }] }];
+  const second = await req(h, "/codex-a/v1/messages", { body: msgBody({ tools: BASH, messages: [...hist, HOOK("held")] }) });
+  assert.deepEqual(useIds(second), ["c3"]);
+  await waitFor(() => toolResponses(h).length === 2);
+  const answers = toolResponses(h);
+  assert.deepEqual(answers[0].contentItems, [{ type: "inputText", text: "out-c1" }, { type: "inputText", text: wrap("PostToolUse:Read hook additional context: held") }]);
+  assert.equal(answers[1].contentItems.length, 1, "the signal rides once");
+});

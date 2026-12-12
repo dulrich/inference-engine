@@ -338,6 +338,7 @@ pub async fn start_turn(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         let tid = s.thread_id.as_ref().map_or(Value::Null, Value::from);
         s.delta_items.clear();
         s.pending_outcomes.clear();
+        s.capped_open = false;
         if let Some(from) = changed {
             let mut row = Map::new();
             row.insert("persona".into(), Value::from(rc.persona.as_str()));

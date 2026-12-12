@@ -43,6 +43,17 @@ fn defaults_match_readme_environment() {
 }
 
 #[test]
+fn max_tool_batch_defaults_to_8_and_is_strict() {
+    assert_eq!(read_config(&env(&[])).unwrap().max_tool_batch, 8);
+    let c = read_config(&env(&[("SIDECAR_MAX_TOOL_BATCH", "0")])).unwrap();
+    assert_eq!(c.max_tool_batch, 0, "0 = uncapped");
+    for bad in ["-1", "abc", "1.5"] {
+        let e = read_config(&env(&[("SIDECAR_MAX_TOOL_BATCH", bad)])).unwrap_err();
+        assert!(e.contains("SIDECAR_MAX_TOOL_BATCH"), "{e}");
+    }
+}
+
+#[test]
 fn integers_trim_and_empty_takes_the_default() {
     let c = read_config(&env(&[
         ("SIDECAR_PORT", "1000"),

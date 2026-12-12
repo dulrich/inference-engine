@@ -29,6 +29,10 @@ pub const STALE_AFTER: Duration = Duration::from_secs(60);
 pub const PRECONNECT_BUDGET: Duration = Duration::from_secs(9);
 /// The hop mark a relaying router adds; its value is not interpreted.
 pub const HOP_HEADER: &str = "x-inference-hop";
+/// The peer-origin mark this router sets (never forwards from inbound) toward a loopback
+/// provider-key Anthropic provider (the co-located codex-sidecar) when the request reached it
+/// over a peer link: the sidecar then never declares image generation for it.
+pub const PEER_ORIGIN_HEADER: &str = "x-inference-peer-origin";
 /// `error.code` of the retryable over-cap refusal (status 503).
 pub const CAP_CODE: &str = "peer_cap";
 /// `error.code` of a peer-key request outside the peer scope (status 403). A hop-marked local

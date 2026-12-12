@@ -20,6 +20,11 @@ pub const BUILD_ID: &str = env!("FLEET_BUILD_ID");
 /// unset or empty): a plain or containerized start.
 pub const NO_ACTIVATION: &str = "unmanaged";
 pub const BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// The longest app-server stdout line (one JSON-RPC frame) the reader accepts. Frames that
+/// echo client input are bounded by `BODY_LIMIT`; an inline generated PNG at the default
+/// `SIDECAR_IMAGE_MAX_BYTES` (16 MiB decoded, ~21.4 MiB base64) also fits. A longer line is
+/// discarded unparsed, logged (`frame-oversize`) and the child restarted.
+pub const FRAME_LIMIT: usize = 48 * 1024 * 1024;
 
 /// The execution boundary: any other item type is out of band and trips it.
 /// `contextCompaction` is in band because it is codex's own context management (the
@@ -104,6 +109,15 @@ pub struct Config {
     pub activation: String,
     /// How long a retire (SIGUSR1) may wait for in-flight requests (`SIDECAR_RETIRE_DEADLINE_MS`).
     pub retire_deadline_ms: u64,
+    /// `SIDECAR_IMAGE_GENERATION` (off|parent|all, default off).
+    pub image_generation: crate::imagegen::Setting,
+    /// `SIDECAR_CODEX_HOME`: each persona's CODEX_HOME, `{persona}` substituted
+    /// (default `$HOME/.{persona}`); only its `generated_images/` is ever touched.
+    pub codex_home: String,
+    /// Per-image decoded byte cap (`SIDECAR_IMAGE_MAX_BYTES`, default 16 MiB).
+    pub image_max_bytes: usize,
+    /// Per-thread saved-image cap (`SIDECAR_IMAGE_MAX_PER_THREAD`, default 8).
+    pub image_max_per_thread: usize,
     // ---- test seams (README "Test seams"; they never weaken an invariant) ----
     pub app_server_cmd: String,
     pub ping_ms: u64,
@@ -137,6 +151,7 @@ impl fmt::Debug for Config {
             .field("log_keep_days", &self.log_keep_days)
             .field("outbox_path", &self.outbox_path)
             .field("context_window_tokens", &self.context_window_tokens)
+            .field("image_generation", &self.image_generation)
             .field("app_server_cmd", &self.app_server_cmd)
             .finish_non_exhaustive()
     }
@@ -216,6 +231,10 @@ pub fn read_config(env: &HashMap<String, String>) -> Result<Config, String> {
         context_window_tokens: int(env, "SIDECAR_CONTEXT_WINDOW_TOKENS", 258_400)?,
         activation: or("SIDECAR_ACTIVATION", NO_ACTIVATION.to_string()),
         retire_deadline_ms: int(env, "SIDECAR_RETIRE_DEADLINE_MS", 1_800_000)?,
+        image_generation: crate::imagegen::Setting::parse(get("SIDECAR_IMAGE_GENERATION"))?,
+        codex_home: or("SIDECAR_CODEX_HOME", join(&home, &[".{persona}"])),
+        image_max_bytes: int(env, "SIDECAR_IMAGE_MAX_BYTES", 16 * 1024 * 1024)?,
+        image_max_per_thread: int(env, "SIDECAR_IMAGE_MAX_PER_THREAD", 8)?,
         app_server_cmd: get("SIDECAR_APP_SERVER_CMD").unwrap_or("").to_string(),
         ping_ms: int(env, "SIDECAR_PING_MS", 15_000)?,
         batch_ms: int(env, "SIDECAR_BATCH_MS", 200)?,

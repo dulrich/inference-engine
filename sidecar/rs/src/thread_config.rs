@@ -46,7 +46,12 @@ pub struct FeatureReadings {
     pub features: Map<String, Value>,
     pub unknown_features: Vec<String>,
     pub mismatches: Vec<Mismatch>,
+    /// `image_generation` verified on: declared true AND read back as an explicit `true`.
+    pub image_generation: bool,
 }
+
+/// The one flag whose verified-on reading widens the runtime boundary.
+pub const IMAGE_GENERATION: &str = "image_generation";
 
 /// Each declared feature flag read against the app-server's reported value.
 pub fn feature_readings(declared: Option<&Value>, reported: Option<&Value>) -> FeatureReadings {
@@ -72,12 +77,36 @@ pub fn feature_readings(declared: Option<&Value>, reported: Option<&Value>) -> F
         if FEATURE_VERIFY_EXEMPT.contains(&name.as_str()) {
             continue;
         }
-        let Some((_, entry)) = by_name.iter().find(|(k, _)| *k == name) else {
+        let want = *want_raw == Value::Bool(true);
+        let found = by_name.iter().find(|(k, _)| *k == name);
+        // Declared on: only an explicit boolean readback counts. Missing or non-boolean is
+        // verified OFF (not unknown, not a mismatch); an explicit `false` is a mismatch.
+        if name == IMAGE_GENERATION && want {
+            let enabled = found.and_then(|(_, e)| e.get("enabled"));
+            match (found, enabled) {
+                (Some((_, entry)), Some(Value::Bool(got))) => {
+                    out.features.insert(name.clone(), Value::Bool(*got));
+                    out.image_generation = *got;
+                    if !*got {
+                        out.mismatches.push(Mismatch {
+                            name,
+                            want,
+                            got: false,
+                            entry: (*entry).clone(),
+                        });
+                    }
+                }
+                _ => {
+                    out.features.insert(name, Value::Bool(false));
+                }
+            }
+            continue;
+        }
+        let Some((_, entry)) = found else {
             out.unknown_features.push(name);
             continue;
         };
         let got = entry.get("enabled") == Some(&Value::Bool(true));
-        let want = *want_raw == Value::Bool(true);
         out.features.insert(name.clone(), Value::Bool(got));
         if got != want {
             out.mismatches.push(Mismatch {
@@ -103,4 +132,58 @@ pub fn verify_features(declared: Option<&Value>, reported: Option<&Value>) -> Op
         .map(|m| format!("{}={} (declared {})", m.name, m.got, m.want))
         .collect();
     Some(format!("features not honoured: {}", parts.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn decl(on: bool) -> Value {
+        json!({ "apps": false, "image_generation": on })
+    }
+
+    #[test]
+    fn image_generation_needs_an_explicit_boolean() {
+        let rep = |e: Value| json!([{ "name": "apps", "enabled": false }, e]);
+        let r = feature_readings(
+            Some(&decl(true)),
+            Some(&rep(json!({ "name": "image_generation", "enabled": true }))),
+        );
+        assert!(r.image_generation && r.mismatches.is_empty());
+        for e in [
+            json!({ "name": "image_generation", "enabled": "true" }),
+            json!({ "name": "image_generation" }),
+            json!({ "name": "other", "enabled": true }),
+        ] {
+            let r = feature_readings(Some(&decl(true)), Some(&rep(e)));
+            assert!(!r.image_generation);
+            assert!(r.mismatches.is_empty());
+            assert!(r.unknown_features.is_empty());
+            assert_eq!(r.features["image_generation"], json!(false));
+        }
+        let r = feature_readings(
+            Some(&decl(true)),
+            Some(&rep(
+                json!({ "name": "image_generation", "enabled": false }),
+            )),
+        );
+        assert!(!r.image_generation);
+        assert_eq!(r.mismatches.len(), 1);
+    }
+
+    #[test]
+    fn declared_off_keeps_the_existing_policy() {
+        let r = feature_readings(
+            Some(&decl(false)),
+            Some(&json!([{ "name": "apps", "enabled": false }])),
+        );
+        assert_eq!(r.unknown_features, vec!["image_generation".to_string()]);
+        assert!(!r.image_generation);
+        let r = feature_readings(
+            Some(&decl(false)),
+            Some(&json!([{ "name": "image_generation", "enabled": true }])),
+        );
+        assert_eq!(r.mismatches.len(), 1);
+    }
 }

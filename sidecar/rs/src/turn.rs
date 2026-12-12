@@ -31,8 +31,32 @@ fn opt_str(v: &Option<String>) -> Value {
     v.as_deref().map_or(Value::Null, Value::from)
 }
 
+/// The request arrived through a router peer link (the router-set mark; never client-set,
+/// the router strips any inbound copy).
+pub fn peer_marked(rc: &Rc) -> bool {
+    rc.headers.contains_key(crate::imagegen::PEER_ORIGIN_HEADER)
+}
+
+/// The pinned thread config with `features.image_generation` set from the setting × scope ×
+/// peer mark. With the setting off this is the pinned value unchanged.
+fn thread_config_for(w: &World, rc: &Rc) -> Value {
+    let mut config = w.pinned.thread_config.clone();
+    if w.cfg
+        .image_generation
+        .declares(rc.ident.scope, peer_marked(rc))
+    {
+        if let Some(Value::Object(f)) = config.get_mut("features") {
+            f.insert(
+                crate::thread_config::IMAGE_GENERATION.into(),
+                Value::Bool(true),
+            );
+        }
+    }
+    config
+}
+
 pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
-    let (rx, hook_before, mcp_before, cwd, n_tools) = {
+    let (rx, hook_before, mcp_before, cwd, n_tools, declared) = {
         let mut w = lock(me);
         let w = &mut *w;
         let cwd = resolve_cwd(&w.cfg, &mut w.logger, rc.norm.raw_cwd.as_deref())
@@ -41,6 +65,7 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         let (hb, mb) = (p.hook_events, p.mcp_events);
         let tools = to_dynamic_tools(rc.norm.req.tool_list());
         let n_tools = tools.len();
+        let config = thread_config_for(w, rc);
         let params = json!({
             "cwd": cwd,
             "model": rc.ident.parsed.model,
@@ -49,7 +74,7 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
             "ephemeral": true,
             "baseInstructions": base_instructions_of(&w.pinned.preamble, &rc.norm.system_text, &rc.norm.interleaved_text),
             "dynamicTools": tools,
-            "config": w.pinned.thread_config,
+            "config": config,
         });
         let t = w.cfg.turn_timeout_ms;
         (
@@ -58,6 +83,7 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
             mb,
             cwd,
             n_tools,
+            config.get("features").cloned(),
         )
     };
     let started = rx.wait().await?;
@@ -120,7 +146,6 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         ),
         Err(e) => (json!([]), Some(e.message)),
     };
-    let declared = w.pinned.thread_config.get("features").cloned();
     let readings = feature_readings(declared.as_ref(), Some(&reported));
     let feature_problem = match &oracle_error {
         Some(e) => Some(format!("feature oracle unavailable: {e}")),
@@ -154,6 +179,9 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
         ));
     }
     still_mine(w, rc)?;
+    if let Some(s) = w.sessions.get_mut(&rc.sid) {
+        s.image_gen = readings.image_generation;
+    }
     let mut row = Map::new();
     row.insert("persona".into(), Value::from(rc.persona.as_str()));
     row.insert("threadId".into(), tid);
@@ -181,6 +209,11 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
     row.insert(
         "interleavedSystemChars".into(),
         Value::from(rc.norm.interleaved_text.chars().count()),
+    );
+    row.insert(
+        "imageGeneration".into(),
+        json!({ "setting": w.cfg.image_generation.as_str(), "peerOrigin": peer_marked(rc),
+                "verified": readings.image_generation }),
     );
     row.insert("features".into(), Value::Object(readings.features));
     row.insert(

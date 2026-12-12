@@ -215,7 +215,13 @@ if [ -z "$features" ]; then
   printf 'posture probe: no config-verified row carrying features for thread %s\n' "$thread_id" >&2
   exit 1
 fi
+image_gen="$(printf '%s\n' "$tail_rows" | jq -cs --arg tid "$thread_id" \
+  '[.[] | select(.kind == "config-verified" and .threadId == $tid)] | last | .imageGeneration // empty' 2>/dev/null || true)"
 printf 'thread:   %s\n' "$thread_id"
 printf 'features: %s\n' "$features"
+printf 'image generation: setting %s (SIDECAR_IMAGE_GENERATION env here: %s); this thread: %s\n' \
+  "$(printf '%s' "$image_gen" | jq -r '.setting // "unreported"' 2>/dev/null || printf 'unreported')" \
+  "${SIDECAR_IMAGE_GENERATION:-unset}" \
+  "$(printf '%s' "$features" | jq -r '.image_generation // "unreported"' 2>/dev/null || printf 'unreported')"
 
 exit "$rc"

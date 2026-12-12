@@ -17,6 +17,9 @@ pub struct Logger {
     day: Option<String>,
     fd: Option<File>,
     pub file: Option<PathBuf>,
+    /// Generated-image trees aged out with the logs: `(root, depth)` — the entries `depth`
+    /// levels below `root` are removed by mtime (`imagegen::prune_tree`).
+    pub trees: Vec<(PathBuf, usize)>,
 }
 
 impl Logger {
@@ -27,6 +30,7 @@ impl Logger {
             day: None,
             fd: None,
             file: None,
+            trees: Vec::new(),
         }
     }
 
@@ -63,6 +67,9 @@ impl Logger {
     /// Unlink day-files older than `keep_days`, never the open one.
     pub fn prune(&self, now_ms: f64) {
         let cutoff = now_ms - self.keep_days * 86_400_000.0;
+        for (root, depth) in &self.trees {
+            crate::imagegen::prune_tree(root, *depth, cutoff);
+        }
         let Ok(rd) = fs::read_dir(&self.dir) else {
             return;
         };

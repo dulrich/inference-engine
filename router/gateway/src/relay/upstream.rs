@@ -161,6 +161,43 @@ fn config_value(p: &Arc<Provider>, what: &str, s: &str) -> Result<HeaderValue, A
     })
 }
 
+/// The request reached this router over a peer link: it carries the hop mark (a relaying
+/// router always adds it) or presents a peer inbound key (an admitted peer key is exactly
+/// `Caller::Peer`, `auth::classify_conn`). Named bridge clients and local keys are not peers.
+fn peer_origin(st: &AppState, inbound: &HeaderMap) -> bool {
+    inbound.contains_key(crate::peers::HOP_HEADER)
+        || hdr(inbound, auth::HEADER).is_some_and(|k| st.peers.by_inbound_key(k).is_some())
+}
+
+/// Whether the provider gets the peer-origin mark: a provider-key Anthropic-protocol provider
+/// on a loopback baseurl (the node's codex-sidecar), never Anthropic, OpenRouter, a chained
+/// router, a peer or any remote provider.
+fn marks_peer_origin(c: &Candidate) -> bool {
+    c.leg == Leg::Anthropic
+        && c.provider.credential == Credential::ProviderKey
+        && c.provider.baseurl.as_deref().is_some_and(loopback_baseurl)
+}
+
+/// `http://127.0.0.1…`, `http://localhost…` or `http://[::1]…` (any port/path).
+pub(crate) fn loopback_baseurl(u: &str) -> bool {
+    let Some(rest) = u
+        .strip_prefix("http://")
+        .or_else(|| u.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.contains('@') {
+        return false;
+    }
+    let host = if let Some(v6) = auth.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        auth.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 /// Upstream header set, built from scratch per route and leg (0001, 0013).
 #[allow(clippy::result_large_err)] // internal, cold path
 pub(crate) fn upstream_headers(
@@ -203,6 +240,12 @@ pub(crate) fn upstream_headers(
     if c.leg == Leg::Peer {
         h.insert(
             HeaderName::from_static(crate::peers::HOP_HEADER),
+            HeaderValue::from_static("1"),
+        );
+    }
+    if peer_origin(st, inbound) && marks_peer_origin(c) {
+        h.insert(
+            HeaderName::from_static(crate::peers::PEER_ORIGIN_HEADER),
             HeaderValue::from_static("1"),
         );
     }
@@ -344,4 +387,30 @@ pub(crate) fn is_event_stream(h: &HeaderMap) -> bool {
                 .to_ascii_lowercase()
                 .starts_with("text/event-stream")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loopback_baseurl;
+
+    #[test]
+    fn loopback_baseurls_only() {
+        for u in [
+            "http://127.0.0.1:4877/codex-a",
+            "http://localhost:4877",
+            "http://[::1]:4877/x",
+        ] {
+            assert!(loopback_baseurl(u), "{u}");
+        }
+        for u in [
+            "https://api.anthropic.com",
+            "https://openrouter.ai/api",
+            "http://10.0.0.2:4813",
+            "http://127.0.0.1.evil.test/x",
+            "http://user@127.0.0.1/x",
+            "127.0.0.1:4877",
+        ] {
+            assert!(!loopback_baseurl(u), "{u}");
+        }
+    }
 }

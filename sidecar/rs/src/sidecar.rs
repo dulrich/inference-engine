@@ -316,7 +316,17 @@ pub async fn start_with(
         return Err("SIDECAR_KEY is required".into());
     }
     random_bytes(16).map_err(|e| format!("the OS random source failed: {e}"))?;
-    let logger = Logger::new(cfg.log_dir.clone(), f64::from(cfg.log_keep_days));
+    let mut logger = Logger::new(cfg.log_dir.clone(), f64::from(cfg.log_keep_days));
+    // <state>/generated/<persona>/<threadId>/ and each persona's codex generated_images/<threadId>/
+    logger
+        .trees
+        .push((std::path::Path::new(&cfg.state_dir).join("generated"), 2));
+    for n in &cfg.personas {
+        logger.trees.push((
+            crate::imagegen::codex_home(&cfg.codex_home, n).join("generated_images"),
+            1,
+        ));
+    }
     let outbox = OutboxWriter::new(&cfg.outbox_path);
     let names = cfg.personas.clone();
     let world: Shared = Arc::new_cyclic(|me| {

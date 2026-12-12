@@ -106,6 +106,10 @@ pub struct Session {
     /// A weak-key session whose key now maps to a successor: it runs its in-flight work to
     /// completion and is then retired (closed, off the bus) by `World::gc_sessions`.
     pub displaced: bool,
+    /// The thread's verified `image_generation` reading: `imageGeneration` is in band only here.
+    pub image_gen: bool,
+    /// Images saved for this thread (the per-thread count cap).
+    pub images: usize,
 }
 
 /// The `delivered` key of a client-side id (strings as-is; shared with `request::disposition_of`).
@@ -165,6 +169,8 @@ impl Session {
             resolve: None,
             closed: false,
             displaced: false,
+            image_gen: false,
+            images: 0,
         }
     }
 
@@ -469,7 +475,9 @@ pub fn on_frame(w: &mut World, sid: u64, ev: Frame) {
         Note::ItemStarted { turn_id, item_type } => {
             keep_turn(s, turn_id);
             if let Some(ty) = item_type.filter(|t| is_set(Some(t))) {
-                let inband = ty.as_str().is_some_and(|t| INBAND_ITEM_TYPES.contains(&t));
+                let inband = ty.as_str().is_some_and(|t| {
+                    INBAND_ITEM_TYPES.contains(&t) || (t == "imageGeneration" && s.image_gen)
+                });
                 if !inband {
                     persona::trip_boundary(w, pi, ty, Some(sid));
                 }
@@ -482,6 +490,11 @@ pub fn on_frame(w: &mut World, sid: u64, ev: Frame) {
                 }
                 emit_text(w, sid, &delta);
             }
+        }
+        Note::ItemCompleted(item)
+            if item.ty.as_ref().and_then(Value::as_str) == Some("imageGeneration") =>
+        {
+            crate::imagegen::on_completed(w, sid, item);
         }
         Note::ItemCompleted(item) => {
             let is_msg = item.ty.as_ref().and_then(Value::as_str) == Some("agentMessage");

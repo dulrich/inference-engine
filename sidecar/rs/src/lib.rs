@@ -10,6 +10,7 @@ pub mod disposition;
 pub mod emission;
 pub mod errors;
 pub mod http;
+pub mod imagegen;
 pub mod logging;
 pub mod messages;
 pub mod outbox;

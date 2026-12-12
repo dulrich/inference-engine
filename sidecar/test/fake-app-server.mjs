@@ -31,6 +31,11 @@
 //   {"awaitToolResults": n}               block until n tool-call responses have arrived
 //   {"complete": {...}}                   turn/completed (status defaults to "completed")
 //   {"exit": code}                        die (child-death test)
+//   {"imageGen": {...}}                   item/started + item/completed for an imageGeneration
+//                                         item (id defaults to ig_<n>; fields as given). A
+//                                         `savedPath` has `{home}` (the persona's CODEX_HOME,
+//                                         as the sidecar computes it) and `{thread}` filled,
+//                                         and the fake writes a file there first, as codex does.
 import fs from "node:fs";
 
 const argv = process.argv.slice(2).filter(a => a !== "app-server");
@@ -79,6 +84,20 @@ async function play(actions, ctx = null) {
         threadId: ids().thread, turnId: ids().turn, startedAtMs: Date.now(),
         item: { id: `item_${state.items}`, ...a.item },
       });
+      continue;
+    }
+    if (a.imageGen !== undefined) {
+      state.items += 1;
+      const persona = process.env.SIDECAR_PERSONA || "";
+      const home = (process.env.SIDECAR_CODEX_HOME || `${process.env.HOME}/.{persona}`).replaceAll("{persona}", persona);
+      const it = { id: `ig_${state.items}`, type: "imageGeneration", status: "completed", ...a.imageGen };
+      if (typeof it.savedPath === "string") {
+        it.savedPath = it.savedPath.replaceAll("{home}", home).replaceAll("{thread}", ids().thread);
+        fs.mkdirSync(it.savedPath.slice(0, it.savedPath.lastIndexOf("/")), { recursive: true });
+        fs.writeFileSync(it.savedPath, "codex copy");
+      }
+      notify("item/started", { threadId: ids().thread, turnId: ids().turn, startedAtMs: Date.now(), item: { id: it.id, type: "imageGeneration", status: "inProgress" } });
+      notify("item/completed", { threadId: ids().thread, turnId: ids().turn, completedAtMs: Date.now(), item: it });
       continue;
     }
     if (a.usage !== undefined) {

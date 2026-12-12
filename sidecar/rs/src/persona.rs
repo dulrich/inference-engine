@@ -4,7 +4,7 @@
 //! restart. One reader task per child; every frame is handled under the world lock.
 
 use crate::codex::{self, Note, RpcFrame, ThreadId, ToolCall};
-use crate::config::VERSION;
+use crate::config::{FRAME_LIMIT, VERSION};
 use crate::errors::{map_upstream_error, rate_limit_exhaustion, SidecarError};
 use crate::session::{self, is_set, Frame, Outcome};
 use crate::sidecar::{err, with_world, World};
@@ -337,7 +337,28 @@ fn spawn_child(w: &mut World, pi: usize) {
                     let mut out = BufReader::new(out);
                     let mut line: Vec<u8> = Vec::new();
                     // one frame per newline; a trailing partial line at EOF is dropped
-                    while let Ok(n) = out.read_until(b'\n', &mut line).await {
+                    loop {
+                        let n = match read_frame(&mut out, &mut line, FRAME_LIMIT).await {
+                            Ok(Some(n)) => n,
+                            Ok(None) => {
+                                // over the cap: discarded unparsed; every session on this
+                                // child fails through the ordinary child-exit path
+                                line.clear();
+                                let nm = with_world(&me2, |w| w.personas[pi].name.clone());
+                                with_world(&me2, |w| {
+                                    log(
+                                        w,
+                                        "frame-oversize",
+                                        json!({ "persona": nm, "limit": FRAME_LIMIT }),
+                                    );
+                                    if w.personas[pi].child_gen == gen {
+                                        w.personas[pi].kill_child();
+                                    }
+                                });
+                                continue;
+                            }
+                            Err(_) => break,
+                        };
                         if n == 0 || line.last() != Some(&b'\n') {
                             break;
                         }
@@ -753,5 +774,56 @@ fn as_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         other => other.to_string(),
+    }
+}
+
+/// `read_until(b'\n')` with a length cap: `Ok(Some(n))` as `read_until`; `Ok(None)` when the
+/// line exceeded `cap` (the rest of it is consumed and dropped, `buf` holds no partial frame).
+async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(
+    r: &mut R,
+    buf: &mut Vec<u8>,
+    cap: usize,
+) -> std::io::Result<Option<usize>> {
+    let mut total = 0usize;
+    let mut over = false;
+    loop {
+        let chunk = r.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(if over { None } else { Some(total) });
+        }
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !over {
+            if buf.len() + take > cap {
+                over = true;
+                buf.clear();
+                buf.shrink_to(0);
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        total += take;
+        r.consume(take);
+        if done {
+            return Ok(if over { None } else { Some(total) });
+        }
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::read_frame;
+
+    #[tokio::test]
+    async fn over_cap_line_is_dropped_whole_and_the_next_frame_reads() {
+        let data = b"0123456789\nok\n".to_vec();
+        let mut r = tokio::io::BufReader::with_capacity(4, &data[..]);
+        let mut buf = Vec::new();
+        assert_eq!(read_frame(&mut r, &mut buf, 5).await.unwrap(), None);
+        assert!(buf.is_empty());
+        assert_eq!(read_frame(&mut r, &mut buf, 5).await.unwrap(), Some(3));
+        assert_eq!(buf, b"ok\n");
     }
 }

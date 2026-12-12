@@ -999,3 +999,61 @@ async fn an_empty_models_provider_routes_locally_but_an_advertiser_goes_first() 
     assert_eq!((s, &v["model"]), (200, &json!("p/adv")), "{v}");
     assert_eq!((local.posts().len(), peer.posts().len()), (0, 1));
 }
+
+/// The peer-origin mark (`x-inference-peer-origin`): set toward the loopback codex provider for
+/// a peer caller, absent for a local caller (even one that sends its own copy) and never sent
+/// to a provider that is not a loopback provider-key one.
+#[tokio::test]
+async fn peer_origin_mark_reaches_only_the_loopback_codex_provider_for_peer_callers() {
+    let sa = stub().await;
+    let mut b_peer = peer("b", "http://127.0.0.1:9", "A_TO_B", "B_TO_A");
+    b_peer["allowProviders"] = json!(["codex-ok"]);
+    let (l, _) = prebind();
+    let mut spec = Spec::new(tower(&sa, json!([b_peer]), json!({})), tower_catalog())
+        .env("B_TO_A", KBA)
+        .env("CHAIN_KEY", "chain-k");
+    (spec.seams, spec.listener) = (seams(), Some(l));
+    let a = start(spec).await;
+    let off = off_client();
+    let on = reqwest::Client::new();
+    let msg = |m: &str| json!({"model": m, "max_tokens": 5, "messages": []}).to_string();
+    let mark = |i: usize| {
+        sa.posts()[i]
+            .headers
+            .get("x-inference-peer-origin")
+            .map(|v| v.to_str().unwrap().to_string())
+    };
+    // Peer caller, loopback provider-key provider: marked.
+    let (s, v) = post_with(
+        &off,
+        &a.url,
+        "/v1/messages",
+        &[("x-gateway-key", KBA)],
+        &msg("codex-ok/gpt-ok"),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(mark(0).as_deref(), Some("1"));
+    // Local caller: absent, and an inbound copy is not forwarded.
+    let forged = [("x-gateway-key", KEY), ("x-inference-peer-origin", "1")];
+    let (s, v) = post_with(
+        &on,
+        &a.url,
+        "/v1/messages",
+        &forged,
+        &msg("codex-ok/gpt-ok"),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(mark(1), None);
+    // Local caller, OAuth passthrough to anthropic: absent.
+    let h = [
+        ("x-gateway-key", KEY),
+        ("authorization", "Bearer t"),
+        ("x-inference-peer-origin", "1"),
+    ];
+    let (s, v) = post_with(&on, &a.url, "/v1/messages", &h, &msg("anthropic/claude-x")).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(mark(2), None);
+    assert_eq!(sa.posts().len(), 3);
+}

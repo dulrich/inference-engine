@@ -6,7 +6,7 @@ use super::upstream::{is_streaming, UpstreamResponse};
 use super::{ByteStream, Route};
 use crate::app::AppState;
 use crate::catalog::Catalog;
-use crate::local_leg::{self, LocalLegContext};
+use crate::local_leg::{self, FrameGate, LocalLegContext};
 use crate::routing::Candidate;
 use crate::telemetry::{Outcome, OutcomeKind, RequestStart, RequestTelemetry, Resolution};
 use axum::body::Body;
@@ -151,6 +151,8 @@ const MSG_RETIRED: &str = "router generation retired before the stream completed
 pub(crate) struct SseTail {
     tail: Vec<u8>,
     stopped: bool,
+    /// A rewritten overflow error frame was relayed: it is the stream's one terminal error.
+    errored: bool,
 }
 
 const STOP_EVENT: &[u8] = b"event: message_stop\n";
@@ -177,7 +179,7 @@ impl SseTail {
     /// The bytes to append for a cut stream: nothing when `message_stop` was relayed, else
     /// `\n\n` first when a frame is open, then exactly one error frame.
     pub(crate) fn terminal(&self, message: &str) -> Option<Bytes> {
-        if self.stopped {
+        if self.stopped || self.errored {
             return None;
         }
         let mut out = Vec::new();
@@ -215,6 +217,10 @@ struct SseGuard {
     tail: SseTail,
     cancelled: Cancelled,
     done: bool,
+    /// Local `/v1/messages` leg only: the frame-granular context-overflow rewrite.
+    gate: Option<FrameGate>,
+    /// The inner stream has ended (a held partial frame is being flushed).
+    inner_ended: bool,
 }
 
 struct Tap {
@@ -243,10 +249,33 @@ impl Stream for Tap {
                 return Poll::Ready(sse.tail.terminal(MSG_RETIRED).map(Ok));
             }
         }
-        match this.inner.as_mut().poll_next(cx) {
+        let polled = match this.sse.as_mut() {
+            Some(sse) if sse.inner_ended => Poll::Ready(None),
+            _ => this.inner.as_mut().poll_next(cx),
+        };
+        match polled {
             Poll::Ready(Some(Ok(b))) => {
                 this.guard.chunk(&b);
+                let mut b = b;
                 if let Some(sse) = this.sse.as_mut() {
+                    if let Some(gate) = sse.gate.as_mut() {
+                        let (out, found) = gate.feed(&b);
+                        if let Some(o) = found {
+                            sse.tail.errored = true;
+                            let status = this.guard.status;
+                            this.guard.finish(
+                                OutcomeKind::UpstreamError,
+                                status,
+                                Some(("upstream_response".into(), o.upstream)),
+                            );
+                        }
+                        if out.is_empty() {
+                            // A candidate frame is being held: nothing to relay yet.
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                        b = Bytes::from(out);
+                    }
                     sse.tail.observe(&b);
                 }
                 Poll::Ready(Some(Ok(b)))
@@ -266,12 +295,28 @@ impl Stream for Tap {
                 match this.sse.as_mut() {
                     Some(sse) => {
                         sse.done = true;
-                        Poll::Ready(sse.tail.terminal(MSG_UPSTREAM).map(Ok))
+                        let mut out = Vec::new();
+                        if let Some(gate) = sse.gate.as_mut() {
+                            out = gate.flush();
+                            sse.tail.observe(&out);
+                        }
+                        if let Some(t) = sse.tail.terminal(MSG_UPSTREAM) {
+                            out.extend_from_slice(&t);
+                        }
+                        Poll::Ready((!out.is_empty()).then(|| Ok(Bytes::from(out))))
                     }
                     None => Poll::Ready(Some(Err(e))),
                 }
             }
             Poll::Ready(None) => {
+                if let Some(sse) = this.sse.as_mut() {
+                    let held = sse.gate.as_mut().map(FrameGate::flush).unwrap_or_default();
+                    if !held.is_empty() {
+                        sse.inner_ended = true;
+                        sse.tail.observe(&held);
+                        return Poll::Ready(Some(Ok(Bytes::from(held))));
+                    }
+                }
                 let (kind, status) = (
                     if this.ok {
                         OutcomeKind::Completed
@@ -304,6 +349,10 @@ pub(crate) fn relay_stream(
         let mut rx = st.cancel.subscribe();
         SseGuard {
             tail: SseTail::default(),
+            gate: local
+                .is_some_and(|c| c.route == Route::Messages)
+                .then(FrameGate::default),
+            inner_ended: false,
             cancelled: Box::pin(async move {
                 // A dropped sender never cancels: wait forever.
                 if rx.wait_for(|c| *c).await.is_err() {

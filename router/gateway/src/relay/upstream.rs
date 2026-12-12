@@ -326,3 +326,22 @@ pub(crate) fn into_upstream(resp: reqwest::Response) -> UpstreamResponse {
         body: Box::pin(resp.bytes_stream().map(|r| r.map_err(io_err))),
     }
 }
+
+/// A local-leg response read whole (a JSON body, not a stream): status, relay headers, bytes.
+pub(crate) async fn buffered(
+    resp: reqwest::Response,
+) -> Result<(StatusCode, HeaderMap, Bytes), reqwest::Error> {
+    let (status, headers) = (resp.status(), relay_headers(resp.headers()));
+    Ok((status, headers, resp.bytes().await?))
+}
+
+/// The upstream response is an Anthropic SSE stream (`text/event-stream`).
+pub(crate) fn is_event_stream(h: &HeaderMap) -> bool {
+    h.get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        })
+}

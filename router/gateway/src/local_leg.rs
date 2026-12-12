@@ -74,6 +74,167 @@ pub fn keepalive(upstream: ByteStream, interval: Duration) -> ByteStream {
     ))
 }
 
+// ---- context overflow -> prompt-too-long (named exception to 0003) ----------------------
+
+/// llama-server's overflow error `type` (`server-task.cpp`); the only thing ever matched on.
+const OVERFLOW_TYPE: &str = "exceed_context_size_error";
+
+/// A recognised llama context overflow: the Claude Code shape and the original upstream text.
+#[derive(Debug, PartialEq)]
+pub struct Overflow {
+    /// `prompt is too long: N tokens > M maximum` (N >= M+1), or, when the error carries no
+    /// counts, `prompt is too long: <original message>`.
+    pub message: String,
+    /// The upstream error message, kept for the telemetry request row.
+    pub upstream: String,
+}
+
+impl Overflow {
+    /// The Anthropic-shape error body (`invalid_request_error`).
+    pub fn body(&self) -> Value {
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": self.message}})
+    }
+}
+
+/// The number written right after `marker` in `text` (`request (240018 tokens)`).
+fn number_after(text: &str, marker: &str) -> Option<u64> {
+    let rest = &text[text.find(marker)? + marker.len()..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// Classify one error object by its `type` field alone. N and M come from the structured
+/// `n_prompt_tokens`/`n_ctx` when present, else from the message; N is floored at M+1 because
+/// llama rejects at equality. With no usable counts the message is kept behind the prefix.
+pub fn overflow_from_error(obj: &Value) -> Option<Overflow> {
+    if obj.get("type").and_then(Value::as_str) != Some(OVERFLOW_TYPE) {
+        return None;
+    }
+    let text = obj
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let n = obj
+        .get("n_prompt_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| number_after(text, "request ("));
+    let m = obj
+        .get("n_ctx")
+        .and_then(Value::as_u64)
+        .or_else(|| number_after(text, "context size ("));
+    let message = match (n, m) {
+        (n, Some(m)) => {
+            let n = n.unwrap_or(0).max(m.saturating_add(1));
+            format!("prompt is too long: {n} tokens > {m} maximum")
+        }
+        _ => format!("prompt is too long: {text}"),
+    };
+    Some(Overflow {
+        message,
+        upstream: text.to_string(),
+    })
+}
+
+/// A whole upstream body: the error object sits at `error`.
+pub fn overflow_from_body(raw: &[u8]) -> Option<Overflow> {
+    let v: Value = serde_json::from_slice(raw).ok()?;
+    overflow_from_error(v.get("error")?)
+}
+
+/// One SSE frame (up to and including its blank line): `event: error` with the error object
+/// itself as the `data:` payload. Returns the overflow and the Claude Code replacement frame.
+pub fn overflow_from_frame(frame: &[u8]) -> Option<(Overflow, Vec<u8>)> {
+    let text = std::str::from_utf8(frame).ok()?;
+    let mut lines = text.split('\n');
+    if lines.next()?.trim_end() != "event: error" {
+        return None;
+    }
+    let data = lines.find_map(|l| l.strip_prefix("data:"))?;
+    let o = overflow_from_error(&serde_json::from_str::<Value>(data.trim()).ok()?)?;
+    let out = format!("event: error\ndata: {}\n\n", o.body()).into_bytes();
+    Some((o, out))
+}
+
+const ERR_FRAME_HEAD: &[u8] = b"event: error\n";
+/// A held candidate frame larger than this is flushed untouched (an overflow frame is tiny).
+const HELD_CAP: usize = 64 * 1024;
+
+/// Frame-granular rewriter for a local-leg SSE stream. Bytes that cannot be an `event: error`
+/// frame pass through the moment they arrive; only a frame whose start could still be
+/// `event: error\n` is held until its blank line. Everything else is unchanged.
+#[derive(Default)]
+pub struct FrameGate {
+    held: Vec<u8>,
+    mid_frame: bool,
+    newlines: u8,
+}
+
+impl FrameGate {
+    /// Feed one chunk; returns the bytes to relay now and the overflow when a frame was rewritten.
+    pub fn feed(&mut self, chunk: &[u8]) -> (Vec<u8>, Option<Overflow>) {
+        let mut data = std::mem::take(&mut self.held);
+        data.extend_from_slice(chunk);
+        let (mut out, mut found, mut pos) = (Vec::new(), None, 0);
+        while pos < data.len() {
+            if self.mid_frame {
+                let mut end = data.len();
+                for (i, b) in data[pos..].iter().enumerate() {
+                    self.newlines = if *b == b'\n' { self.newlines + 1 } else { 0 };
+                    if self.newlines == 2 {
+                        self.newlines = 0;
+                        self.mid_frame = false;
+                        end = pos + i + 1;
+                        break;
+                    }
+                }
+                out.extend_from_slice(&data[pos..end]);
+                pos = end;
+                continue;
+            }
+            let rest = &data[pos..];
+            let candidate = if rest.len() >= ERR_FRAME_HEAD.len() {
+                rest.starts_with(ERR_FRAME_HEAD)
+            } else {
+                ERR_FRAME_HEAD.starts_with(rest)
+            };
+            if !candidate {
+                self.mid_frame = true;
+                self.newlines = 0;
+                continue;
+            }
+            match rest.windows(2).position(|w| w == b"\n\n") {
+                Some(e) => {
+                    let frame = &rest[..e + 2];
+                    match overflow_from_frame(frame) {
+                        Some((o, replacement)) => {
+                            out.extend_from_slice(&replacement);
+                            found = Some(o);
+                        }
+                        None => out.extend_from_slice(frame),
+                    }
+                    pos += e + 2;
+                }
+                None if rest.len() > HELD_CAP => {
+                    self.mid_frame = true;
+                    self.newlines = 0;
+                }
+                None => {
+                    self.held = rest.to_vec();
+                    break;
+                }
+            }
+        }
+        (out, found)
+    }
+
+    /// The bytes held for a frame the stream ended inside: relayed untouched.
+    pub fn flush(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
+}
+
 // ---- system-message merge ---------------------------------------------------------------
 
 fn text_blocks(content: &Value) -> Vec<Value> {

@@ -2,6 +2,7 @@
 //! failure details and the informational response tag.
 
 use super::tap::Guard;
+use crate::local_leg::Overflow;
 use crate::telemetry::OutcomeKind;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -39,6 +40,19 @@ pub(crate) fn refuse(guard: &mut Guard, status: u16, stage: &str, body: &Value) 
         .to_string();
     guard.finish(OutcomeKind::Refused, status, Some((stage.into(), msg)));
     json_response(status, body)
+}
+
+/// The named 0003 exception: a local-leg context overflow answered as Claude Code's
+/// prompt-too-long 400. The request row's `error` keeps the original upstream text.
+pub(crate) fn overflow_reply(guard: &mut Guard, o: Overflow) -> Response {
+    guard.headers_after = Some(guard.started.elapsed());
+    let r = json_response(400, &o.body());
+    guard.finish(
+        OutcomeKind::UpstreamError,
+        400,
+        Some(("upstream_response".into(), o.upstream)),
+    );
+    r
 }
 
 /// Parsed upstream failure details: JSON, else `{raw}`, empty → `{}`.

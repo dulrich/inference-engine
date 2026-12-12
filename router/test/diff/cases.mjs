@@ -210,6 +210,15 @@ export const cases = [
       assert.equal(r.text, spec.body ?? JSON.stringify(spec.json), 'final error body not relayed byte-verbatim');
       await one(ctx, 'codex-b');
     } })),
+  // 0003 named exception: a llama context overflow on the native local /v1/messages leg becomes
+  // Claude Code's prompt-too-long 400 (WP-3). The wire body is the one captured from the serving llama.
+  { id: 'local-overflow-prompt-too-long', tags: ['changed'],
+    script: { 'claude-local': { status: 200, json: { error: { code: 400, message: 'request (240018 tokens) exceeds the available context size (131072 tokens), try increasing it', type: 'exceed_context_size_error', n_prompt_tokens: 240018, n_ctx: 131072 } } } },
+    async run(ctx) {
+      const r = await ctx.req('/v1/messages', { body: MSG(LOCAL) });
+      assert.equal(r.status, 400);
+      assert.deepEqual(JSON.parse(r.text), { type: 'error', error: { type: 'invalid_request_error', message: 'prompt is too long: 240018 tokens > 131072 maximum' } });
+    } },
   { id: 'final-error-empty-body-envelope', tags: ['parity'], script: { 'codex-b': { status: 503, body: '' } },
     async run(ctx) {
       // 0003 relays only a non-empty body; an empty final body keeps the gateway envelope.

@@ -6,6 +6,7 @@
 use crate::app::AppState;
 use crate::catalog::Local;
 use crate::federation::{federate, relay_peer, Federated};
+use crate::local_leg;
 use crate::routing::{self, Attempt, Candidate, Ingress, Target};
 use crate::telemetry::OutcomeKind;
 use crate::utility::UtilityKind;
@@ -27,9 +28,12 @@ pub(crate) mod upstream;
 
 pub use admit::Source;
 use admit::{admit, hold, Admitted};
-use reply::{details, error_body, json_response, refuse, typed_error};
+use reply::{details, error_body, json_response, overflow_reply, refuse, typed_error};
 use tap::{relay_stream, start, Guard};
-use upstream::{attempt, into_upstream, prepare, send, Prepared, NO_CALLER_CRED_STAGE};
+use upstream::{
+    attempt, buffered, into_upstream, is_event_stream, prepare, send, Prepared,
+    NO_CALLER_CRED_STAGE,
+};
 pub use upstream::{UpstreamFailure, UpstreamResponse};
 
 pub type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, io::Error>> + Send>>;
@@ -280,6 +284,34 @@ async fn fallthrough(
                 continue;
             }
         };
+        let local_messages = prepared
+            .local
+            .as_ref()
+            .is_some_and(|l| l.route == Route::Messages);
+        if resp.status().is_success() && local_messages && !is_event_stream(resp.headers()) {
+            // A non-stream local reply is read whole: llama can answer an overflow with a JSON
+            // error body under a success status (live-captured), which must not relay verbatim.
+            let (status, headers, raw) = match buffered(resp).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let message = format!("Upstream body could not be read: {e}");
+                    attempts.push(attempt(&c.provider, "upstream_response", 502, message));
+                    continue;
+                }
+            };
+            if let Some(o) = local_leg::overflow_from_body(&raw) {
+                return overflow_reply(&mut guard, o);
+            }
+            let body: ByteStream = Box::pin(futures_util::stream::once(async move {
+                Ok::<_, io::Error>(raw)
+            }));
+            let up = UpstreamResponse {
+                status,
+                headers,
+                body,
+            };
+            return relay_stream(st, route, up, guard, prepared.local.as_ref(), Some(c));
+        }
         if resp.status().is_success() {
             return relay_stream(
                 st,
@@ -305,6 +337,13 @@ async fn fallthrough(
                 continue;
             }
         };
+        if local_messages {
+            if let Some(o) = local_leg::overflow_from_body(&raw) {
+                if last {
+                    return overflow_reply(&mut guard, o);
+                }
+            }
+        }
         if last && ingress == Ingress::Messages && !raw.is_empty() {
             // 0003: final-attempt upstream error body, byte-verbatim.
             guard.chunk(&raw);

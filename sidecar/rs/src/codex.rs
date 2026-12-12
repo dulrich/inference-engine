@@ -228,7 +228,7 @@ pub struct Item {
     pub id: Option<ItemId>,
     #[serde(deserialize_with = "lenient")]
     pub text: Option<String>,
-    // ---- `imageGeneration` (codex-cli 0.175.0, `docs/spikes/codex-image-gen/RESULT.md`) ----
+    // ---- `imageGeneration` (codex-cli 0.175.0 app-server, measured) ----
     /// Inline base64 PNG.
     #[serde(deserialize_with = "lenient")]
     pub result: Option<String>,

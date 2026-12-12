@@ -405,7 +405,7 @@ mod tests {
         for u in [
             "https://api.anthropic.com",
             "https://openrouter.ai/api",
-            "http://10.0.0.2:4813",
+            "http://192.0.2.2:4813",
             "http://127.0.0.1.evil.test/x",
             "http://user@127.0.0.1/x",
             "127.0.0.1:4877",

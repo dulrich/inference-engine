@@ -3,7 +3,7 @@
 //! discriminator, title signature), and the codex -> Anthropic usage projection with its clamp.
 
 use crate::codex::Usage;
-use crate::request::{Content, ContentBlock, Message, Request, System};
+use crate::request::{image_ref, Content, ContentBlock, Message, Request, System};
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
@@ -232,27 +232,34 @@ pub fn base_instructions_of(preamble: &str, system_text: &str, interleaved: &str
         .join("\n\n")
 }
 
-/// Whether the request carries an image block in any message (or in a `tool_result`), or in
-/// `system`.
-pub fn has_image_block<'a>(req: &Request, msgs: impl IntoIterator<Item = &'a Message>) -> bool {
+/// The first reason a request's images cannot be forwarded, if any: an image in `system`, or
+/// an `image` block (in a message or a `tool_result`) with an unsupported source.
+pub fn image_problem<'a>(
+    req: &Request,
+    msgs: impl IntoIterator<Item = &'a Message>,
+) -> Option<String> {
+    if matches!(&req.system, Some(System::Blocks(a)) if a.iter().any(|b| b.get("type") == Some(&Value::from("image"))))
+    {
+        return Some(
+            "images in system blocks are not supported by the codex app-server leg".into(),
+        );
+    }
     for m in msgs {
         for b in m.blocks() {
-            match &b {
-                ContentBlock::Image(_) => return true,
-                ContentBlock::ToolResult(t)
-                    if t.content.as_ref().is_some_and(|c| {
-                        c.blocks()
-                            .iter()
-                            .any(|x| matches!(x, ContentBlock::Image(_)))
-                    }) =>
-                {
-                    return true
+            let inner = match &b {
+                ContentBlock::ToolResult(t) => t.content.as_ref().map(Content::blocks),
+                _ => None,
+            };
+            for x in std::iter::once(b.clone()).chain(inner.into_iter().flatten()) {
+                if let ContentBlock::Image(m) = &x {
+                    if let Err(e) = image_ref(m) {
+                        return Some(e);
+                    }
                 }
-                _ => {}
             }
         }
     }
-    matches!(&req.system, Some(System::Blocks(a)) if a.iter().any(|b| b.get("type") == Some(&Value::from("image"))))
+    None
 }
 
 /// `CWD_RE.exec(text)?.[1]` for `/^[ \t]*Primary working directory:[ \t]*(.+?)[ \t]*$/m`.

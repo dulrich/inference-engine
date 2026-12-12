@@ -81,7 +81,7 @@ test("count_tokens estimates and api/hello answers 200", async t => {
   assert.equal(sentTo(h.trace("codex-a"), "thread/start").length, 0);
 });
 
-test("unknown model suffixes are 400s and image blocks are refused", async t => {
+test("unknown model suffixes are 400s and unusable image blocks are refused", async t => {
   const h = await withSidecar({ scenario });
   t.after(() => h.close());
 
@@ -93,7 +93,7 @@ test("unknown model suffixes are 400s and image blocks are refused", async t => 
     body: msgBody({ messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", data: "x" } }] }] }),
   });
   assert.equal(img.status, 400);
-  assert.match(img.json.error.message, /images unsupported/);
+  assert.match(img.json.error.message, /image source/);
 
   const badJson = await fetch(`http://127.0.0.1:${h.port}/codex-a/v1/messages`, {
     method: "POST", headers: { authorization: `Bearer ${h.key}` }, body: "{not json",

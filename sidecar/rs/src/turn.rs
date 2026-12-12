@@ -8,7 +8,10 @@ use crate::errors::{as_sidecar_error, SidecarError};
 use crate::messages::{superseded, Rc};
 use crate::persona;
 use crate::protocol::{base_instructions_of, text_of, to_dynamic_tools};
-use crate::request::{renders_transcript, turn_input_text, Content, ContentBlock};
+use crate::request::{
+    renders_transcript, tool_result_image_items, turn_input_images, turn_input_text, Content,
+    ContentBlock,
+};
 use crate::session;
 use crate::sidecar::{err, lock, Shared, World};
 use crate::sysctx;
@@ -228,12 +231,15 @@ fn referenced_tool_defs(content: Option<&Content>, tools: &[Value]) -> Vec<Strin
 /// The text relayed to codex for one `tool_result`: the content ladder, then the
 /// definitions of any `tool_reference`d tools appended under a fixed header.
 fn relayed_text(content: Option<&Content>, tools: &[Value]) -> String {
+    let has_image = matches!(content, Some(Content::Blocks(b)) if b.iter().any(|x| matches!(x, ContentBlock::Image(_))));
     let text = match content {
         Some(Content::Text(s)) => s.clone(),
         c => {
             let t = text_of(c);
             match c {
                 _ if !t.is_empty() => t,
+                // images travel as `inputImage` items: never serialise their base64 as text
+                _ if has_image => String::new(),
                 None | Some(Content::Other(Value::Null)) => "\"\"".into(),
                 Some(c) => c.to_value().to_string(),
             }
@@ -256,6 +262,7 @@ pub fn deliver_tool_results(w: &mut World, rc: &Rc) -> usize {
     let mut attached = false;
     for tr in &rc.norm.tool_results() {
         let text = relayed_text(tr.content.as_ref(), rc.norm.req.tool_list());
+        let images = tool_result_image_items(tr.content.as_ref());
         let id = tr.tool_use_id.clone().unwrap_or(Value::Null);
         let ok = !tr.is_error();
         let call = CallId(session::id_key(&id));
@@ -266,7 +273,7 @@ pub fn deliver_tool_results(w: &mut World, rc: &Rc) -> usize {
             }
             _ => None,
         };
-        if session::answer_parked_with(w, rc.sid, &call, &text, ok, extra.as_deref()) {
+        if session::answer_parked_with(w, rc.sid, &call, &text, &images, ok, extra.as_deref()) {
             if extra.is_some() {
                 attached = true;
                 if let Some(s) = w.sessions.get_mut(&rc.sid) {
@@ -319,7 +326,9 @@ pub async fn start_turn(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
             "threadId".into(),
             s.thread_id.as_ref().map_or(Value::Null, Value::from),
         );
-        tp.insert("input".into(), json!([{ "type": "text", "text": text }]));
+        let mut input = vec![json!({ "type": "text", "text": text })];
+        input.extend(turn_input_images(rc.mode, &n.msgs));
+        tp.insert("input".into(), Value::Array(input));
         if let Some(e) = &rc.ident.eff.effort {
             tp.insert("effort".into(), Value::from(e.as_str()));
         }

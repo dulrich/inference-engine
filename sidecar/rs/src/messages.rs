@@ -7,7 +7,7 @@ use crate::disposition::{dispose_session, find_fork_target};
 use crate::emission::{emit_outcome, emit_replay, http_error_row, log_http, HttpRow, Role};
 use crate::errors::SidecarError;
 use crate::persona;
-use crate::protocol::{has_image_block, is_title_request, title_envelope, usage_out};
+use crate::protocol::{image_problem, is_title_request, title_envelope, usage_out};
 use crate::request::{
     disposition_of, message_digests, msg_diff, normalize_request, request_token, resolve_identity,
     short_digest, Disposition, Identity, Mode, Normalized, Request, Token,
@@ -94,12 +94,8 @@ pub fn admit(
         );
         return Ok(Admit::Local(local_text(&name, &norm, "Session")));
     }
-    if has_image_block(&norm.req, norm.all_msgs()) {
-        return Err(err(
-            400,
-            "invalid_request_error",
-            "images unsupported by the codex app-server leg",
-        ));
+    if let Some(why) = image_problem(&norm.req, norm.all_msgs()) {
+        return Err(err(400, "invalid_request_error", &why));
     }
     let ident = resolve_identity(&norm)?;
     if ident.weak {

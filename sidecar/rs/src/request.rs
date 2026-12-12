@@ -796,7 +796,7 @@ fn or_q(v: Option<&Value>) -> String {
     }
 }
 
-fn render_block(b: &ContentBlock) -> String {
+fn render_block(b: &ContentBlock, prior: bool) -> String {
     match b {
         ContentBlock::Text(t) => t.text.clone(),
         ContentBlock::ToolUse(t) => {
@@ -814,21 +814,145 @@ fn render_block(b: &ContentBlock) -> String {
         }
         ContentBlock::ToolResult(t) => {
             let err = if t.is_error() { " is_error" } else { "" };
+            let mut body = t.text();
+            if prior {
+                for b in t.content.as_ref().map(Content::blocks).unwrap_or_default() {
+                    if let ContentBlock::Image(m) = b {
+                        if !body.is_empty() {
+                            body.push('\n');
+                        }
+                        body.push_str(&image_placeholder(&m));
+                    }
+                }
+            }
             format!(
-                "[tool_result id={}{err}]\n{}",
+                "[tool_result id={}{err}]\n{body}",
                 or_q(t.tool_use_id.as_ref()),
-                t.text()
             )
         }
+        ContentBlock::Image(m) if prior => image_placeholder(m),
         ContentBlock::Image(_) | ContentBlock::Other(_) => String::new(),
     }
 }
 
-fn render_blocks(m: Option<&Message>) -> String {
+/// A resolved image source: the URL codex receives and what the placeholder shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageRef {
+    pub url: String,
+    pub media: String,
+    /// Decoded length for a base64 source, `None` for a url source.
+    pub bytes: Option<usize>,
+}
+
+/// Resolves an Anthropic `image` block (minus its `type`) to the URL codex takes, or a
+/// specific error message naming what is unsupported.
+pub fn image_ref(m: &Map<String, Value>) -> Result<ImageRef, String> {
+    let src = m.get("source").and_then(Value::as_object);
+    let kind = src
+        .and_then(|s| s.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("?");
+    let field = |k: &str| {
+        src.and_then(|s| s.get(k))
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    match kind {
+        "base64" => {
+            let data = field("data").ok_or("image source of type \"base64\" has no data")?;
+            let media = field("media_type")
+                .filter(|t| t.starts_with("image/"))
+                .ok_or("image source of type \"base64\" needs an image/* media_type")?;
+            let n = data.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+            let pad = data
+                .trim_end()
+                .bytes()
+                .rev()
+                .take_while(|b| *b == b'=')
+                .count();
+            Ok(ImageRef {
+                url: format!("data:{media};base64,{data}"),
+                media: media.into(),
+                bytes: Some((n / 4 * 3).saturating_sub(pad.min(2)) + (n % 4) * 3 / 4),
+            })
+        }
+        "url" => {
+            let url = field("url").ok_or("image source of type \"url\" has no url")?;
+            Ok(ImageRef {
+                url: url.into(),
+                media: field("media_type").unwrap_or("?").into(),
+                bytes: None,
+            })
+        }
+        other => Err(format!(
+            "unsupported image source type \"{other}\" (supported: base64, url)"
+        )),
+    }
+}
+
+/// `[image: <media type>, <bytes> bytes]`, `?` where unknown.
+fn image_placeholder(m: &Map<String, Value>) -> String {
+    match image_ref(m) {
+        Ok(r) => format!(
+            "[image: {}, {} bytes]",
+            r.media,
+            r.bytes.map_or("?".into(), |b| b.to_string())
+        ),
+        Err(_) => "[image: ?, ? bytes]".into(),
+    }
+}
+
+/// The `image` blocks directly in a content, resolved, in order (unresolvable ones skipped).
+pub fn image_refs(content: Option<&Content>) -> Vec<ImageRef> {
+    content
+        .map(Content::blocks)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Image(m) => image_ref(m).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `inputImage` content items for the images inside a `tool_result`.
+pub fn tool_result_image_items(content: Option<&Content>) -> Vec<Value> {
+    image_refs(content)
+        .into_iter()
+        .map(|r| json!({ "type": "inputImage", "imageUrl": r.url }))
+        .collect()
+}
+
+/// The `image` input items of the turn's current input: every user message of a thread's
+/// first turn, else the last message (its own images and those inside its `tool_result`s).
+pub fn turn_input_images(mode: Mode, msgs: &[Message]) -> Vec<Value> {
+    let own = |m: &Message| {
+        let mut v = image_refs(m.content.as_ref());
+        for b in m.blocks() {
+            if let ContentBlock::ToolResult(t) = b {
+                v.extend(image_refs(t.content.as_ref()));
+            }
+        }
+        v
+    };
+    let refs: Vec<ImageRef> = if mode.is_new_thread() && !renders_transcript(mode, msgs) {
+        msgs.iter()
+            .filter(|m| m.role() == Some("user"))
+            .flat_map(own)
+            .collect()
+    } else {
+        msgs.last().map(own).unwrap_or_default()
+    };
+    refs.into_iter()
+        .map(|r| json!({ "type": "image", "url": r.url }))
+        .collect()
+}
+
+fn render_blocks(m: Option<&Message>, prior: bool) -> String {
     m.map(Message::blocks)
         .unwrap_or_default()
         .iter()
-        .map(render_block)
+        .map(|b| render_block(b, prior))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
@@ -862,11 +986,11 @@ pub fn render_transcript(msgs: &[Message]) -> String {
             format!(
                 "### {}\n{}",
                 m.role().unwrap_or("undefined"),
-                render_blocks(Some(m))
+                render_blocks(Some(m), true)
             )
         })
         .collect();
-    let fin = render_blocks(msgs.last());
+    let fin = render_blocks(msgs.last(), false);
     let wrap = |body: &str| {
         format!(
             "<prior-conversation>\nThis thread was (re)started mid-conversation. The transcript so far:\n\n{body}\n</prior-conversation>\n\n{fin}"
@@ -926,5 +1050,46 @@ pub fn turn_input_text(mode: Mode, msgs: &[Message]) -> String {
         "(empty user message)".into()
     } else {
         text
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn m(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn base64_and_url_sources_resolve() {
+        let r = image_ref(&m(json!({ "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } }))).unwrap();
+        assert_eq!(r.url, "data:image/png;base64,iVBORw0KGgo=");
+        assert_eq!(r.bytes, Some(8));
+        let r = image_ref(&m(
+            json!({ "source": { "type": "base64", "media_type": "image/png", "data": "YWJj" } }),
+        ))
+        .unwrap();
+        assert_eq!(r.bytes, Some(3));
+        let r = image_ref(&m(
+            json!({ "source": { "type": "url", "url": "https://x.test/a.png" } }),
+        ))
+        .unwrap();
+        assert_eq!((r.url.as_str(), r.bytes), ("https://x.test/a.png", None));
+    }
+
+    #[test]
+    fn unsupported_sources_are_named() {
+        let e = image_ref(&m(json!({ "source": { "type": "file", "file_id": "f" } }))).unwrap_err();
+        assert!(e.contains("\"file\""), "{e}");
+        assert!(image_ref(&m(
+            json!({ "source": { "type": "base64", "media_type": "image/png" } })
+        ))
+        .is_err());
+        assert!(image_ref(&m(
+            json!({ "source": { "type": "base64", "media_type": "application/pdf", "data": "x" } })
+        ))
+        .is_err());
+        assert!(image_ref(&m(json!({}))).unwrap_err().contains("\"?\""));
     }
 }

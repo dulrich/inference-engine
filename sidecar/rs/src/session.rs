@@ -542,15 +542,17 @@ pub fn on_frame(w: &mut World, sid: u64, ev: Frame) {
 
 /// Answers a parked tool call; false when there is none to answer.
 pub fn answer_parked(w: &mut World, sid: u64, call: &CallId, text: &str, success: bool) -> bool {
-    answer_parked_with(w, sid, call, text, success, None)
+    answer_parked_with(w, sid, call, text, &[], success, None)
 }
 
-/// [`answer_parked`], with an optional extra `inputText` item (harness context) after the result.
+/// [`answer_parked`], with `images` (ready `inputImage` items) after the text and an optional
+/// extra `inputText` item (harness context) last.
 pub fn answer_parked_with(
     w: &mut World,
     sid: u64,
     call: &CallId,
     text: &str,
+    images: &[Value],
     success: bool,
     extra: Option<&str>,
 ) -> bool {
@@ -564,6 +566,7 @@ pub fn answer_parked_with(
     let pi = s.persona;
     let text = if text.is_empty() { "(empty)" } else { text };
     let mut items = vec![json!({ "type": "inputText", "text": text })];
+    items.extend(images.iter().cloned());
     if let Some(x) = extra {
         items.push(json!({ "type": "inputText", "text": x }));
     }

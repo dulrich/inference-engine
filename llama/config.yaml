@@ -35,9 +35,9 @@
 #   bge-m3            obsidian-crucible   vault data.json provider modelId (embeddings; the
 #                                         index's embedding_space key `bge-m3/f16` derives
 #                                         from it — a rename would orphan a 53k-chunk index)
-#                     crucible-vault      raw router pin `bge-m3` (embeddings) — pending WP-3 install (plans/tower-retrieval-relay-and-vault-cutover.md)
+#                     crucible-vault      raw router pin `bge-m3` (embeddings) — live 2026-12-13 (1.8.0, migration 0047; plans/tower-retrieval-relay-and-vault-cutover.md)
 #   bge-reranker-v2   obsidian-crucible   vault data.json provider modelId (rerank)
-#                     crucible-vault      raw router pin `bge-reranker-v2` (rerank) — pending WP-3 install (plans/tower-retrieval-relay-and-vault-cutover.md)
+#                     crucible-vault      raw router pin `bge-reranker-v2` (rerank) — live 2026-12-13 (1.8.0, migration 0047; plans/tower-retrieval-relay-and-vault-cutover.md)
 #   gemma-4-12b       obsidian-crucible   vault data.json provider modelId (chat, vision)
 #                     seven-afterlives    --llm-model launch flag + docs/llm-disclosure.md
 #                                         backend entry (optional validated backend)
@@ -103,7 +103,7 @@
 #                                                     trial.md WP-1).
 #                               crucible-datapad      `DEFAULT_LLM_MODEL` (WP-4, landed).
 #                               crucible-vault        router pin `claude-local/qwen4-35b-a3b-iq2xxs-kvq8`
-#                                                     (chat) — pending WP-3 install (plans/tower-retrieval-relay-and-vault-cutover.md)
+#                                                     (chat) — live 2026-12-13 (1.8.0, migration 0047; plans/tower-retrieval-relay-and-vault-cutover.md)
 #                               fleet-tools       `EXTRACT_VISION_MODEL` of the parked
 #                                                     `owui-tools` service (WP-5, landed).
 #   qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4   router claude-local   NEW 2026-12-06 (plans/qwen4-coding-
@@ -121,7 +121,7 @@
 #                                                     ["cc", "openwebui"]`; the Cloudroom 4-bit on Strata,
 #                                                     solo set `cr4s`.
 #                               crucible-vault        router pin `claude-local/qwen4-35b-a3b-cloudroom4-
-#                                                     strata-mtp-c256k-kvi8` (chat) — pending WP-3 install (plans/tower-retrieval-relay-and-vault-cutover.md)
+#                                                     strata-mtp-c256k-kvi8` (chat) — live 2026-12-13 (1.8.0, migration 0047; plans/tower-retrieval-relay-and-vault-cutover.md)
 #   qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8   router claude-local   NEW 2026-12-09 (plans/strata-qwen4-q4kxl-
 #                               Open WebUI            serving.md WP-1): same catalog shape, `consumers:
 #                                                     ["cc", "openwebui"]`; the UD-Q4_K_XL on Strata,
@@ -139,7 +139,7 @@
 #                                         instead of sentence-transformers safe — enrich has no
 #                                         embedding-space guard of its own.
 #                     news-ingestion enrich's router path (raw `bge-small` via :4813)
-#                                         — pending WP-4 (plans/tower-retrieval-relay-and-vault-cutover.md)
+#                                         — landed 2026-12-13 (news-ingestion 5062a37d; plans/tower-retrieval-relay-and-vault-cutover.md WP-4)
 #   gemma-4-26b-a4b   crucible-datapad    annotator default from 2026-11-15 (plan datapad-away-curation)
 #                     ── TOMBSTONE 2026-12-05 (user-directed, plans/model-store-cleanup.md WP-1).
 #                        Datapad was repointed to `gemma-4-12b-qat` (WP-2; itself retired
@@ -219,7 +219,7 @@
 # `docs/models/{gemma-4-12b,qwen3.6-35b-a3b,qwen3.8-27b,ling-3-tiny}.md` "Serving-config history".
 #
 # :4811 is the node-internal upstream; consumers use the router `:4813` (127.0.0.1:4813 on every
-# node). Crucible vaults still store http://127.0.0.1:4811/v1. :4806 is the
+# node); crucible-vault moved onto it in 1.8.0 (migration 0047). :4806 is the
 # container-internal listen port only.
 #
 # llama-swap spawns each model on first request and unloads it on `ttl`; there is no separate

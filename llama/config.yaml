@@ -1198,5 +1198,5 @@ matrix:
     # GPU; bge-m3 + reranker + bge-small resident): deepest request 123,807 prompt tokens, needle recalled, plus one
     # image request (donut chart, answered 30% correctly), min free 10,636 MiB >= 512.
     lfmvl_retrieval: "lfmvl & m3 & rr & sm"
-    # Gemma 4 12B QAT (HIP fork, c256k f16 KV, MTP, mmproj) fit gate 2026-12-12 (plan gemma-4-12b-servable-disabled WP-1): min free 2170 MiB over the whole sequence (load, residents, images, deep) at 254,343 prompt + 3,000 generated tokens, recall correct, all four resident, 4 image requests answered (docs/spikes/gemma-4-12b-servable-disabled/WP-1-GATE.md).
+    # Gemma 4 12B QAT (HIP fork, c256k f16 KV, MTP, mmproj) fit gate 2026-12-12 (plan gemma-4-12b-servable-disabled WP-1): min free 2170 MiB over the whole sequence (load, residents, images, deep) at 254,343 prompt + 3,000 generated tokens, recall correct, all four resident, 4 image requests answered.
     g12m_retrieval: "g12m & m3 & rr & sm"

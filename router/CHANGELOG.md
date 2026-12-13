@@ -4,6 +4,7 @@ All notable changes to the inference-engine `router` component, released as `rou
 
 ## Unreleased
 
+- du-host-c named client `crucible-chat` (`INFERENCE_ROUTER_CLIENT_KEY_CRUCIBLE_CHAT`, bridge listener, sources `198.51.100.0/24`, `allowProviders: ["claude-local"]`) for the household chat service (crucible-chat plan `mvp-scaffold-and-chat` WP-6); deployed to du-host-c and verified with `smoke-router.sh` plus the host-a federation cells (WP-7).
 - Catalog row `claude-local/gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16` (no consumer) shipped disabled: the serving policy's `enablement["host-a"]` turns it off, so the router answers 503 `target_unavailable` / `disabled` until an operator enables it (plan `gemma-4-12b-servable-disabled` WP-1).
 
 ## 0.5.0 — 2026-12-12

@@ -99,17 +99,28 @@ pub fn normalize_request(mut req: Request, headers: Option<HeaderMap>) -> Normal
 pub struct Identity {
     pub parsed: ParsedModel,
     pub eff: Effort,
+    /// The session key, with the effective image policy's marker already folded in.
     pub key: String,
     pub weak: bool,
     pub scope: Scope,
     /// The request opted in to inline images (`metadata.user_id` `image_generation: true`).
     pub opt_in: bool,
-    /// The effective image policy; set by `apply_image_policy`, which also folds it into `key`.
+    /// The request arrived through a router peer link (the router-set mark; never client-set,
+    /// the router strips any inbound copy).
+    pub peer_marked: bool,
+    /// The effective image policy (`imagegen::policy`).
     pub image_policy: crate::imagegen::Policy,
 }
 
-/// Model, effort and session key; the 400 for an unknown model id.
-pub fn resolve_identity(norm: &Normalized) -> Result<Identity, SidecarError> {
+/// Model, effort, effective image policy and session key in one pass; the 400 for an unknown
+/// model id. The policy is folded into the key (`imagegen::key_marker`), so a request whose
+/// policy differs from a thread's never reuses, rekeys onto, forks, joins or replays it:
+/// every one of those lookups goes through the key.
+pub fn resolve_identity(
+    norm: &Normalized,
+    base: crate::imagegen::Setting,
+    peer: crate::imagegen::PeerSetting,
+) -> Result<Identity, SidecarError> {
     let model = norm.req.model_text();
     let Some(parsed) = protocol::parse_model_id(&model) else {
         let names: Vec<&str> = MODEL_FAMILIES.iter().map(|(n, _)| *n).collect();
@@ -126,7 +137,7 @@ pub fn resolve_identity(norm: &Normalized) -> Result<Identity, SidecarError> {
     let first_user = norm.msgs.iter().find(|m| m.role() == Some("user"));
     let first_text = protocol::text_of(first_user.and_then(|m| m.content.as_ref()));
     let SessionKey {
-        key,
+        mut key,
         weak,
         scope,
         opt_in,
@@ -136,6 +147,11 @@ pub fn resolve_identity(norm: &Normalized) -> Result<Identity, SidecarError> {
         &first_text,
         Some(&norm.headers),
     );
+    let peer_marked = norm
+        .headers
+        .contains_key(crate::imagegen::PEER_ORIGIN_HEADER);
+    let image_policy = crate::imagegen::policy(base, peer, scope, peer_marked, opt_in);
+    key.push_str(crate::imagegen::key_marker(base, peer, scope, image_policy));
     Ok(Identity {
         parsed,
         eff,
@@ -143,22 +159,7 @@ pub fn resolve_identity(norm: &Normalized) -> Result<Identity, SidecarError> {
         weak,
         scope,
         opt_in,
-        image_policy: crate::imagegen::Policy::Off,
+        peer_marked,
+        image_policy,
     })
-}
-
-/// Sets the effective image policy and folds it into the session key (`imagegen::key_marker`),
-/// so a request whose policy differs from a thread's never reuses, rekeys onto, forks, joins
-/// or replays it: every one of those lookups goes through the key.
-pub fn apply_image_policy(
-    ident: &mut Identity,
-    base: crate::imagegen::Setting,
-    peer: crate::imagegen::PeerSetting,
-    peer_marked: bool,
-) {
-    let p = crate::imagegen::policy(base, peer, ident.scope, peer_marked, ident.opt_in);
-    ident.image_policy = p;
-    ident
-        .key
-        .push_str(crate::imagegen::key_marker(base, peer, ident.scope, p));
 }

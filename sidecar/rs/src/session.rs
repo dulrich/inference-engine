@@ -5,7 +5,6 @@
 use crate::codex::{
     CallId, CodexUsage, ItemId, Note, ThreadId, TokenUsage, ToolCall, TurnId, Usage,
 };
-use crate::config::INBAND_ITEM_TYPES;
 use crate::errors::{map_upstream_error, SidecarError};
 use crate::outbox_events::OutboxKey;
 use crate::persona;
@@ -106,12 +105,8 @@ pub struct Session {
     /// A weak-key session whose key now maps to a successor: it runs its in-flight work to
     /// completion and is then retired (closed, off the bus) by `World::gc_sessions`.
     pub displaced: bool,
-    /// The thread's verified `image_generation` reading: `imageGeneration` is in band only here.
-    pub image_gen: bool,
-    /// The thread's effective image policy, fixed at `thread/start` (`inline` delivers blocks).
-    pub image_policy: crate::imagegen::Policy,
-    /// Images saved for this thread (the per-thread count cap).
-    pub images: usize,
+    /// The thread's image state (verified reading, effective policy, delivered count).
+    pub images: crate::imagegen::ThreadImages,
 }
 
 /// The `delivered` key of a client-side id (strings as-is; shared with `request::disposition_of`).
@@ -171,9 +166,7 @@ impl Session {
             resolve: None,
             closed: false,
             displaced: false,
-            image_gen: false,
-            image_policy: crate::imagegen::Policy::Off,
-            images: 0,
+            images: crate::imagegen::ThreadImages::default(),
         }
     }
 
@@ -261,34 +254,30 @@ pub fn emit_text(w: &mut World, sid: u64, t: &str) {
         return;
     };
     s.turn_text.push(t.to_string());
-    let sink = s.sink;
-    let owner = s.owner_id();
-    if let Some(sk) = sink {
-        sinks::text_delta(w, sk, t);
-    }
-    for j in joiners_of(w, sid, owner) {
-        let js = w.joiners.get(&j).map(|j| j.sink);
-        if let Some(js) = js.filter(|js| Some(*js) != sink) {
-            sinks::text_delta(w, js, t);
-        }
-    }
+    fan_out(w, sid, |w, sk| sinks::text_delta(w, sk, t));
 }
 
 /// A non-text content block (the inline image) to the owner's sink and every joiner attached
 /// right now; never into `turn_text`, so a late joiner or a replayed outcome never sees it.
 pub fn emit_block(w: &mut World, sid: u64, block: &Value) {
+    fan_out(w, sid, |w, sk| sinks::block(w, sk, block));
+}
+
+/// Runs `f` on the owner's sink, then on every joiner's sink of the current owner that is not
+/// the same sink; nothing for a missing session.
+fn fan_out(w: &mut World, sid: u64, f: impl Fn(&mut World, u64)) {
     let Some(s) = w.sessions.get(&sid) else {
         return;
     };
     let sink = s.sink;
     let owner = s.owner_id();
     if let Some(sk) = sink {
-        sinks::block(w, sk, block);
+        f(w, sk);
     }
     for j in joiners_of(w, sid, owner) {
         let js = w.joiners.get(&j).map(|j| j.sink);
         if let Some(js) = js.filter(|js| Some(*js) != sink) {
-            sinks::block(w, js, block);
+            f(w, js);
         }
     }
 }
@@ -497,10 +486,7 @@ pub fn on_frame(w: &mut World, sid: u64, ev: Frame) {
         Note::ItemStarted { turn_id, item_type } => {
             keep_turn(s, turn_id);
             if let Some(ty) = item_type.filter(|t| is_set(Some(t))) {
-                let inband = ty.as_str().is_some_and(|t| {
-                    INBAND_ITEM_TYPES.contains(&t) || (t == "imageGeneration" && s.image_gen)
-                });
-                if !inband {
+                if !ty.as_str().is_some_and(|t| s.images.in_band(t)) {
                     persona::trip_boundary(w, pi, ty, Some(sid));
                 }
             }
@@ -575,21 +561,14 @@ pub fn on_frame(w: &mut World, sid: u64, ev: Frame) {
     }
 }
 
-/// Answers a parked tool call; false when there is none to answer.
-pub fn answer_parked(w: &mut World, sid: u64, call: &CallId, text: &str, success: bool) -> bool {
-    answer_parked_with(w, sid, call, text, &[], success, None)
-}
-
-/// [`answer_parked`], with `images` (ready `inputImage` items) after the text and an optional
-/// extra `inputText` item (harness context) last.
-pub fn answer_parked_with(
+/// Answers a parked tool call with `items` (ready `contentItems`); false when there is none
+/// to answer.
+pub fn answer_parked(
     w: &mut World,
     sid: u64,
     call: &CallId,
-    text: &str,
-    images: &[Value],
+    items: &[Value],
     success: bool,
-    extra: Option<&str>,
 ) -> bool {
     let Some(s) = w.sessions.get_mut(&sid) else {
         return false;
@@ -599,18 +578,29 @@ pub fn answer_parked_with(
     };
     let (_, id) = s.parked.remove(i);
     let pi = s.persona;
-    let text = if text.is_empty() { "(empty)" } else { text };
-    let mut items = vec![json!({ "type": "inputText", "text": text })];
-    items.extend(images.iter().cloned());
-    if let Some(x) = extra {
-        items.push(json!({ "type": "inputText", "text": x }));
-    }
     persona::send(
         w,
         pi,
         &json!({ "jsonrpc": "2.0", "id": id, "result": { "contentItems": items, "success": success } }),
     );
     true
+}
+
+/// The `inputText` content item; empty text is sent as `(empty)`.
+pub fn input_text(text: &str) -> Value {
+    let text = if text.is_empty() { "(empty)" } else { text };
+    json!({ "type": "inputText", "text": text })
+}
+
+/// The content items answering a tool call: the text, the ready `inputImage` items after it,
+/// and an optional extra `inputText` item (harness context) last.
+pub fn answer_items(text: &str, images: &[Value], extra: Option<&str>) -> Vec<Value> {
+    let mut items = vec![input_text(text)];
+    items.extend(images.iter().cloned());
+    if let Some(x) = extra {
+        items.push(json!({ "type": "inputText", "text": x }));
+    }
+    items
 }
 
 /// Abandons parked calls — only calls the client has already been shown.
@@ -625,7 +615,7 @@ pub fn abandon_delivered(w: &mut World, sid: u64, reason: &str) {
         None => return,
     };
     for c in calls {
-        answer_parked(w, sid, &c, reason, false);
+        answer_parked(w, sid, &c, &[input_text(reason)], false);
     }
 }
 
@@ -635,7 +625,7 @@ pub fn abandon_parked(w: &mut World, sid: u64, reason: &str) {
         None => return,
     };
     for c in calls {
-        answer_parked(w, sid, &c, reason, false);
+        answer_parked(w, sid, &c, &[input_text(reason)], false);
     }
     if let Some(s) = w.sessions.get_mut(&sid) {
         s.batch.clear();

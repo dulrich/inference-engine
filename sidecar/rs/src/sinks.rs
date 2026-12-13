@@ -488,69 +488,33 @@ fn close_text(w: &mut World, id: u64) {
 
 /// A tool-use block; `block` is `{type, id, name, input}` with absent keys omitted.
 pub fn tool_use(w: &mut World, id: u64, block: &Value) {
-    let Some(s) = w.sinks.get_mut(&id) else {
-        return;
-    };
-    match &mut s.kind {
-        Kind::Buffer { text, blocks } => {
-            flush_text(text, blocks);
-            blocks.push(block.clone());
-        }
-        Kind::Sse { .. } => {
-            if s.done {
-                return;
-            }
-            close_text(w, id);
-            let idx = match w.sinks.get(&id).map(|s| &s.kind) {
-                Some(Kind::Sse { index, .. }) => *index,
-                _ => return,
-            };
-            let mut cb = Map::new();
-            cb.insert("type".into(), Value::from("tool_use"));
-            for k in ["id", "name"] {
-                if let Some(v) = block.get(k) {
-                    cb.insert(k.into(), v.clone());
-                }
-            }
-            cb.insert("input".into(), json!({}));
-            let input = block
-                .get("input")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .unwrap_or(json!({}));
-            write(
-                w,
-                id,
-                "content_block_start",
-                json!({ "type": "content_block_start", "index": idx, "content_block": cb }),
-            );
-            write(
-                w,
-                id,
-                "content_block_delta",
-                json!({ "type": "content_block_delta", "index": idx, "delta": { "type": "input_json_delta", "partial_json": input.to_string() } }),
-            );
-            write(
-                w,
-                id,
-                "content_block_stop",
-                json!({ "type": "content_block_stop", "index": idx }),
-            );
-            if let Some(Kind::Sse {
-                index, any_block, ..
-            }) = w.sinks.get_mut(&id).map(|s| &mut s.kind)
-            {
-                *index += 1;
-                *any_block = true;
-            }
+    let mut cb = Map::new();
+    cb.insert("type".into(), Value::from("tool_use"));
+    for k in ["id", "name"] {
+        if let Some(v) = block.get(k) {
+            cb.insert(k.into(), v.clone());
         }
     }
+    cb.insert("input".into(), json!({}));
+    let input = block
+        .get("input")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .unwrap_or(json!({}));
+    push_block(w, id, block, &Value::Object(cb), Some(input.to_string()));
 }
 
 /// A whole content block with no deltas (the inline image): in `content[]` when buffered,
 /// else `content_block_start` (carrying the block) + `content_block_stop` at the next index,
 /// closing any open text block first.
 pub fn block(w: &mut World, id: u64, block: &Value) {
+    push_block(w, id, block, block, None);
+}
+
+/// One non-text block: `block` itself into `content[]` when buffered; when streaming,
+/// `content_block_start` carrying `start`, an `input_json_delta` of `partial_json` when
+/// given, then `content_block_stop`, at the next index and after closing any open text block.
+fn push_block(w: &mut World, id: u64, block: &Value, start: &Value, partial_json: Option<String>) {
     let Some(s) = w.sinks.get_mut(&id) else {
         return;
     };
@@ -572,8 +536,16 @@ pub fn block(w: &mut World, id: u64, block: &Value) {
                 w,
                 id,
                 "content_block_start",
-                json!({ "type": "content_block_start", "index": idx, "content_block": block }),
+                json!({ "type": "content_block_start", "index": idx, "content_block": start }),
             );
+            if let Some(pj) = partial_json {
+                write(
+                    w,
+                    id,
+                    "content_block_delta",
+                    json!({ "type": "content_block_delta", "index": idx, "delta": { "type": "input_json_delta", "partial_json": pj } }),
+                );
+            }
             write(
                 w,
                 id,

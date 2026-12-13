@@ -13,6 +13,16 @@ export const FAKE = path.join(HERE, "fake-app-server.mjs");
 export const PERSONAS = ["codex-a", "codex-b"];
 
 // A scenario whose single turn streams two deltas and completes.
+// Shared image fixtures: a PNG signature + IHDR (3x2), enough for the sidecar's dimension read,
+// its base64, and the placeholder codex's own saved copy is named by.
+export const PNG = Buffer.concat([
+  Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"),
+  Buffer.from("000000030000000208020000", "hex"),
+  Buffer.alloc(16, 7),
+]);
+export const B64 = PNG.toString("base64");
+export const SAVED = "{home}/generated_images/{thread}/ig.png";
+
 export const SIMPLE_TURN = [{ text: "hello " }, { text: "world" }, { complete: {} }];
 
 // Safety net: a test that never reaches close() (an early assertion failure, or a test

@@ -4,16 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { withSidecar, req, msgBody, sentTo } from "./helpers.mjs";
+import { withSidecar, req, msgBody, sentTo, PNG, B64, SAVED } from "./helpers.mjs";
 
-// A PNG signature + IHDR (3x2): enough for the sidecar's dimension read.
-const PNG = Buffer.concat([
-  Buffer.from("89504e470d0a1a0a0000000d49484452", "hex"),
-  Buffer.from("000000030000000208020000", "hex"),
-  Buffer.alloc(16, 7),
-]);
-const B64 = PNG.toString("base64");
-const SAVED = "{home}/generated_images/{thread}/ig.png";
 const billing = sub => `x-anthropic-billing-header: cc_version=2.1.270.1d1; cc_entrypoint=sdk-cli;${sub ? " cc_is_subagent=true;" : ""}`;
 const body = (sub = false) => msgBody({ system: [{ type: "text", text: billing(sub) }, { type: "text", text: "You are a helpful coding assistant." }] });
 const gen = (fields = {}) => [{ imageGen: { result: B64, savedPath: SAVED, revisedPrompt: "a blue square", ...fields } }, { complete: {} }];

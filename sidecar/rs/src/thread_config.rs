@@ -53,6 +53,24 @@ pub struct FeatureReadings {
 /// The one flag whose verified-on reading widens the runtime boundary.
 pub const IMAGE_GENERATION: &str = "image_generation";
 
+/// How a declared-on feature is read back from the app-server's report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readback {
+    /// An entry must exist (absent is an unknown feature) and `enabled: true` counts as on.
+    Entry,
+    /// Only an explicit boolean `enabled` counts; anything else is verified off, quietly.
+    ExplicitBool,
+}
+
+/// The readback rule per feature: `image_generation` widens the runtime boundary, so it is
+/// never inferred from a missing or non-boolean entry.
+pub fn readback_of(feature: &str) -> Readback {
+    match feature {
+        IMAGE_GENERATION => Readback::ExplicitBool,
+        _ => Readback::Entry,
+    }
+}
+
 /// Each declared feature flag read against the app-server's reported value.
 pub fn feature_readings(declared: Option<&Value>, reported: Option<&Value>) -> FeatureReadings {
     let mut by_name: Vec<(&str, &Value)> = Vec::new();
@@ -79,14 +97,17 @@ pub fn feature_readings(declared: Option<&Value>, reported: Option<&Value>) -> F
         }
         let want = *want_raw == Value::Bool(true);
         let found = by_name.iter().find(|(k, _)| *k == name);
-        // Declared on: only an explicit boolean readback counts. Missing or non-boolean is
-        // verified OFF (not unknown, not a mismatch); an explicit `false` is a mismatch.
-        if name == IMAGE_GENERATION && want {
+        // Declared on, an explicit-readback feature: only an explicit boolean counts. Missing
+        // or non-boolean is verified OFF (not unknown, not a mismatch); an explicit `false`
+        // is a mismatch.
+        if want && readback_of(&name) == Readback::ExplicitBool {
             let enabled = found.and_then(|(_, e)| e.get("enabled"));
             match (found, enabled) {
                 (Some((_, entry)), Some(Value::Bool(got))) => {
                     out.features.insert(name.clone(), Value::Bool(*got));
-                    out.image_generation = *got;
+                    if name == IMAGE_GENERATION {
+                        out.image_generation = *got;
+                    }
                     if !*got {
                         out.mismatches.push(Mismatch {
                             name,
@@ -141,6 +162,20 @@ mod tests {
 
     fn decl(on: bool) -> Value {
         json!({ "apps": false, "image_generation": on })
+    }
+
+    #[test]
+    fn readback_rule_per_feature() {
+        assert_eq!(readback_of("image_generation"), Readback::ExplicitBool);
+        assert_eq!(readback_of("apps"), Readback::Entry);
+        // an entry-rule feature declared on and missing is unknown; an explicit-rule one is off
+        let r = feature_readings(
+            Some(&json!({ "apps": true, "image_generation": true })),
+            Some(&json!([])),
+        );
+        assert_eq!(r.unknown_features, vec!["apps".to_string()]);
+        assert_eq!(r.features["image_generation"], json!(false));
+        assert!(r.mismatches.is_empty());
     }
 
     #[test]

@@ -31,12 +31,6 @@ fn opt_str(v: &Option<String>) -> Value {
     v.as_deref().map_or(Value::Null, Value::from)
 }
 
-/// The request arrived through a router peer link (the router-set mark; never client-set,
-/// the router strips any inbound copy).
-pub fn peer_marked(rc: &Rc) -> bool {
-    rc.headers.contains_key(crate::imagegen::PEER_ORIGIN_HEADER)
-}
-
 /// The pinned thread config with `features.image_generation` set from the request's effective
 /// image policy (setting × scope × peer mark × `SIDECAR_IMAGE_PEER` × opt-in). With the setting off
 /// this is the pinned value unchanged.
@@ -178,8 +172,8 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
     }
     still_mine(w, rc)?;
     if let Some(s) = w.sessions.get_mut(&rc.sid) {
-        s.image_gen = readings.image_generation;
-        s.image_policy = rc.ident.image_policy;
+        s.images
+            .declare(readings.image_generation, rc.ident.image_policy);
     }
     let mut row = Map::new();
     row.insert("persona".into(), Value::from(rc.persona.as_str()));
@@ -211,7 +205,7 @@ pub async fn start_thread(me: &Shared, rc: &Rc) -> Result<(), SidecarError> {
     );
     row.insert(
         "imageGeneration".into(),
-        json!({ "setting": w.cfg.image_generation.as_str(), "peerOrigin": peer_marked(rc),
+        json!({ "setting": w.cfg.image_generation.as_str(), "peerOrigin": rc.ident.peer_marked,
                 "verified": readings.image_generation, "optIn": rc.ident.opt_in,
                 "peerSetting": w.cfg.image_peer.as_str(), "policy": rc.ident.image_policy.as_str() }),
     );
@@ -306,7 +300,13 @@ pub fn deliver_tool_results(w: &mut World, rc: &Rc) -> usize {
             }
             _ => None,
         };
-        if session::answer_parked_with(w, rc.sid, &call, &text, &images, ok, extra.as_deref()) {
+        if session::answer_parked(
+            w,
+            rc.sid,
+            &call,
+            &session::answer_items(&text, &images, extra.as_deref()),
+            ok,
+        ) {
             if extra.is_some() {
                 attached = true;
                 if let Some(s) = w.sessions.get_mut(&rc.sid) {

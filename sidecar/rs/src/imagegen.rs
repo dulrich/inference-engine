@@ -8,6 +8,7 @@
 //! left and logged. Nothing model- or client-supplied ever names a write or a delete.
 
 use crate::codex::Item;
+use crate::config::INBAND_ITEM_TYPES;
 use crate::images::b64_len_upper_bound;
 use crate::protocol::Scope;
 use crate::session;
@@ -294,7 +295,7 @@ pub fn cleanup_saved(home: &Path, tid: &str, saved: Option<&str>) -> Result<bool
 
 /// Removes the entries `depth` levels below `root` whose mtime is older than `cutoff_ms`
 /// (never following a symlink, never leaving `root`). Depth 1 = `root/<x>`, 2 = `root/<a>/<b>`.
-pub fn prune_tree(root: &Path, depth: usize, cutoff_ms: f64) {
+fn prune_tree(root: &Path, depth: usize, cutoff_ms: f64) {
     let Ok(m) = fs::symlink_metadata(root) else {
         return;
     };
@@ -359,162 +360,258 @@ fn failure_text(item: &Item) -> String {
     t
 }
 
-/// `item/completed` for an `imageGeneration` item. `on_frame` has already returned for a
-/// closed session. Guard order: verified reading on, ids valid, count cap, byte cap, then
-/// decode/write; every terminal path runs the `savedPath` cleanup.
-pub fn on_completed(w: &mut World, sid: u64, item: Item) {
-    let Some(s) = w.sessions.get(&sid) else {
-        return;
-    };
-    let pi = s.persona;
-    let on = s.image_gen;
-    let inline = s.image_policy == Policy::Inline;
-    let count = s.images;
-    let persona = w.personas[pi].name.clone();
-    let tid = s.thread_id.as_ref().map(|t| t.as_str().to_string());
-    let iid = item.id.as_ref().map(|i| i.as_str().to_string());
-    let home = codex_home(&w.cfg.codex_home, &persona);
-    let cleanup = |w: &mut World| {
-        let t = tid.clone().unwrap_or_default();
-        if let Err(reason) = cleanup_saved(&home, &t, item.saved_path.as_deref()) {
-            w.log(
-                "image-cleanup-skipped",
-                json!({ "persona": persona, "threadId": tid, "itemId": iid,
-                        "savedPath": item.saved_path, "reason": reason }),
-            );
-        }
-    };
-    if !on {
-        cleanup(w);
-        persona_trip(w, pi, sid);
-        return;
+/// The wire name of the item type this module owns.
+pub const ITEM_TYPE: &str = "imageGeneration";
+
+/// Whether an item type the app-server reports is in band for a thread: the fixed in-band
+/// types always, `imageGeneration` only when the thread's verified reading has it on.
+pub fn in_band(item_type: &str, image_gen_verified: bool) -> bool {
+    INBAND_ITEM_TYPES.contains(&item_type) || (item_type == ITEM_TYPE && image_gen_verified)
+}
+
+/// A thread's image state: the verified `image_generation` reading (`imageGeneration` is in
+/// band only when it is on), the effective policy fixed at `thread/start` (`inline` delivers
+/// blocks) and the images delivered so far (the per-thread count cap).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ThreadImages {
+    pub verified: bool,
+    pub policy: Policy,
+    pub count: usize,
+}
+
+impl ThreadImages {
+    /// Records the `thread/start` readback and the request's effective policy.
+    pub fn declare(&mut self, verified: bool, policy: Policy) {
+        self.verified = verified;
+        self.policy = policy;
     }
-    let fail = |w: &mut World, bytes: usize, reason: &str, text: String| {
-        w.log(
-            "image-generation-failed",
-            json!({ "persona": persona, "threadId": tid, "itemId": iid, "bytes": bytes, "reason": reason }),
-        );
-        session::emit_text(w, sid, &text);
-    };
-    let ids_ok = valid_id(&persona)
-        && tid.as_deref().is_some_and(valid_id)
-        && iid.as_deref().is_some_and(valid_id);
+
+    pub fn in_band(&self, item_type: &str) -> bool {
+        in_band(item_type, self.verified)
+    }
+
+    pub fn inline(&self) -> bool {
+        self.policy == Policy::Inline
+    }
+}
+
+/// Why a completed item was not delivered: the `reason` logged on `image-generation-failed`,
+/// the byte count logged beside it, and the text emitted to the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: &'static str,
+    pub bytes: usize,
+    pub text: String,
+}
+
+/// An item that passed every guard: the base64 result and its decoded PNG.
+struct Accepted<'a> {
+    b64: &'a str,
+    png: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+/// The guards, in order: failure, ids valid, result present, count cap, byte cap, decodes as
+/// a PNG. `Err` is the one refusal for the first guard that fails.
+fn accept(
+    item: &Item,
+    ids_ok: bool,
+    count: usize,
+    (max_n, max_b): (usize, usize),
+) -> Result<Accepted<'_>, Refusal> {
     let result = item.result.as_deref().filter(|r| !r.is_empty());
     let bytes = result.map_or(0, b64_len_upper_bound);
+    let refuse = |reason, bytes, text: String| Refusal {
+        reason,
+        bytes,
+        text,
+    };
     if item.failure.as_ref().is_some_and(|f| !f.is_null())
         || item.status.as_deref() == Some("failed")
     {
-        fail(w, bytes, "failure", failure_text(&item));
-        cleanup(w);
-        return;
+        return Err(refuse("failure", bytes, failure_text(item)));
     }
     if !ids_ok {
-        fail(
-            w,
-            bytes,
+        return Err(refuse(
             "invalid-id",
-            "[image generation failed: the item id is not an opaque id; nothing was saved]".into(),
-        );
-        cleanup(w);
-        return;
-    }
-    let Some(result) = result else {
-        let why = if item.file_id.is_some() {
-            "[image generated as an attachment fileId; the sidecar does not fetch attachments, nothing was saved]"
-        } else {
-            "[image generation returned no image; nothing was saved]"
-        };
-        let reason = if item.file_id.is_some() {
-            "file-id-only"
-        } else {
-            "no-result"
-        };
-        fail(w, 0, reason, why.into());
-        cleanup(w);
-        return;
-    };
-    let (max_n, max_b) = (w.cfg.image_max_per_thread, w.cfg.image_max_bytes);
-    if count >= max_n {
-        fail(
-            w,
             bytes,
+            "[image generation failed: the item id is not an opaque id; nothing was saved]".into(),
+        ));
+    }
+    let Some(b64) = result else {
+        return Err(if item.file_id.is_some() {
+            refuse(
+                "file-id-only",
+                0,
+                "[image generated as an attachment fileId; the sidecar does not fetch attachments, nothing was saved]".into(),
+            )
+        } else {
+            refuse(
+                "no-result",
+                0,
+                "[image generation returned no image; nothing was saved]".into(),
+            )
+        });
+    };
+    if count >= max_n {
+        return Err(refuse(
             "count-cap",
+            bytes,
             format!("[image generation failed: per-thread limit of {max_n} images reached; nothing was saved]"),
-        );
-        cleanup(w);
-        return;
+        ));
     }
     if bytes > max_b {
-        fail(
-            w,
-            bytes,
+        return Err(refuse(
             "byte-cap",
-            format!("[image generation failed: image exceeds the {max_b}-byte limit; nothing was saved]"),
-        );
-        cleanup(w);
-        return;
-    }
-    let decoded = b64_decode(result);
-    let dims = decoded.as_deref().and_then(png_dims);
-    let (Some(png), Some((wd, ht))) = (decoded, dims) else {
-        fail(
-            w,
             bytes,
+            format!("[image generation failed: image exceeds the {max_b}-byte limit; nothing was saved]"),
+        ));
+    }
+    let decoded = b64_decode(b64);
+    let dims = decoded.as_deref().and_then(png_dims);
+    match (decoded, dims) {
+        (Some(png), Some((width, height))) => Ok(Accepted {
+            b64,
+            png,
+            width,
+            height,
+        }),
+        _ => Err(refuse(
             "not-png",
+            bytes,
             "[image generation failed: the result is not a base64 PNG; nothing was saved]".into(),
-        );
-        cleanup(w);
-        return;
-    };
+        )),
+    }
+}
+
+/// The ids a completed item is logged and written under.
+struct Ids {
+    persona: String,
+    tid: Option<String>,
+    iid: Option<String>,
+}
+
+/// Delivers an accepted image (inline block or sandbox file) and counts it; `Err` only when
+/// the write fails.
+fn deliver(
+    w: &mut World,
+    sid: u64,
+    ids: &Ids,
+    inline: bool,
+    a: &Accepted<'_>,
+    revised_prompt: &str,
+) -> Result<(), Refusal> {
+    let (persona, tid, iid) = (&ids.persona, &ids.tid, &ids.iid);
+    let (wd, ht) = (a.width, a.height);
     if inline {
-        if let Some(s) = w.sessions.get_mut(&sid) {
-            s.images += 1;
-        }
+        count_image(w, sid);
         w.log(
             "image-generated",
-            json!({ "persona": persona, "threadId": tid, "itemId": iid, "bytes": png.len(),
+            json!({ "persona": persona, "threadId": tid, "itemId": iid, "bytes": a.png.len(),
                     "delivery": "inline", "width": wd, "height": ht }),
         );
-        session::emit_block(w, sid, &image_block(result));
-        let rp = item.revised_prompt.clone().unwrap_or_default();
+        session::emit_block(w, sid, &image_block(a.b64));
         session::emit_text(
             w,
             sid,
-            &format!("[generated image ({wd}x{ht}); revised prompt: {rp}]"),
+            &format!("[generated image ({wd}x{ht}); revised prompt: {revised_prompt}]"),
         );
-        cleanup(w);
-        return;
+        return Ok(());
     }
     let root = Path::new(&w.cfg.state_dir).join("generated");
     let (t, i) = (
         tid.clone().unwrap_or_default(),
         iid.clone().unwrap_or_default(),
     );
-    match write_png(&root, &persona, &t, &i, &png) {
+    match write_png(&root, persona, &t, &i, &a.png) {
         Ok(path) => {
-            if let Some(s) = w.sessions.get_mut(&sid) {
-                s.images += 1;
-            }
+            count_image(w, sid);
             w.log(
                 "image-generated",
-                json!({ "persona": persona, "threadId": tid, "itemId": iid, "bytes": png.len(),
+                json!({ "persona": persona, "threadId": tid, "itemId": iid, "bytes": a.png.len(),
                         "path": path.to_string_lossy(), "width": wd, "height": ht }),
             );
-            let rp = item.revised_prompt.clone().unwrap_or_default();
-            let text = format!(
-                "[generated image saved: {} ({wd}x{ht}); revised prompt: {rp}]",
-                path.display()
+            session::emit_text(
+                w,
+                sid,
+                &format!(
+                    "[generated image saved: {} ({wd}x{ht}); revised prompt: {revised_prompt}]",
+                    path.display()
+                ),
             );
-            session::emit_text(w, sid, &text);
+            Ok(())
         }
-        Err(e) => fail(
-            w,
-            png.len(),
-            "write-failed",
-            format!("[image generation failed: could not save the image ({e})]"),
-        ),
+        Err(e) => Err(Refusal {
+            reason: "write-failed",
+            bytes: a.png.len(),
+            text: format!("[image generation failed: could not save the image ({e})]"),
+        }),
+    }
+}
+
+fn count_image(w: &mut World, sid: u64) {
+    if let Some(s) = w.sessions.get_mut(&sid) {
+        s.images.count += 1;
+    }
+}
+
+/// `item/completed` for an `imageGeneration` item. `on_frame` has already returned for a
+/// closed session. A thread with the reading off trips the boundary; otherwise the item is
+/// accepted and delivered or refused (one `image-generation-failed` and its text), and every
+/// terminal path runs the `savedPath` cleanup.
+pub fn on_completed(w: &mut World, sid: u64, item: Item) {
+    let Some(s) = w.sessions.get(&sid) else {
+        return;
+    };
+    let pi = s.persona;
+    let state = s.images;
+    let ids = Ids {
+        persona: w.personas[pi].name.clone(),
+        tid: s.thread_id.as_ref().map(|t| t.as_str().to_string()),
+        iid: item.id.as_ref().map(|i| i.as_str().to_string()),
+    };
+    let home = codex_home(&w.cfg.codex_home, &ids.persona);
+    let cleanup = |w: &mut World| {
+        let t = ids.tid.clone().unwrap_or_default();
+        if let Err(reason) = cleanup_saved(&home, &t, item.saved_path.as_deref()) {
+            w.log(
+                "image-cleanup-skipped",
+                json!({ "persona": ids.persona, "threadId": ids.tid, "itemId": ids.iid,
+                        "savedPath": item.saved_path, "reason": reason }),
+            );
+        }
+    };
+    if !state.in_band(ITEM_TYPE) {
+        cleanup(w);
+        persona_trip(w, pi, sid);
+        return;
+    }
+    let ids_ok = valid_id(&ids.persona)
+        && ids.tid.as_deref().is_some_and(valid_id)
+        && ids.iid.as_deref().is_some_and(valid_id);
+    let caps = (w.cfg.image_max_per_thread, w.cfg.image_max_bytes);
+    let rp = item.revised_prompt.clone().unwrap_or_default();
+    let outcome = accept(&item, ids_ok, state.count, caps)
+        .and_then(|a| deliver(w, sid, &ids, state.inline(), &a, &rp));
+    if let Err(r) = outcome {
+        w.log(
+            "image-generation-failed",
+            json!({ "persona": ids.persona, "threadId": ids.tid, "itemId": ids.iid,
+                    "bytes": r.bytes, "reason": r.reason }),
+        );
+        session::emit_text(w, sid, &r.text);
     }
     cleanup(w);
+}
+
+/// The retention prune for the generated-image trees: `(root, depth)` pairs, each pruned by
+/// mtime against `cutoff_ms`. Called from the logger's existing first-write and day-rollover
+/// prune with the log retention cutoff.
+pub fn prune_trees(trees: &[(PathBuf, usize)], cutoff_ms: f64) {
+    for (root, depth) in trees {
+        prune_tree(root, *depth, cutoff_ms);
+    }
 }
 
 fn persona_trip(w: &mut World, pi: usize, sid: u64) {
@@ -637,6 +734,42 @@ mod tests {
         prune_tree(&d.join("p"), 1, now - 60_000.0);
         assert!(new.exists(), "a fresh entry is kept");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    fn item(v: Value) -> Item {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Every refusal the guards produce, with its reason, byte count and text.
+    #[test]
+    fn refusals_map_to_reasons() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAA=";
+        let caps = (1, 1000);
+        let ok = item(json!({ "id": "ig_1", "result": png }));
+        assert!(accept(&ok, true, 0, caps).is_ok());
+        let why = |it: &Item, ids_ok, count, caps| accept(it, ids_ok, count, caps).err().unwrap();
+        let failed = item(json!({ "id": "ig_1", "status": "failed", "result": png }));
+        assert_eq!(why(&failed, true, 0, caps).reason, "failure");
+        assert_eq!(why(&ok, false, 0, caps).reason, "invalid-id");
+        let none = item(json!({ "id": "ig_1" }));
+        let r = why(&none, true, 0, caps);
+        assert_eq!((r.reason, r.bytes), ("no-result", 0));
+        let fid = item(json!({ "id": "ig_1", "fileId": "f" }));
+        assert_eq!(why(&fid, true, 0, caps).reason, "file-id-only");
+        assert_eq!(why(&ok, true, 1, caps).reason, "count-cap");
+        assert_eq!(why(&ok, true, 0, (1, 4)).reason, "byte-cap");
+        let junk = item(json!({ "id": "ig_1", "result": "aGVsbG8=" }));
+        assert_eq!(why(&junk, true, 0, caps).reason, "not-png");
+        // the failure guard wins over a bad id, as before
+        assert_eq!(why(&failed, false, 0, caps).reason, "failure");
+    }
+
+    #[test]
+    fn in_band_predicate() {
+        assert!(in_band("contextCompaction", false));
+        assert!(!in_band("imageGeneration", false));
+        assert!(in_band("imageGeneration", true));
+        assert!(!in_band("commandExecution", true));
     }
 
     #[test]

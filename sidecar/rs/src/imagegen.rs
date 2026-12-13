@@ -8,6 +8,7 @@
 //! left and logged. Nothing model- or client-supplied ever names a write or a delete.
 
 use crate::codex::Item;
+use crate::images::b64_len_upper_bound;
 use crate::protocol::Scope;
 use crate::session;
 use crate::sidecar::World;
@@ -171,11 +172,6 @@ pub fn valid_id(s: &str) -> bool {
         && s.len() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// Decoded length bound of a base64 string (`len*3/4`), checked before any decode.
-pub fn decoded_len(b64: &str) -> usize {
-    b64.len() / 4 * 3 + (b64.len() % 4) * 3 / 4
 }
 
 /// Standard base64 (padding optional, no whitespace); `None` on any invalid byte.
@@ -404,7 +400,7 @@ pub fn on_completed(w: &mut World, sid: u64, item: Item) {
         && tid.as_deref().is_some_and(valid_id)
         && iid.as_deref().is_some_and(valid_id);
     let result = item.result.as_deref().filter(|r| !r.is_empty());
-    let bytes = result.map_or(0, decoded_len);
+    let bytes = result.map_or(0, b64_len_upper_bound);
     if item.failure.as_ref().is_some_and(|f| !f.is_null())
         || item.status.as_deref() == Some("failed")
     {
@@ -614,7 +610,7 @@ mod tests {
         assert_eq!(b64_decode("aGVsbG8="), Some(b"hello".to_vec()));
         assert_eq!(b64_decode("aGVsbG8"), Some(b"hello".to_vec()));
         assert_eq!(b64_decode("a$=="), None);
-        assert_eq!(decoded_len("aGVsbG8="), 6);
+        assert_eq!(b64_len_upper_bound("aGVsbG8="), 6);
     }
 
     #[test]

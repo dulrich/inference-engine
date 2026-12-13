@@ -3,7 +3,7 @@
 //! discriminator, title signature), and the codex -> Anthropic usage projection with its clamp.
 
 use crate::codex::Usage;
-use crate::request::{image_ref, Content, ContentBlock, Message, Request, System};
+use crate::request::{Content, ContentBlock, Message, Request, System};
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
@@ -230,36 +230,6 @@ pub fn base_instructions_of(preamble: &str, system_text: &str, interleaved: &str
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-/// The first reason a request's images cannot be forwarded, if any: an image in `system`, or
-/// an `image` block (in a message or a `tool_result`) with an unsupported source.
-pub fn image_problem<'a>(
-    req: &Request,
-    msgs: impl IntoIterator<Item = &'a Message>,
-) -> Option<String> {
-    if matches!(&req.system, Some(System::Blocks(a)) if a.iter().any(|b| b.get("type") == Some(&Value::from("image"))))
-    {
-        return Some(
-            "images in system blocks are not supported by the codex app-server leg".into(),
-        );
-    }
-    for m in msgs {
-        for b in m.blocks() {
-            let inner = match &b {
-                ContentBlock::ToolResult(t) => t.content.as_ref().map(Content::blocks),
-                _ => None,
-            };
-            for x in std::iter::once(b.clone()).chain(inner.into_iter().flatten()) {
-                if let ContentBlock::Image(m) = &x {
-                    if let Err(e) = image_ref(m) {
-                        return Some(e);
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 /// `CWD_RE.exec(text)?.[1]` for `/^[ \t]*Primary working directory:[ \t]*(.+?)[ \t]*$/m`.

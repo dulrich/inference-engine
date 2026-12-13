@@ -6,8 +6,9 @@
 use crate::disposition::{dispose_session, find_fork_target};
 use crate::emission::{emit_outcome, emit_replay, http_error_row, log_http, HttpRow, Role};
 use crate::errors::SidecarError;
+use crate::images::image_problem;
 use crate::persona;
-use crate::protocol::{image_problem, is_title_request, title_envelope, usage_out};
+use crate::protocol::{is_title_request, title_envelope, usage_out};
 use crate::request::{
     disposition_of, message_digests, msg_diff, normalize_request, request_token, resolve_identity,
     short_digest, Disposition, Identity, Mode, Normalized, Request, Token,

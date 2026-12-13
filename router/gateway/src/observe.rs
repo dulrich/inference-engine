@@ -337,7 +337,10 @@ pub fn onnx_loaded(health: &Value) -> Result<Vec<String>, String> {
 }
 
 /// Sidecar `/healthz` (200 or the degraded 503, both JSON): each planned persona is up when
-/// `personas.<p>.alive` is true and `degraded` is not true.
+/// the sidecar lists it and its `degraded` is not true. `alive` is NOT consulted: the sidecar
+/// boots a persona's `codex app-server` child lazily on its first request (`persona::ensure`),
+/// so `alive: false` is the normal cold state, and gating on it would 503 the very request
+/// that boots the child (measured on host-b at the inference-console-serving-views WP-7 deploy).
 pub fn sidecar_personas(
     body: &Value,
     personas: &[Persona],
@@ -350,10 +353,7 @@ pub fn sidecar_personas(
         .iter()
         .map(|p| {
             let e = map.get(&p.persona);
-            let up = e.is_some_and(|e| {
-                e.get("alive").and_then(Value::as_bool) == Some(true)
-                    && e.get("degraded").and_then(Value::as_bool) != Some(true)
-            });
+            let up = e.is_some_and(|e| e.get("degraded").and_then(Value::as_bool) != Some(true));
             (p.persona.clone(), up)
         })
         .collect())
@@ -595,5 +595,26 @@ mod tests {
         assert!(!proc_locks_hold(t, 8, 2, 777)); // a waiter is not a holder
         assert!(proc_locks_hold(t, 0x103, 5, 9));
         assert!(!proc_locks_hold(t, 8, 3, 131));
+    }
+
+    #[test]
+    fn cold_persona_is_up_degraded_or_absent_is_down() {
+        let ps: Vec<Persona> = ["cold", "warm", "bad", "absent"]
+            .iter()
+            .map(|n| Persona {
+                provider: (*n).into(),
+                persona: (*n).into(),
+            })
+            .collect();
+        let body = serde_json::json!({"personas": {
+            "cold": {"alive": false, "degraded": false},
+            "warm": {"alive": true, "degraded": false},
+            "bad": {"alive": false, "degraded": true}
+        }});
+        let up = sidecar_personas(&body, &ps).unwrap();
+        assert!(up["cold"], "a not-yet-booted persona boots on request");
+        assert!(up["warm"]);
+        assert!(!up["bad"]);
+        assert!(!up["absent"]);
     }
 }

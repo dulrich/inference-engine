@@ -57,8 +57,6 @@
   },
   "picker": {
     "cc": [
-      "claude-local/qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4",
-      "claude-local/qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8",
       "claude-local/qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8",
       "claude-local/qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8",
       "or-anthropic/z-ai/glm-5.3-flash",

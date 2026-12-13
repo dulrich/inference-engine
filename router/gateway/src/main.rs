@@ -116,13 +116,12 @@ fn check_catalog(args: Vec<String>) -> Result<(), String> {
     )?;
     let (providers, node) = config::load_static_names(&env)?;
     let utility = inference_router::utility::path_from_env(&env);
-    let cat = catalog::load_triple(
-        &providers,
-        &node,
-        path.as_ref(),
-        utility.as_deref(),
-        policy.as_deref(),
-    )?;
+    let sources = catalog::Sources {
+        catalog: path.into(),
+        utility,
+        policy,
+    };
+    let cat = catalog::load(&providers, &node, &sources)?;
     println!("{}", cat.revision);
     if let Some(p) = &cat.policy {
         println!("policy {}", p.revision);

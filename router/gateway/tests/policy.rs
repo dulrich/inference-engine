@@ -71,7 +71,16 @@ fn every_valid_fixture_loads_and_every_invalid_one_is_rejected_with_its_reason()
 fn ctx_catalog() -> (config::Settings, catalog::Catalog) {
     let (cfg, cat, util) = ctx_files();
     let s = config::check_file(&cfg.to_string_lossy()).unwrap();
-    let c = catalog::load_pair(&s.providers, &cat, Some(&util)).unwrap();
+    let c = catalog::load(
+        &s.providers,
+        &Default::default(),
+        &catalog::Sources {
+            catalog: cat,
+            utility: Some(util),
+            policy: None,
+        },
+    )
+    .unwrap();
     (s, c)
 }
 
@@ -163,12 +172,14 @@ fn triple(policy_text: &str) -> Triple {
     std::fs::copy(&cat, dir.join("catalog.json")).unwrap();
     std::fs::write(dir.join("serving-policy.json"), policy_text).unwrap();
     let settings = config::check_file(&cfg.to_string_lossy()).unwrap();
-    let holder = Holder::load_triple(
+    let holder = Holder::load(
         settings.providers.clone(),
         policy::NodeContext::from_settings(&settings),
-        dir.join("catalog.json"),
-        Some(util),
-        Some(dir.join("serving-policy.json")),
+        catalog::Sources {
+            catalog: dir.join("catalog.json"),
+            utility: Some(util),
+            policy: Some(dir.join("serving-policy.json")),
+        },
     )
     .unwrap();
     Triple {
@@ -235,28 +246,68 @@ fn an_invalid_policy_keeps_the_last_good_triple_live() {
     let _ = std::fs::remove_dir_all(&t.dir);
 }
 
+/// The rejection's stage drives `policyError`: a policy read failure and a policy validation
+/// failure set it; a catalog failure (read or validation) clears it while `catalogError` is set.
+#[test]
+fn policy_error_follows_the_rejected_stage() {
+    let t = triple(&fixture_text("valid/labels-retarget.json"));
+    let ppath = t.dir.join("serving-policy.json");
+    let cpath = t.dir.join("catalog.json");
+    let good_cat = std::fs::read(&cpath).unwrap();
+    // Policy read failure.
+    std::fs::remove_file(&ppath).unwrap();
+    t.holder.poll_once();
+    let e = t.holder.policy_error().expect("policy read error");
+    assert!(e.starts_with("read serving policy"), "{e}");
+    assert_eq!(t.holder.error().as_deref(), Some(e.as_str()));
+    // Policy validation failure.
+    std::fs::write(&ppath, fixture_text("invalid/cross-group-ref.json")).unwrap();
+    t.holder.poll_once();
+    let e = t.holder.policy_error().expect("policy validation error");
+    assert!(e.contains("is not a member of group"), "{e}");
+    // Catalog validation failure: catalogError only.
+    std::fs::write(&ppath, fixture_text("valid/labels-retarget.json")).unwrap();
+    std::fs::write(&cpath, "{").unwrap();
+    t.holder.poll_once();
+    assert!(t.holder.error().is_some());
+    assert_eq!(t.holder.policy_error(), None);
+    // Catalog read failure: catalogError only.
+    std::fs::remove_file(&cpath).unwrap();
+    t.holder.poll_once();
+    assert!(t.holder.error().unwrap().starts_with("read catalog"));
+    assert_eq!(t.holder.policy_error(), None);
+    std::fs::write(&cpath, good_cat).unwrap();
+    t.holder.poll_once();
+    assert_eq!(t.holder.error(), None);
+    let _ = std::fs::remove_dir_all(&t.dir);
+}
+
 #[test]
 fn a_selected_but_missing_or_invalid_policy_is_fatal_at_startup() {
     let (cfg, cat, util) = ctx_files();
     let s = config::check_file(&cfg.to_string_lossy()).unwrap();
     let ctx = policy::NodeContext::from_settings(&s);
     let dir = tmpdir("policy-startup");
-    let e = Holder::load_triple(
+    let e = Holder::load(
         s.providers.clone(),
         ctx.clone(),
-        cat.clone(),
-        Some(util.clone()),
-        Some(dir.join("absent.json")),
+        catalog::Sources {
+            catalog: cat.clone(),
+            utility: Some(util.clone()),
+            policy: Some(dir.join("absent.json")),
+        },
     )
     .err()
     .unwrap();
     assert!(e.starts_with("read serving policy"), "{e}");
-    let e = Holder::load_triple(
+    let e = Holder::load(
         s.providers.clone(),
         ctx,
-        cat,
-        Some(util),
-        Some(fixtures().join("invalid/foreign-principal.json")),
+        catalog::Sources {
+            catalog: cat,
+            utility: Some(util),
+            policy: Some(fixtures().join("invalid/foreign-principal.json")),
+        },
     )
     .err()
     .unwrap();
@@ -309,7 +360,16 @@ async fn health_reports_the_policy_only_when_one_is_selected() {
     s.port = 0;
     s.host = "127.0.0.1".into();
     s.observe.sidecar_url = DEAD_SIDECAR.into();
-    let holder = Holder::load_with_utility(s.providers.clone(), cat, Some(util)).unwrap();
+    let holder = Holder::load(
+        s.providers.clone(),
+        Default::default(),
+        catalog::Sources {
+            catalog: cat,
+            utility: Some(util),
+            policy: None,
+        },
+    )
+    .unwrap();
     let state = app::state_with(s, Arc::new(holder), telemetry::from_env(&env)).unwrap();
     let gw = serve(state).await;
     let h = get_json(format!("{gw}/health")).await;

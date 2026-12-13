@@ -166,13 +166,15 @@ fn service(
 /// `GATEWAY_UTILITY_PATH` and the optional serving policy from `GATEWAY_POLICY_PATH`
 /// (missing/invalid = fatal; unset = none).
 pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
-    let path = catalog::path_from_env(env);
-    let holder = Holder::load_triple(
+    let sources = catalog::Sources {
+        catalog: catalog::path_from_env(env),
+        utility: crate::utility::path_from_env(env),
+        policy: crate::policy::path_from_env(env),
+    };
+    let holder = Holder::load(
         settings.providers.clone(),
         crate::policy::NodeContext::from_settings(&settings),
-        path,
-        crate::utility::path_from_env(env),
-        crate::policy::path_from_env(env),
+        sources,
     )?;
     let tel = telemetry::from_env(env);
     state_with(settings, Arc::new(holder), tel)
@@ -181,8 +183,8 @@ pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
 /// `inference-router --check-config`: the static validation `serve` runs before it builds any
 /// `AppState`, reloader or telemetry sink — the config against a placeholder credential
 /// environment (`config::check_file`), then the catalog + utility pair against it
-/// (`catalog::load_pair`), then the serving policy against both and the config's node, peer and
-/// client names (`catalog::load_triple`). Binds nothing; reads only the named files.
+/// (`catalog::load`), then the serving policy against both and the config's node, peer and
+/// client names (the same load). Binds nothing; reads only the named files.
 pub fn check_config(
     config: &str,
     catalog_path: &std::path::Path,
@@ -191,7 +193,12 @@ pub fn check_config(
 ) -> Result<(), String> {
     let settings = crate::config::check_file(config)?;
     let node = crate::policy::NodeContext::from_settings(&settings);
-    catalog::load_triple(&settings.providers, &node, catalog_path, utility, policy).map(|_| ())
+    let sources = catalog::Sources {
+        catalog: catalog_path.to_path_buf(),
+        utility: utility.map(std::path::Path::to_path_buf),
+        policy: policy.map(std::path::Path::to_path_buf),
+    };
+    catalog::load(&settings.providers, &node, &sources).map(|_| ())
 }
 
 pub fn router(state: Arc<AppState>) -> Router {

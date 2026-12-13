@@ -5,7 +5,7 @@
 mod common;
 
 use common::{get_json, serve, tmpdir, KEY};
-use inference_router::catalog::{self, Holder};
+use inference_router::catalog::{self, Holder, Sources};
 use inference_router::{app, config, telemetry};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -145,7 +145,14 @@ async fn in_flight_request_finishes_on_the_catalog_it_started_with() {
     let dir = tmpdir("inflight");
     replace(&dir, &catalog_json(&["a"]));
     let s = settings(&up);
-    let holder = Arc::new(Holder::load(s.providers.clone(), dir.join("catalog.json")).unwrap());
+    let holder = Arc::new(
+        Holder::load(
+            s.providers.clone(),
+            Default::default(),
+            Sources::catalog(dir.join("catalog.json")),
+        )
+        .unwrap(),
+    );
     let revs = Arc::new(Mutex::new(Vec::new()));
     let state = app::state_with(s, holder.clone(), Arc::new(Recorder(revs.clone()))).unwrap();
     let gw = serve(state).await;
@@ -180,14 +187,22 @@ async fn in_flight_request_finishes_on_the_catalog_it_started_with() {
 async fn missing_or_invalid_catalog_at_startup_is_fatal() {
     let dir = tmpdir("startup");
     let path = dir.join("catalog.json");
-    let e = Holder::load(settings("http://x").providers, path.clone())
-        .err()
-        .unwrap();
+    let e = Holder::load(
+        settings("http://x").providers,
+        Default::default(),
+        Sources::catalog(path.clone()),
+    )
+    .err()
+    .unwrap();
     assert!(e.starts_with("read catalog"), "{e}");
     std::fs::write(&path, catalog_json(&[])).unwrap();
-    let e = Holder::load(settings("http://x").providers, path)
-        .err()
-        .unwrap();
+    let e = Holder::load(
+        settings("http://x").providers,
+        Default::default(),
+        Sources::catalog(path),
+    )
+    .err()
+    .unwrap();
     assert!(e.contains("empty on a credentialed provider"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -200,7 +215,7 @@ async fn exposure_records_never_route_or_list() {
     let s = settings("http://127.0.0.1:9");
     let cat = catalog::check(&s.providers, v.to_string().as_bytes()).unwrap();
     assert_eq!(cat.exposures.len(), 2);
-    let holder = Arc::new(Holder::new(s.providers.clone(), cat, None));
+    let holder = Arc::new(Holder::fixed(s.providers.clone(), cat));
     let state = app::state_with(s, holder, Arc::new(Recorder(Arc::default()))).unwrap();
     let gw = serve(state).await;
     assert_eq!(model_ids(&gw).await, ["or-anthropic/a"]);

@@ -284,7 +284,7 @@ pub struct Node {
 }
 
 /// One gateway node: its files live in `dir` (catalog always, utility when given), loaded the
-/// production way (`Holder::load_with_utility`).
+/// production way (`Holder::load`).
 pub async fn start(mut spec: Spec) -> Node {
     let dir = tmpdir("node");
     std::fs::write(dir.join("catalog.json"), &spec.catalog).unwrap();
@@ -309,12 +309,14 @@ pub async fn start(mut spec: Spec) -> Node {
         path
     });
     let holder = Arc::new(
-        catalog::Holder::load_triple(
+        catalog::Holder::load(
             settings.providers.clone(),
             inference_router::policy::NodeContext::from_settings(&settings),
-            dir.join("catalog.json"),
-            upath,
-            ppath,
+            catalog::Sources {
+                catalog: dir.join("catalog.json"),
+                utility: upath,
+                policy: ppath,
+            },
         )
         .unwrap(),
     );
@@ -465,11 +467,7 @@ pub fn fixture(raw: Value, env: config::Env) -> (config::Settings, Arc<catalog::
     let (raw, cat) = split_fixture(raw);
     let settings = config::from_json(&raw, env).unwrap();
     let parsed = catalog::check(&settings.providers, cat.as_bytes()).unwrap();
-    let holder = Arc::new(catalog::Holder::new(
-        settings.providers.clone(),
-        parsed,
-        None,
-    ));
+    let holder = Arc::new(catalog::Holder::fixed(settings.providers.clone(), parsed));
     (settings, holder)
 }
 

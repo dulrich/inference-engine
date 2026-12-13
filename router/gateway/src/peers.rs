@@ -95,7 +95,7 @@ impl std::fmt::Debug for PeerConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FilePeer {
-    name: String,
+    pub(crate) name: String,
     baseurl: String,
     #[serde(rename = "outboundKeyEnv")]
     outbound_key_env: String,

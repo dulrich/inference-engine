@@ -382,12 +382,14 @@ fn tower_catalog_snapshot(settings: &config::Settings) -> catalog::Catalog {
     std::fs::write(&c, tower_catalog()).unwrap();
     std::fs::write(&u, TOWER_UTILITY).unwrap();
     std::fs::write(&p, TOWER_POLICY).unwrap();
-    catalog::load_triple(
+    catalog::load(
         &settings.providers,
         &policy::NodeContext::from_settings(settings),
-        &c,
-        Some(&u),
-        Some(&p),
+        &catalog::Sources {
+            catalog: c,
+            utility: Some(u),
+            policy: Some(p),
+        },
     )
     .unwrap()
 }
@@ -706,14 +708,13 @@ fn fence_state(
         (observe::CURRENT_FILE_ENV, cur.to_str().unwrap()),
     ]);
     let s = config::from_json(&cfg, &env).unwrap();
-    let holder = Arc::new(catalog::Holder::new(
+    let holder = Arc::new(catalog::Holder::fixed(
         s.providers.clone(),
         catalog::check(
             &s.providers,
             br#"{"schema":"model-catalog-v1","providers":{}}"#,
         )
         .unwrap(),
-        None,
     ));
     inference_router::app::state_with(
         s,

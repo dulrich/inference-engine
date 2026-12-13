@@ -294,24 +294,19 @@ pub fn load_static_names(
 ) -> Result<(Vec<Arc<Provider>>, crate::policy::NodeContext), String> {
     let raw = read_file(env)?;
     let (file, providers) = parse_file(&raw, env)?;
-    let names = |list: &str| -> Vec<String> {
-        raw.get(list)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|p| p.get("name").and_then(Value::as_str))
-            .map(|s| s.trim().to_string())
-            .collect()
-    };
-    let ctx = crate::policy::NodeContext {
-        node: read_str(file.node_name),
-        peers: names("peers"),
-        clients: names("clients"),
-        chains: Vec::new(),
-        chained: providers
+    let ctx = crate::policy::NodeContext::new(
+        read_str(file.node_name),
+        file.peers
             .iter()
-            .any(|p| p.credential == Credential::UpstreamGateway),
-    };
+            .map(|p| p.name.trim().to_string())
+            .collect(),
+        file.clients
+            .iter()
+            .map(|c| c.name.trim().to_string())
+            .collect(),
+        Vec::new(),
+        &providers,
+    );
     Ok((providers, ctx))
 }
 

@@ -229,10 +229,14 @@ async fn no_utility_file_behaves_as_before() {
     std::fs::write(dir.join("catalog.json"), catalog_json()).unwrap();
     let get = |k: &str| (k == "AUTH_STATIC_API_KEYS").then(|| KEY.to_string());
     let settings = config::from_json(&config_json(&up), &get).unwrap();
-    let e = catalog::Holder::load_with_utility(
+    let e = catalog::Holder::load(
         settings.providers.clone(),
-        dir.join("catalog.json"),
-        Some(dir.join("utility.json")),
+        Default::default(),
+        catalog::Sources {
+            catalog: dir.join("catalog.json"),
+            utility: Some(dir.join("utility.json")),
+            policy: None,
+        },
     )
     .err()
     .unwrap();

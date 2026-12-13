@@ -9,12 +9,13 @@
 //! policy-aware builds.
 
 use crate::catalog::{prefixed, revision, Catalog};
-use crate::config::{Credential, Env, Kind, Settings};
+use crate::config::{Credential, Env, Kind, Provider, Settings};
 use crate::effort::{self, Effort};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const SCHEMA: &str = "serving-policy-v1";
 /// The known top-level keys; anything else is ignored with a warning.
@@ -98,17 +99,35 @@ pub struct NodeContext {
 }
 
 impl NodeContext {
-    pub fn from_settings(s: &Settings) -> NodeContext {
+    /// The one constructor: the node, peer and client names, the chain destinations known for
+    /// this node, and its providers (`chained` = any `upstream-gateway` provider).
+    pub fn new(
+        node: Option<String>,
+        peers: Vec<String>,
+        clients: Vec<String>,
+        chains: Vec<String>,
+        providers: &[Arc<Provider>],
+    ) -> NodeContext {
         NodeContext {
-            node: s.node_name.clone(),
-            peers: s.peers.iter().map(|p| p.name.clone()).collect(),
-            clients: s.clients.iter().map(|c| c.name.clone()).collect(),
-            chains: Vec::new(),
-            chained: s
-                .providers
+            node,
+            peers,
+            clients,
+            chains,
+            chained: providers
                 .iter()
                 .any(|p| p.credential == Credential::UpstreamGateway),
         }
+    }
+
+    /// A lone router's context: its settings' names, no known chain destination.
+    pub fn from_settings(s: &Settings) -> NodeContext {
+        Self::new(
+            s.node_name.clone(),
+            s.peers.iter().map(|p| p.name.clone()).collect(),
+            s.clients.iter().map(|c| c.name.clone()).collect(),
+            Vec::new(),
+            &s.providers,
+        )
     }
 
     fn is_self(&self, node: &str) -> bool {
@@ -498,9 +517,8 @@ pub fn check_fleet(repo: &Path, policy: &Path) -> Result<Vec<String>, String> {
     let mut ok = Vec::new();
     let names: Vec<String> = nodes.iter().map(|(_, _, n)| n.clone()).collect();
     for (f, s, name) in &nodes {
-        let mut ctx = NodeContext::from_settings(s);
-        ctx.node = Some(name.clone());
         // A chain's destination: the node another node's peer entry names at the same baseurl.
+        let mut chains: Vec<String> = Vec::new();
         for p in s
             .providers
             .iter()
@@ -509,14 +527,25 @@ pub fn check_fleet(repo: &Path, policy: &Path) -> Result<Vec<String>, String> {
             let url = p.baseurl.as_deref().unwrap_or("").trim_end_matches('/');
             for (_, other, _) in &nodes {
                 for peer in &other.peers {
-                    if peer.baseurl.trim_end_matches('/') == url && !ctx.chains.contains(&peer.name)
-                    {
-                        ctx.chains.push(peer.name.clone());
+                    if peer.baseurl.trim_end_matches('/') == url && !chains.contains(&peer.name) {
+                        chains.push(peer.name.clone());
                     }
                 }
             }
         }
-        let cat = match crate::catalog::load_pair(&s.providers, &f.catalog, Some(&f.utility)) {
+        let ctx = NodeContext::new(
+            Some(name.clone()),
+            s.peers.iter().map(|p| p.name.clone()).collect(),
+            s.clients.iter().map(|c| c.name.clone()).collect(),
+            chains,
+            &s.providers,
+        );
+        let pair = crate::catalog::Sources {
+            catalog: f.catalog.clone(),
+            utility: Some(f.utility.clone()),
+            policy: None,
+        };
+        let cat = match crate::catalog::load(&s.providers, &NodeContext::default(), &pair) {
             Ok(c) => c,
             Err(e) => {
                 failures.push(format!("node {name}: {e}"));

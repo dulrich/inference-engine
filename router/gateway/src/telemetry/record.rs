@@ -149,6 +149,9 @@ struct State {
     session_id: Option<String>,
     is_subagent: bool,
     client: Option<String>,
+    policy_revision: Option<String>,
+    /// A label request: (label id, requested effort, delivered effort).
+    label: Option<(String, Option<String>, Option<String>)>,
     stream: bool,
     leg: Option<String>,
     provider_type: Option<String>,
@@ -374,6 +377,16 @@ impl State {
         if let Some(c) = &self.client {
             v["client"] = json!(c);
         }
+        // Additive serving-policy fields: the live revision, and on a label request the label,
+        // its requested effort and the delivered (backend-translated) effort, each null-able.
+        if let Some(r) = &self.policy_revision {
+            v["policyRevision"] = json!(r);
+        }
+        if let Some((l, e, d)) = &self.label {
+            v["label"] = json!(l);
+            v["effort"] = json!(e);
+            v["effortDelivered"] = json!(d);
+        }
         v
     }
 }
@@ -409,6 +422,8 @@ impl Telemetry for JsonlTelemetry {
             session_id: read_session_id(body),
             is_subagent: read_subagent_witness(body),
             client: None,
+            policy_revision: None,
+            label: None,
             stream: s.streaming,
             leg: None,
             provider_type: None,
@@ -479,6 +494,26 @@ impl RequestTelemetry for JsonlRequest {
     fn client(&mut self, name: &str) {
         if let Ok(mut st) = self.shared.state.lock() {
             st.client = Some(name.to_string());
+        }
+    }
+
+    fn policy_revision(&mut self, revision: &str) {
+        if let Ok(mut st) = self.shared.state.lock() {
+            st.policy_revision = Some(revision.to_string());
+        }
+    }
+
+    fn label(&mut self, label: &str, effort: Option<&str>) {
+        if let Ok(mut st) = self.shared.state.lock() {
+            st.label = Some((label.to_string(), effort.map(str::to_string), None));
+        }
+    }
+
+    fn effort_delivered(&mut self, delivered: Option<&str>) {
+        if let Ok(mut st) = self.shared.state.lock() {
+            if let Some(l) = st.label.as_mut() {
+                l.2 = delivered.map(str::to_string);
+            }
         }
     }
 

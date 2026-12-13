@@ -33,17 +33,38 @@ pub const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// system-message merge, effort map (0007 + 0009) and, on `/v1/messages` only, the
 /// max-tokens clamp (0010). `count_tokens` gets the merge and the effort map so it counts the
 /// same render the turn sends.
-pub fn transform_body(mut body: Value, ctx: &LocalLegContext) -> Value {
+pub fn transform_body(body: Value, ctx: &LocalLegContext) -> Value {
+    transform_body_with(body, ctx, None).0
+}
+
+/// `transform_body` with an optional label effort (plan `inference-console-serving-views`
+/// WP-3): `Some(level)` is the authoritative requested level, replacing the 0007/0009 derivation
+/// (so a client `thinking: disabled` or `output_config.effort` never wins), and its row wins over
+/// caller `chat_template_kwargs`. Returns the level whose row was actually merged (the level, or
+/// `high` for `xhigh`/`max`), `None` when no row applied: telemetry's `effortDelivered`.
+pub fn transform_body_with(
+    mut body: Value,
+    ctx: &LocalLegContext,
+    forced: Option<&str>,
+) -> (Value, Option<&'static str>) {
     if !body.is_object() {
-        return body;
+        return (body, None);
     }
     merge_system_messages(&mut body);
-    apply_effort_kwargs(&mut body, &ctx.provider.effort_kwargs, &ctx.model);
+    let delivered = match forced {
+        None => {
+            apply_effort_kwargs(&mut body, &ctx.provider.effort_kwargs, &ctx.model);
+            None
+        }
+        Some(level) => {
+            apply_label_effort(&mut body, &ctx.provider.effort_kwargs, &ctx.model, level)
+        }
+    };
     strip_output_config_effort(&mut body);
     if ctx.route == Route::Messages {
         apply_max_tokens_clamp(&mut body, &ctx.provider.max_output_tokens, &ctx.model);
     }
-    body
+    (body, delivered)
 }
 
 /// Wraps the (telemetry-tapped) successful upstream body. The gateway always holds the client
@@ -399,6 +420,33 @@ pub fn apply_effort_kwargs(body: &mut Value, effort_kwargs: &EffortKwargs, model
     };
     let merged = merge_kwargs(row, body.get("chat_template_kwargs"));
     body["chat_template_kwargs"] = merged;
+}
+
+/// A label's authoritative level: the model's row for `level` (else `high` for `xhigh`/`max`)
+/// merged with the row winning over caller `chat_template_kwargs`. Returns the row's level.
+pub fn apply_label_effort(
+    body: &mut Value,
+    effort_kwargs: &EffortKwargs,
+    model: &str,
+    level: &str,
+) -> Option<&'static str> {
+    let levels = effort_kwargs.get(model)?;
+    let level: &'static str = ["low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .find(|l| *l == level)?;
+    let (used, row) = match levels.get(level) {
+        Some(r) => (level, r),
+        None if matches!(level, "xhigh" | "max") => ("high", levels.get("high")?),
+        None => return None,
+    };
+    // Row wins: the caller's kwargs are the base, the row merged over them.
+    let caller = body
+        .get("chat_template_kwargs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    body["chat_template_kwargs"] = merge_kwargs(&caller, Some(&Value::Object(row.clone())));
+    Some(used)
 }
 
 /// Removes `output_config.effort` from the relayed body, after the level was derived and the

@@ -87,6 +87,27 @@ impl Guard {
         }
     }
 
+    /// The live serving-policy revision (`policyRevision`).
+    pub(crate) fn policy_revision(&mut self, revision: &str) {
+        if let Some(h) = self.handle.as_mut() {
+            h.policy_revision(revision);
+        }
+    }
+
+    /// A label request (`label`, `effort`).
+    pub(crate) fn label(&mut self, label: &str, effort: Option<&str>) {
+        if let Some(h) = self.handle.as_mut() {
+            h.label(label, effort);
+        }
+    }
+
+    /// The delivered effort of the leg being sent (`effortDelivered`; label requests only).
+    pub(crate) fn effort_delivered(&mut self, delivered: Option<&str>) {
+        if let Some(h) = self.handle.as_mut() {
+            h.effort_delivered(delivered);
+        }
+    }
+
     pub(crate) fn chunk(&mut self, b: &[u8]) {
         if let Some(h) = self.handle.as_mut() {
             h.upstream_chunk(b);

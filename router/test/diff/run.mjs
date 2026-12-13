@@ -150,11 +150,17 @@ async function startBin(binPath, run, cleanups) {
     stub.once('exit', (c) => reject(new Error(`stub exited ${c}`)));
   });
   run.stubUrl = `http://127.0.0.1:${stubPort}`;
-  fs.writeFileSync(run.configPath, generateConfig(fs.readFileSync(run.configSource, 'utf8'), run.stubUrl));
+  fs.writeFileSync(run.configPath, policyConfig(generateConfig(fs.readFileSync(run.configSource, 'utf8'), run.stubUrl), run.policy));
   writeCatalog(run);
+  const policyEnv = {};
+  if (run.policy) {
+    const pp = path.join(run.catalogDir, 'serving-policy.json');
+    fs.writeFileSync(pp, `${JSON.stringify({ schema: 'serving-policy-v1', ...run.policy }, null, 2)}\n`);
+    policyEnv.GATEWAY_POLICY_PATH = pp;
+  }
   const gw = spawn(path.resolve(binPath), [], {
     stdio: ['ignore', process.env.RRDIFF_GW_LOG ? fs.openSync(process.env.RRDIFF_GW_LOG, 'w') : 'ignore', 'pipe'],
-    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0', GATEWAY_CONFIG_PATH: run.configPath, GATEWAY_CATALOG_PATH: path.join(run.catalogDir, 'catalog.json'), ...fakeEnv(run.telemetryDir) },
+    env: { PATH: process.env.PATH, HOST: '127.0.0.1', PORT: '0', GATEWAY_CONFIG_PATH: run.configPath, GATEWAY_CATALOG_PATH: path.join(run.catalogDir, 'catalog.json'), ...policyEnv, ...fakeEnv(run.telemetryDir) },
   });
   cleanups.push(() => gw.kill('SIGTERM'));
   // Port 0 with report-back: the gateway prints `inference-router listening on <addr>` on stderr.
@@ -184,6 +190,16 @@ export function maxScriptDelayMs(v) {
   return 0;
 }
 export const isLongCase = (c) => maxScriptDelayMs(c.script || {}) >= LONG_CASE_MS;
+// A case with a `policy` (serving-policy-v1 sections) runs in its own bin-mode lane: the fixture
+// config gains `nodeName: POLICY_NODE` and the gateway gets GATEWAY_POLICY_PATH. The shared lane
+// never loads a policy, so every other case stays byte-for-byte as before.
+export const POLICY_NODE = 'rrdiff';
+export const isPolicyCase = (c) => !!c.policy;
+export const isLaneCase = (c) => isLongCase(c) || isPolicyCase(c);
+export function policyConfig(configText, policy) {
+  if (!policy) return configText;
+  return `${JSON.stringify({ ...JSON.parse(configText), nodeName: POLICY_NODE }, null, 2)}\n`;
+}
 
 function globToRe(g) {
   return new RegExp(`^${g.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
@@ -232,11 +248,17 @@ async function main() {
     // bin mode: each long wall-clock-bound case gets a private stub+gateway lane (own config,
     // catalog, telemetry dir) and runs concurrently with the short sequential lane; the image
     // mode stays fully sequential. TAP lines are emitted in case order once all lanes finish.
-    const lanes = mode === 'bin' ? selected.filter(isLongCase) : [];
+    const lanes = mode === 'bin' ? selected.filter(isLaneCase) : [];
     const results = new Array(selected.length);
+    // image mode has no policy lane: those cases are reported as skipped, never as passed.
+    const skipped = mode === 'bin' ? [] : selected.filter(isPolicyCase);
+    for (const c of skipped) {
+      const n = selected.indexOf(c) + 1;
+      results[n - 1] = [`ok ${n} - ${c.id} [${c.tags.join(',')}] # SKIP policy lanes run in bin mode only`];
+    }
     const laneRuns = lanes.map(async (c) => {
       const n = selected.indexOf(c) + 1;
-      const lane = { ...run, configPath: path.join(tmp, `lane${n}.gateway.config.json`), catalogDir: path.join(tmp, `lane${n}-catalog`), telemetryDir: path.join(tmp, `lane${n}-telemetry`) };
+      const lane = { ...run, policy: c.policy, configPath: path.join(tmp, `lane${n}.gateway.config.json`), catalogDir: path.join(tmp, `lane${n}-catalog`), telemetryDir: path.join(tmp, `lane${n}-telemetry`) };
       fs.mkdirSync(lane.telemetryDir, { mode: 0o777 });
       await startBin(ref, lane, cleanups);
       results[n - 1] = await runCase(makeCtx(lane), c, n);
@@ -244,7 +266,7 @@ async function main() {
     const ctx = makeCtx(run);
     const shortRun = (async () => {
       for (const [i, c] of selected.entries()) {
-        if (!lanes.includes(c)) results[i] = await runCase(ctx, c, i + 1);
+        if (!lanes.includes(c) && !skipped.includes(c)) results[i] = await runCase(ctx, c, i + 1);
       }
     })();
     await Promise.all([shortRun, ...laneRuns]);
@@ -286,6 +308,17 @@ function makeCtx(run) {
     async stream(p, opts) {
       const h = { 'x-gateway-key': GW_KEY, authorization: `Bearer ${OAUTH}`, 'content-type': 'application/json', ...(opts.headers || {}) };
       return fetch(`${run.gwUrl}${p}`, { method: 'POST', headers: h, body: JSON.stringify(opts.body), signal: opts.signal });
+    },
+    // Request records of this lane's telemetry dir (waits up to 3 s for `pred` to hold).
+    async records(pred = () => true) {
+      const deadline = Date.now() + 3000;
+      for (;;) {
+        const recs = fs.readdirSync(run.telemetryDir).filter((n) => n.endsWith('.jsonl'))
+          .flatMap((n) => fs.readFileSync(path.join(run.telemetryDir, n), 'utf8').split('\n'))
+          .filter((l) => l.trim()).map((l) => JSON.parse(l)).filter((r) => r.kind === 'request');
+        if (recs.some(pred) || Date.now() > deadline) return recs;
+        await sleep(50);
+      }
     },
     sleep,
   };

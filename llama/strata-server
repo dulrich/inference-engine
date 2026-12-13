@@ -20,26 +20,9 @@ case $_shguard_m in
   *) printf '%s: refusing %s invocation (supports: exec; pipe callers set SHGUARD_MODE=pipe)\n' 'strata-server' "$_shguard_m" >&2; unset _shguard_m; return 1 2>/dev/null || exit 1 ;;
 esac
 # <<< shguard
-if [ $# -eq 1 ]; then
-  case $1 in
-    --help|-h)
-      printf 'usage: %s %s\n' "${0##*/}" '--port <PORT> --run-config <path.json> [-- <serve.server args>] | --help | --build | --version'
-      awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
-      exit 0 ;;
-    --build|--version)
-      # In the image the repo's build-id helper is absent: the image's baked source commit (build arg GIT_SHA) when set,
-      # else the baked Strata commit, else `unknown`.
-      _lib="$(dirname "$(readlink -f "$0")")/../scripts/lib/build-id.sh"
-      if [ -f "$_lib" ]; then
-        # shellcheck source=/dev/null
-        . "$_lib"; build_flags "$0" "$1"
-      fi
-      if [ -n "${LLAMA_IMAGE_GIT_SHA:-}" ]; then echo "$LLAMA_IMAGE_GIT_SHA"; exit 0; fi
-      _m="${STRATA_DIR:-/opt/strata}/strata-commit"
-      if [ -f "$_m" ]; then printf 'unknown (strata %s)\n' "$(cat "$_m")"; else echo unknown; fi
-      exit 0 ;;
-  esac
-fi
+# shellcheck source=llama/launcher-lib.sh
+. "$(dirname "$(readlink -f "$0")")/launcher-lib.sh"
+launcher_meta '--port <PORT> --run-config <path.json> [-- <serve.server args>] | --help | --build | --version' "${STRATA_DIR:-/opt/strata}/strata-commit" strata "$@"
 set -eu
 die() { echo "strata-server: $*" >&2; exit 1; }
 PORT=; CFG=
@@ -53,9 +36,9 @@ while [ $# -gt 0 ]; do
 done
 DIR=${STRATA_DIR:-/opt/strata}
 ROCM=${HIP_ROCM_DIR:-/opt/rocm-7.2.4}
-for p in "$DIR/venv/bin/python" "$DIR/terminal/serve/server.py" "$DIR/bin/strata" "$ROCM/lib"; do
-  [ -e "$p" ] || die "Strata payload missing: $p -- this image was built without the Strata layer; build llama/Dockerfile --target fork with the strata-payload build context. Refusing; no llama.cpp fallback."
-done
+launcher_require 'strata-server: Strata payload missing: ' \
+  ' -- this image was built without the Strata layer; build llama/Dockerfile --target fork with the strata-payload build context. Refusing; no llama.cpp fallback.' \
+  "$DIR/venv/bin/python" "$DIR/terminal/serve/server.py" "$DIR/bin/strata" "$ROCM/lib"
 printf '%s' "$PORT" | grep -Eqx '[0-9]{1,5}' || { echo "strata-server: --port <PORT> required (got '${PORT}')" >&2; exit 2; }
 [ -n "$CFG" ] || { echo "strata-server: --run-config <path.json> required" >&2; exit 2; }
 [ -f "$CFG" ] || die "run config missing: $CFG"

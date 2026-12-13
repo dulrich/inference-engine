@@ -14,35 +14,16 @@ case $_shguard_m in
   *) printf '%s: refusing %s invocation (supports: exec; pipe callers set SHGUARD_MODE=pipe)\n' 'hip-llama-server' "$_shguard_m" >&2; unset _shguard_m; return 1 2>/dev/null || exit 1 ;;
 esac
 # <<< shguard
-if [ $# -eq 1 ]; then
-  case $1 in
-    --help|-h)
-      printf 'usage: %s %s\n' "${0##*/}" '[--] <llama-server args...> | --help | --build | --version'
-      awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
-      exit 0 ;;
-    --build|--version)
-      # In the image the repo's build-id helper is absent: the image's baked source commit (build arg GIT_SHA) when set,
-      # else the baked fork commit, else `unknown`.
-      _lib="$(dirname "$(readlink -f "$0")")/../scripts/lib/build-id.sh"
-      if [ -f "$_lib" ]; then
-        # shellcheck source=/dev/null
-        . "$_lib"; build_flags "$0" "$1"
-      fi
-      if [ -n "${LLAMA_IMAGE_GIT_SHA:-}" ]; then echo "$LLAMA_IMAGE_GIT_SHA"; exit 0; fi
-      _m="${HIP_LLAMA_DIR:-/opt/llama-hip}/fork-commit"
-      if [ -f "$_m" ]; then printf 'unknown (fork %s)\n' "$(cat "$_m")"; else echo unknown; fi
-      exit 0 ;;
-  esac
-fi
+# shellcheck source=llama/launcher-lib.sh
+. "$(dirname "$(readlink -f "$0")")/launcher-lib.sh"
+launcher_meta '[--] <llama-server args...> | --help | --build | --version' "${HIP_LLAMA_DIR:-/opt/llama-hip}/fork-commit" fork "$@"
 set -eu
 [ "${1:-}" = -- ] && shift
 DIR=${HIP_LLAMA_DIR:-/opt/llama-hip}
 ROCM=${HIP_ROCM_DIR:-/opt/rocm-7.2.4}
-for p in "$DIR/llama-server" "$ROCM/lib"; do
-  [ -e "$p" ] || {
-    echo "hip-llama-server: fork payload missing: $p -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork with the hip-payload build context. Refusing; no Vulkan fallback." >&2
-    exit 1; }
-done
+launcher_require 'hip-llama-server: fork payload missing: ' \
+  ' -- this image was built without the HIP fork layer; build llama/Dockerfile --target fork with the hip-payload build context. Refusing; no Vulkan fallback.' \
+  "$DIR/llama-server" "$ROCM/lib"
 LD_LIBRARY_PATH="$DIR:$ROCM/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LD_LIBRARY_PATH
 exec "$DIR/llama-server" "$@"

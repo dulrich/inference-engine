@@ -228,6 +228,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 COPY --chmod=0755 hip-llama-server /usr/local/bin/hip-llama-server
 # The Strata launcher likewise: without the strata-payload layer (every target but `fork`) it exits 1 naming the payload.
 COPY --chmod=0755 strata-server /usr/local/bin/strata-server
+# Their shared meta-flag and payload-check half, sourced from beside each launcher (llama/launcher-lib.sh).
+COPY --chmod=0644 launcher-lib.sh /usr/local/bin/launcher-lib.sh
 
 # Read-only mount point for the GGUF library. Nothing in this image ever writes to it.
 VOLUME ["/models"]
@@ -280,8 +282,12 @@ RUN cmp /opt/llama-hip/fork-commit /usr/local/share/llama-hip/fork-commit
 # Launched only through /usr/local/bin/strata-server (llama/strata-server); run configs are bind-mounted at /app/strata.
 USER root
 COPY --from=strata-payload strata-commit /opt/strata/strata-commit
-RUN grep -Eqx '[0-9a-f]{40}' /opt/strata/strata-commit \
-    || { echo "strata payload marker '$(cat /opt/strata/strata-commit)' is not a 40-hex SHA, refusing" >&2; exit 1; }
+# No default, as for the fork: the marker must be a full 40-hex SHA starting with STRATA_COMMIT12 (first 12 of
+# hip/strata/strata.txt, the prefix the image tag names), else the build fails.
+ARG STRATA_COMMIT12
+RUN m=$(cat /opt/strata/strata-commit); \
+    printf '%s' "$m" | grep -Eqx '[0-9a-f]{40}' && [ "${#STRATA_COMMIT12}" = 12 ] && [ "${m#"$STRATA_COMMIT12"}" != "$m" ] \
+    || { echo "strata payload marker is '$m', build arg STRATA_COMMIT12='${STRATA_COMMIT12}': mismatch, refusing" >&2; exit 1; }
 COPY --from=strata-payload bin /opt/strata/bin
 COPY --from=strata-payload terminal /opt/strata/terminal
 RUN python3 -m venv /opt/strata/venv \

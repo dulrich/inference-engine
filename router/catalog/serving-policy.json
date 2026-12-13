@@ -50,7 +50,7 @@
       "targets": [
         {
           "node": "host-a",
-          "id": "qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8"
+          "id": "qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8"
         }
       ]
     }

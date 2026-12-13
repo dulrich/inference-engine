@@ -113,8 +113,8 @@ const LEGS = [
     cell: "local",
     label: "local OpenAI-conversion",
     pick: ids => {
-      const slot = testSlot("LOCAL_SMALL");
-      return resolveModel(ids, { preferred: `claude-local/${slot}`, slot: "LOCAL_SMALL" });
+      const slot = testSlot("LOCAL_ROUTER_CHAT");
+      return resolveModel(ids, { preferred: `claude-local/${slot}`, slot: "LOCAL_ROUTER_CHAT" });
     },
     // Synthetic bodies, measured 2026-10-19 on nemotron-4b: on 897 / off 2233, tools-only 866/2202,
     // ratio 2.54x (floor 2.3x, ~10% slack). Only the ratio is asserted (see the token gate).
@@ -197,8 +197,9 @@ export function registerDeferredShapeCheck() {
 }
 
 // Registers the per-leg within-leg token gate (live: count_tokens against the gateway) for one leg.
-export function registerLegTests(leg) {
-  test(`${leg.label}: the deferred catalogue is not eagerly expanded (within-leg token gate)`, async t => {
+// `testOptions` (for example `{ timeout }`) is passed to node:test for this leg's test.
+export function registerLegTests(leg, testOptions = {}) {
+  test(`${leg.label}: the deferred catalogue is not eagerly expanded (within-leg token gate)`, testOptions, async t => {
     const ids = await modelIds();
     const { id: model } = leg.pick(ids);
     const onSrc = synthOn();

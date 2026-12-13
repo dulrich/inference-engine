@@ -32,7 +32,7 @@
 #   (install home, default $HOME); with neither installed nor overridden it uses the repo defaults. A
 #   node file that fails to parse is a hard failure, never a fallback. The local chat cells use the
 #   LOCAL_BLUEBOX_CHAT slot when the node's catalog lists that id under claude-local and not the
-#   LOCAL_SMALL one, else LOCAL_SMALL (decided by the catalog, never the hostname). Cells that need a
+#   LOCAL_ROUTER_CHAT one, else LOCAL_ROUTER_CHAT (decided by the catalog, never the hostname). Cells that need a
 #   hosted, OpenRouter or codex provider run only where the node's config has one; elsewhere they print
 #   SKIP and do not fail.
 #
@@ -62,15 +62,15 @@
 #      (peer-served ids: `node` differs from this node's nodeName) are tolerated and counted, never a
 #      failure. Every codex persona under test (the node's own codex-* catalog providers) has at least
 #      one listed id.
-#   2. POST /v1/messages via claude-local/<LOCAL_SMALL slot> with thinking:{"type":"disabled"}
+#   2. POST /v1/messages via claude-local/<LOCAL_ROUTER_CHAT slot> with thinking:{"type":"disabled"}
 #      returns 2xx and NO thinking content block — the deterministic half of the router's
 #      effort mapping (the slot's effortKwargs.disabled row in catalog/catalog.json, checked first).
 #      The low-vs-medium token delta is prompt- and slot-state-dependent, so no gate asserts it.
 #   3. A request with a missing gateway key, and one with a wrong gateway key, each return a
 #      401 error body (asserted on the body's error message, not just the status).
-#   4. One non-streamed chat completion via claude-local/<LOCAL_SMALL slot> returns non-empty content
+#   4. One non-streamed chat completion via claude-local/<LOCAL_ROUTER_CHAT slot> returns non-empty content
 #      (--chained: returns a 400 protocol-refusal error body instead).
-#   5. POST /v1/messages/count_tokens via claude-local/<LOCAL_SMALL slot> returns an integer
+#   5. POST /v1/messages/count_tokens via claude-local/<LOCAL_ROUTER_CHAT slot> returns an integer
 #      input_tokens field (local leg; patch 0004).
 #   6. POST /v1/messages/count_tokens with an unresolvable model returns a 404-class JSON
 #      error body (patch 0004).
@@ -271,16 +271,16 @@ fi
 
 # Driven local turns (checks 2, 4, 5) run on claude-local/<slot id>, resolved exactly: an unlisted routed id
 # fails the leg, never falls back to another model. The slot is LOCAL_BLUEBOX_CHAT when this node's catalog
-# lists that id under claude-local and not LOCAL_SMALL's, else LOCAL_SMALL (by catalog, never by hostname).
+# lists that id under claude-local and not LOCAL_ROUTER_CHAT's, else LOCAL_ROUTER_CHAT (by catalog, never by hostname).
 select_local_slot
 local_served=1
 if ! printf '%s\n' "$model_ids" | grep -qxF -- "$LOCAL_MODEL"; then
 	local_served=0
-	slot_not_served "$local_slot" "$local_small"
+	slot_not_served "$local_slot" "$local_chat"
 fi
 
 # ── 2. Effort mapping, deterministic half: thinking disabled ⇒ no thinking block ────────────
-# Thinking-disabled mapping: the LOCAL_SMALL slot's `effortKwargs.disabled` row in catalog/catalog.json turns
+# Thinking-disabled mapping: the LOCAL_ROUTER_CHAT slot's `effortKwargs.disabled` row in catalog/catalog.json turns
 # thinking:{"type":"disabled"} into the upstream body's reasoning-off kwarg (measured 2026-10-19 on
 # nemotron-4b: enable_thinking:false gives reasoning length 0 versus 71). That is the one level
 # whose effect is deterministic — the low-vs-medium token delta is prompt-dependent and
@@ -288,11 +288,11 @@ fi
 # include a llama-swap load, hence the long timeout.
 if [ "$local_served" -eq 0 ]; then
 	bad "/v1/messages ($LOCAL_MODEL, thinking disabled): the routed id is not listed in /v1/models"
-elif ! jq -e --arg id "$local_small" '[.providers["claude-local"].models[] | select(.id == $id) | .effortKwargs.disabled] | any(. != null)' "$SMOKE_CATALOG_FILE" >/dev/null 2>&1; then
-	if [ "$local_slot" = LOCAL_SMALL ]; then
-		bad "/v1/messages ($LOCAL_MODEL, thinking disabled): slot LOCAL_SMALL=$local_small has no effortKwargs.disabled row in $SMOKE_CATALOG_FILE — add the row or edit test-slots.json (no turn spent)"
+elif ! jq -e --arg id "$local_chat" '[.providers["claude-local"].models[] | select(.id == $id) | .effortKwargs.disabled] | any(. != null)' "$SMOKE_CATALOG_FILE" >/dev/null 2>&1; then
+	if [ "$local_slot" = LOCAL_ROUTER_CHAT ]; then
+		bad "/v1/messages ($LOCAL_MODEL, thinking disabled): slot LOCAL_ROUTER_CHAT=$local_chat has no effortKwargs.disabled row in $SMOKE_CATALOG_FILE — add the row or edit test-slots.json (no turn spent)"
 	else
-		skip "/v1/messages ($LOCAL_MODEL, thinking disabled): slot $local_slot=$local_small declares no effortKwargs.disabled row in $SMOKE_CATALOG_FILE (nothing to map; no turn spent)"
+		skip "/v1/messages ($LOCAL_MODEL, thinking disabled): slot $local_slot=$local_chat declares no effortKwargs.disabled row in $SMOKE_CATALOG_FILE (nothing to map; no turn spent)"
 	fi
 else
 note "checking POST /v1/messages (model=$LOCAL_MODEL, thinking disabled) ..."
@@ -331,7 +331,7 @@ else
 	bad "wrong key did not produce a body error message. Response: $wrong_json"
 fi
 
-# ── 4. Local chat completion via claude-local/<LOCAL_SMALL slot> ──────────────────────────────────────────────────────────────
+# ── 4. Local chat completion via claude-local/<LOCAL_ROUTER_CHAT slot> ──────────────────────────────────────────────────────────────
 if [ "$local_served" -eq 0 ]; then
 	bad "/v1/chat/completions ($LOCAL_MODEL): the routed id is not listed in /v1/models"
 elif [ "$CHAINED" -eq 1 ]; then
@@ -365,7 +365,7 @@ else
 fi
 fi
 
-# ── 5. Local-leg count_tokens (claude-local/<LOCAL_SMALL slot>) ──────────────────────────────────────────────────────────────────
+# ── 5. Local-leg count_tokens (claude-local/<LOCAL_ROUTER_CHAT slot>) ──────────────────────────────────────────────────────────────────
 if [ "$local_served" -eq 0 ]; then
 	bad "/v1/messages/count_tokens ($LOCAL_MODEL): the routed id is not listed in /v1/models"
 else

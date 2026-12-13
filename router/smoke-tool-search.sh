@@ -490,11 +490,11 @@ run_leg() { # <leg> <model> <on-threshold>
 
 # ── legs ─────────────────────────────────────────────────────────────────────────────────────
 if [ "$WANT_LOCAL" -eq 1 ]; then
-	local_small=$(test_slot LOCAL_SMALL) || exit 2
-	m=$(pick_model "claude-local/$local_small" "claude-local/$local_small")
+	local_chat=$(test_slot LOCAL_ROUTER_CHAT) || exit 2
+	m=$(pick_model "claude-local/$local_chat" "claude-local/$local_chat")
 	if [ -z "$m" ]; then
-		slot_not_served LOCAL_SMALL "$local_small"
-		bad "local: /v1/models does not list the pinned id claude-local/$local_small"
+		slot_not_served LOCAL_ROUTER_CHAT "$local_chat"
+		bad "local: /v1/models does not list the pinned id claude-local/$local_chat"
 	else
 		run_leg "local" "$m" 3983
 	fi

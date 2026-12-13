@@ -52,7 +52,10 @@ test("warm-up: the local leg's model is loaded and answers (unmeasured)", { time
   assert.equal(r.status, 200, `warm-up on ${model} failed with ${r.status}: ${r.text.slice(0, 400)}${r.hint}`);
 });
 
-for (const leg of LEGS.filter(l => !l.hosted)) registerLegTests(leg);
+// Measured-case deadline: 12000 ms = 1.25x the 9.5 s prefill of one in-flight ~32k Strata request (WP-1, indicative);
+// cases that do not drive the local model keep the default.
+const LOCAL_CASE_TIMEOUT = { timeout: 12000 };
+for (const leg of LEGS.filter(l => !l.hosted)) registerLegTests(leg, leg.cell === "local" ? LOCAL_CASE_TIMEOUT : {});
 
 // ───────────────────────────────────────────────────────── relay of the discovery round-trip
 
@@ -62,7 +65,7 @@ for (const leg of LEGS.filter(l => !l.hosted)) registerLegTests(leg);
 // call ToolSearch is a behavioural property and belongs to router/smoke-tool-search.sh, which
 // drives a real `claude -p` turn.
 
-test("local OpenAI-conversion: a tool_reference result and the grown catalogue are relayed, not rejected", async t => {
+test("local OpenAI-conversion: a tool_reference result and the grown catalogue are relayed, not rejected", LOCAL_CASE_TIMEOUT, async t => {
   const ids = await modelIds();
   const { id: model } = LEGS.find(l => l.cell === "local").pick(ids);
   t.diagnostic(`local relay probe on ${model}`);

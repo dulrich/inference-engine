@@ -104,18 +104,18 @@ first_catalog_id() {
 
 # Driven local turns run on claude-local/<slot id>, resolved exactly: an unlisted routed id fails the
 # leg, never falls back to another model. The slot is LOCAL_BLUEBOX_CHAT when this node's catalog
-# lists that id under claude-local and not LOCAL_SMALL's, else LOCAL_SMALL (by catalog, never by
-# hostname). Sets local_slot, local_small and LOCAL_MODEL.
+# lists that id under claude-local and not LOCAL_ROUTER_CHAT's, else LOCAL_ROUTER_CHAT (by catalog, never by
+# hostname). Sets local_slot, local_chat and LOCAL_MODEL.
 select_local_slot() {
 	local host-c_chat
-	local_slot=LOCAL_SMALL
-	local_small=$(test_slot LOCAL_SMALL) || exit 2
+	local_slot=LOCAL_ROUTER_CHAT
+	local_chat=$(test_slot LOCAL_ROUTER_CHAT) || exit 2
 	host-c_chat=$(test_slot LOCAL_BLUEBOX_CHAT) || exit 2
-	if catalog_lists "$host-c_chat" && ! catalog_lists "$local_small"; then
+	if catalog_lists "$host-c_chat" && ! catalog_lists "$local_chat"; then
 		local_slot=LOCAL_BLUEBOX_CHAT
-		local_small="$host-c_chat"
+		local_chat="$host-c_chat"
 	fi
-	LOCAL_MODEL="claude-local/$local_small"
+	LOCAL_MODEL="claude-local/$local_chat"
 }
 
 call() { # <curl args...>: sets CALL_STATUS (000 when unreachable) and CALL_BODY

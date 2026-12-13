@@ -324,32 +324,87 @@ async fn merged_list_names_nodes_keeps_limits_and_never_advertises_transitively(
     assert_eq!(entry(&al, "claude-local/rr")["kind"], "rerank");
     assert_eq!(al["last_id"], "claude-local/rr");
     // No transitive advertising: b learned a's ids, but a's peer view (asked by c, or by b)
-    // holds only what a serves itself — never b's, hosted, codex or chain ids.
+    // never holds b's, hosted-passthrough, chain or unallowed codex ids. c (no allowance) sees
+    // only what a serves itself; b additionally sees its allowed `codex-ok` provider.
     let off = off_client();
-    for key in [KCA, KBA] {
-        let (s, v) = models_with(&off, &a.url, key).await;
-        assert_eq!(s, 200);
-        assert_eq!(
-            ids(&v),
-            [
+    for (key, want) in [
+        (
+            KCA,
+            &[
                 "claude-local/qwen",
                 "claude-local/shared",
-                "claude-local/emb"
-            ]
-        );
+                "claude-local/emb",
+            ][..],
+        ),
+        (
+            KBA,
+            &[
+                "claude-local/qwen",
+                "claude-local/shared",
+                "codex-ok/gpt-ok",
+                "claude-local/emb",
+            ][..],
+        ),
+    ] {
+        let (s, v) = models_with(&off, &a.url, key).await;
+        assert_eq!(s, 200);
+        assert_eq!(ids(&v), want, "{key}");
         assert_eq!(v["data"][0]["node"], "tower");
-        assert_eq!(v["data"][2]["kind"], "embedding");
+        assert_eq!(entry(&v, "claude-local/emb")["kind"], "embedding");
     }
     let burl = b.url.clone();
     wait_for("b learns a's ids", || {
         let u = burl.clone();
-        async move { ids(&models(&u).await).contains(&"claude-local/qwen".to_string()) }
+        async move { ids(&models(&u).await).contains(&"codex-ok/gpt-ok".to_string()) }
     })
     .await;
-    let bl = models(&b.url).await;
-    assert!(!ids(&bl)
+    let bl = ids(&models(&b.url).await);
+    let codex: Vec<_> = bl.iter().filter(|i| i.starts_with("codex")).collect();
+    assert_eq!(codex, ["codex-ok/gpt-ok"], "{bl:?}");
+    assert!(!bl
         .iter()
-        .any(|i| i.starts_with("anthropic/") || i.starts_with("codex")));
+        .any(|i| i.starts_with("anthropic/") || i.starts_with("chain-y/")));
+    assert!(bl.contains(&"claude-local/qwen".to_string()));
+}
+
+#[tokio::test]
+async fn an_allowed_provider_listed_to_a_peer_is_usable_through_it() {
+    let Pair { sa, a: _a, b, .. } = pair().await;
+    let burl = b.url.clone();
+    wait_for("b learns codex-ok", || {
+        let u = burl.clone();
+        async move { ids(&models(&u).await).contains(&"codex-ok/gpt-ok".to_string()) }
+    })
+    .await;
+    assert_eq!(entry(&models(&b.url).await, "codex-ok/gpt-ok")["node"], "a");
+    let body = json!({"model": "codex-ok/gpt-ok", "max_tokens": 5, "messages": []}).to_string();
+    let (s, v) = post(&b.url, "/v1/messages", Some(KEY), &body).await;
+    assert_eq!(s, 200, "{v}");
+    let (path, sent) = last_post(&sa);
+    assert!(path.starts_with("/codex-ok"), "{path}");
+    assert_eq!(sent["model"], "gpt-ok");
+}
+
+#[tokio::test]
+async fn a_passthrough_provider_named_in_allow_providers_stays_unlisted_to_the_peer() {
+    let sa = stub().await;
+    let mut b_peer = peer("b", "http://127.0.0.1:9", "A_TO_B", "B_TO_A");
+    b_peer["allowProviders"] = json!(["codex-ok", "anthropic"]);
+    let (l, _) = prebind();
+    let mut spec = Spec::new(tower(&sa, json!([b_peer]), json!({})), tower_catalog())
+        .env("B_TO_A", KBA)
+        .env("CHAIN_KEY", "chain-k");
+    (spec.seams, spec.listener) = (seams(), Some(l));
+    let a = start(spec).await;
+    let (s, v) = models_with(&off_client(), &a.url, KBA).await;
+    assert_eq!(s, 200);
+    let got = ids(&v);
+    assert!(got.contains(&"codex-ok/gpt-ok".to_string()), "{got:?}");
+    assert!(
+        !got.iter()
+            .any(|i| i.starts_with("anthropic/") || i.starts_with("codex-x/")),
+        "{got:?}"
+    );
 }
 
 #[tokio::test]

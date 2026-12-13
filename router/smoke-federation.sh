@@ -137,10 +137,17 @@ if [ -n "$peer_ids" ]; then
 else
 	bad "F1: the merged /v1/models lists no id whose node is $FEDERATION (peer down, stale or not yet polled?)"
 fi
-# F2 a chat turn on the first peer-only chat id (kind absent = chat).
-peer_chat=$(echo "$models_json" | jq -r --arg n "$FEDERATION" '[.data[]? | select(.node == $n and .kind == null) | .id][0] // empty' 2>/dev/null) || peer_chat=""
+# F2 a chat turn on the peer-served row of claude-local/<LOCAL_SMALL> (test-slots.json; TEST_SLOT_LOCAL_SMALL
+# overrides), never another row. Shared ids: the merged list names the first serving node in routing order, and an
+# id this node declares is always served here (never relayed), so a LOCAL_SMALL id both nodes declare carries this
+# node's name and cannot be driven peer-served. Consumer labels are serving-policy data, not an ad-hoc node-qualified
+# id, so there is no label form to fall back to either: F2 then fails naming the slot (run the smoke from a node
+# that does not declare the slot, e.g. du-host-c against host-a, or override the slot).
+f2_slot=$(test_slot LOCAL_SMALL) || exit 2
+f2_id="claude-local/$f2_slot"
+peer_chat=$(echo "$models_json" | jq -r --arg n "$FEDERATION" --arg id "$f2_id" '[.data[]? | select(.id == $id and .node == $n and .kind == null) | .id][0] // empty' 2>/dev/null) || peer_chat=""
 if [ -z "$peer_chat" ]; then
-	bad "F2: no peer-only chat id (node $FEDERATION, kind absent) in the merged /v1/models"
+	bad "F2: slot LOCAL_SMALL=$f2_slot: $f2_id is not listed as served by node $FEDERATION in the merged /v1/models (not declared on the peer, or also declared here so served locally; no fallback row)"
 else
 	note "F2: POST /v1/messages (model=$peer_chat, served by $FEDERATION) ..."
 	CALL_MAX_TIME=300 call -X POST "$BASE_URL/v1/messages" -H 'Content-Type: application/json' \

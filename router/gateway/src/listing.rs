@@ -63,8 +63,9 @@ impl ListEntry {
 /// `/v1/models`, Anthropic or OpenAI list format. A local client gets every catalog id, then
 /// the utility ids, then the ids only peers serve (merged, one entry per id naming the first
 /// serving node in routing order, `nodes` listing every node with its limit). A peer key gets
-/// only what this node serves itself: its local llama provider's ids and its utility ids —
-/// never hosted, codex, chain or peer-learned ids.
+/// what this node serves itself (its local llama provider's ids and its utility ids) plus the
+/// providers its `allowProviders` names that a relay can reach (`federation::peer_listable`)
+/// — never caller-OAuth passthrough, chain or peer-learned ids (no transitive advertising).
 pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response {
     let caller = match authenticate(&st, &headers, &src) {
         Ok(c) => c,
@@ -74,7 +75,11 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
     let anthropic =
         hdr(&headers, "anthropic-version").is_some() || hdr(&headers, "anthropic-beta").is_some();
     let cat = st.catalog.snapshot();
-    let peer_view = matches!(caller, Caller::Peer(_));
+    let peer = match caller {
+        Caller::Peer(i) => Some(i),
+        _ => None,
+    };
+    let peer_view = peer.is_some();
     // A named client sees only its scope, never a caller-OAuth passthrough provider.
     let client = match caller {
         Caller::Client(i) => Some(&st.settings.clients[i]),
@@ -96,7 +101,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         }
     };
     for p in &cat.providers {
-        if peer_view && !p.self_served() {
+        if peer.is_some_and(|i| !crate::federation::peer_listable(&st, i, p)) {
             continue;
         }
         for m in p.models.iter().filter(|m| !m.is_empty()) {

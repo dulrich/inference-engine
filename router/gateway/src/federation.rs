@@ -44,6 +44,13 @@ fn peer_may_use(st: &AppState, peer: usize, p: &crate::config::Provider) -> bool
             .any(|a| a.eq_ignore_ascii_case(&p.name))
 }
 
+/// A provider a peer's `/v1/models` view lists: one `peer_may_use` admits (the single
+/// provider-scope predicate) **and** one a peer relay can reach — never a caller-OAuth
+/// passthrough provider, because a relayed request carries no caller OAuth.
+pub(crate) fn peer_listable(st: &AppState, peer: usize, p: &crate::config::Provider) -> bool {
+    peer_may_use(st, peer, p) && p.credential != crate::config::Credential::CallerOauthPassthrough
+}
+
 /// The per-route peer scope rule. Utility routes: a declared utility id (of either kind; the
 /// other kind is the local `wrong_route`). Messages family: a local refusal (`wrong_route`,
 /// protocol; no upstream call), or at least one callable target, every one peer-usable.

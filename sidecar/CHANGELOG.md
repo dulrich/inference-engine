@@ -4,6 +4,7 @@ All notable changes to the inference-engine `sidecar` component, released as `si
 
 ## Unreleased
 
+- Native web search off (crucible-chat plan `per-user-allowlists` WP-1): `thread-config.json` gains the top-level `web_search: "disabled"`, sent unchanged in every `thread/start` `config`, so codex no longer makes native searches that trip the item-type boundary and degrade the persona; the boundary stays the backstop. New black-box test `thread-config.test.mjs`.
 - Context signals (plan `sidecar-context-signals-and-images` WP-1): an interleaved `role:"system"` message that arrives after `thread/start` is now forwarded into the codex turn, wrapped in `<harness-context>`, as the last `inputText` item of the first answered tool output or as a prefix of the next `turn/start` text; signals that cannot be delivered yet wait for the next delivery boundary. The `http` row carries `nSystemForwarded`.
 - Tool batches (WP-2): at most `SIDECAR_MAX_TOOL_BATCH` (default 8) parallel tool calls leave in one response; the rest stay parked and leave one slice per later request, and codex resumes only after every result (`parallel-tool-batch.capped`/`held` rows; `0` = uncapped).
 - Image input (WP-4): Anthropic `image` blocks (base64 or url source) map onto app-server `image` inputs in user turns and `inputImage` items in tool results; prior images in a rehydrated transcript render as `[image: <type>, <bytes> bytes]`. `images unsupported by the codex app-server leg` is no longer a response; unsupported sources stay 400 with a specific message.

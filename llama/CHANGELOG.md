@@ -4,6 +4,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 
 ## Unreleased
 
+- New served model `gemma-4-12B-it-qat-UD-Q4_K_XL-mtp-c256k` (alias `gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16`), the retired Gemma 4 12B QAT recipe re-served on the HIP fork under a new alias (the tombstoned `gemma-4-12b-qat` stays retired), matrix set `g12m_retrieval`, no consumer (plan `gemma-4-12b-servable-disabled` WP-1). Fit gate: min free 2,170 MiB at a 254,343-token prompt with the three retrieval models resident.
 - llama-swap build stage moves to `golang:1.27.5-trixie` and its image-only `klauspost/compress` override to v1.20.2 (plan `devops-round-2026-12-12` WP-2), closing the go1.27.4 `stdlib` and compress 1.18.7 advisories in the `fork` and `cuda` images. llama-swap stays at v243; aliases, models and sets are unchanged.
 
 ## 0.5.0 — 2026-12-11

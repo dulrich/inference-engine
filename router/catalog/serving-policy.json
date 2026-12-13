@@ -19,7 +19,7 @@
       ]
     }
   },
-  "enablement": {},
+  "enablement": {"host-a": {"claude-local/gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16": false}},
   "labels": {
     "bge-m3-fleet": {
       "name": "BGE-M3",

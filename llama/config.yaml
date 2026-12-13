@@ -81,6 +81,11 @@
 #                        WP-5), the user's vault, the `LOCAL_VISION` test slot (WP-3), the router
 #                        catalog row `openwebui` (removed). seven-afterlives still stores the alias
 #                        and errors until its agent repins it (user decision 2026-12-06).
+#   gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16  (none)
+#                     NEW 2026-12-12 (plan gemma-4-12b-servable-disabled WP-1): the same weights and
+#                     fork recipe re-served under a NEW alias and key (the tombstoned `gemma-4-12b-qat`
+#                     above is never reused). No consumer; its routed `claude-local` id ships disabled
+#                     by `enablement.host-a` in router/catalog/serving-policy.json.
 #   inkling-2-mini-q2kxl-kvq8   router claude-local   NEW 2026-12-04 (plans/fork-serve-trio.md
 #                                                     WP-2): a routed `claude-local.models[]` id in
 #                                                     router/catalog/catalog.json; fork-only.
@@ -258,7 +263,7 @@ macros:
   # The HIP chat macro (plans/fork-serve-trio.md WP-2): the same chat shape as the Vulkan macro
   # above, but through the fork's HIP llama-server via the `hip-llama-server` launcher (WP-1; it
   # fails loud in the default Vulkan-only image target and never falls back to the Vulkan
-  # binary). Only Inkling uses it today — backend choice is by measured speed per model (root
+  # binary). Inkling and Gemma 4 12B QAT use it today — backend choice is by measured speed per model (root
   # AGENTS.md). `-dev ROCm0` pins
   # the RX 9070: the fork also enumerates the Raphael iGPU as ROCm1. `-np 1` and `-fit off` are the
   # measured fork recipe's (the Qwen long-context fork spike): the fork's `--fit` defaults
@@ -1040,6 +1045,56 @@ models:
     ttl: 1800
     checkEndpoint: /health
 
+  # ── Gemma 4 12B QAT, re-served 2026-12-12 (plan gemma-4-12b-servable-disabled WP-1) under a NEW
+  # alias and key — `gemma-4-12b-qat` is tombstoned above and never reused. The last production
+  # recipe of the retired key (plan fork-serve-trio WP-2, docs/models/gemma-4-12b.md): the HIP fork
+  # through the macro, UD-Q4_K_XL, BF16 `--mmproj` (vision requests need `reasoning_effort: "none"`),
+  # the 253 MB MTP drafter via `-md` + `--spec-type draft-mtp`, f16 KV, `-fa on`, `-c 262144`.
+  # Declared but disabled by default: the router's serving policy turns it off on host-a
+  # (router/catalog/serving-policy.json `enablement`), so nothing routes here until an operator
+  # enables it. Fit: see `g12m_retrieval`.
+  gemma-4-12B-it-qat-UD-Q4_K_XL-mtp-c256k:
+    name: "Gemma 4 12B it QAT (UD-Q4_K_XL, MTP, c256k, fork)"
+    aliases:
+      - gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16
+    metadata:
+      context_length: 262144
+      input_modalities: ["text", "image"]
+      output_modalities: ["text"]
+      tool_calling: true
+      reasoning: "request-controllable"
+      serving:
+        quant: "UD-Q4_K_XL"
+        kv_cache_type: "f16"
+        flash_attention: true
+        mtp: true
+      sampling:
+        temperature: 1.0
+        top_p: 0.95
+        top_k: 64
+      max_output:
+        reasoning_budget: -1
+        answer_tokens: 32000
+      sources:
+        "sampling.temperature": {url: "https://huggingface.co/google/gemma-4-12B-it", verified: "2026-09-14"}
+        "sampling.top_p": {url: "https://huggingface.co/google/gemma-4-12B-it", verified: "2026-09-14"}
+        "sampling.top_k": {url: "https://huggingface.co/google/gemma-4-12B-it", verified: "2026-09-14"}
+        "sampling.min_p": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
+        "sampling.presence_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
+        "sampling.repetition_penalty": {url: "none", reason: "the card's Best Practices state only temperature/top_p/top_k; the unsloth gemma-4-12B-it-qat GGUF card, the unsloth Gemma 4 guide and the vLLM Gemma 4 recipe all state none"}
+        "max_output.answer_tokens": {url: "none", reason: "no approved source states a recommended answer cap for this family; 32000 is the Claude Code default max_tokens ceiling alone (CLAUDE_CODE_MAX_OUTPUT_TOKENS, docs/model-capabilities.md answer_tokens rule), not a publisher value"}
+    cmd: |
+      ${llama_server_hip_chat_common}
+      -m /models/unsloth/gemma-4-12B-it-qat-GGUF/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf
+      --mmproj /models/unsloth/gemma-4-12B-it-qat-GGUF/mmproj-BF16.gguf
+      -md /models/unsloth/gemma-4-12B-it-qat-GGUF/mtp-gemma-4-12B-it.gguf
+      --spec-type draft-mtp
+      -fa on
+      -c 262144
+      --jinja
+    ttl: 1800
+    checkEndpoint: /health
+
 # Residency: one `matrix` (rule in llama/AGENTS.md "Residency"; semantics measured in
 # docs/serving-control-spikes-2026-10.md). Each `sets:` entry names models allowed to be resident
 # together (`&`); loading a model moves residency to a permitted set containing it and stops every
@@ -1081,6 +1136,7 @@ matrix:
     mc256: MiniCPM5-15B-A2.5B-Q4_K_M-c256k-q8_0
     lfm256: LFM3-1.7B-QAD-Q4_0-c256k-f16
     lfmvl: LFM3-VL-2B-Q8_0-c128k-f16
+    g12m: gemma-4-12B-it-qat-UD-Q4_K_XL-mtp-c256k
   sets:
     # nemotron-4b ≈5.5 GB (5.1 GiB, -c 131072) + retrieval ≈1.5 GiB ≈ 6.6 GiB ≤ 12.8.
     nemo_retrieval: "nemo & m3 & rr & sm"
@@ -1142,3 +1198,5 @@ matrix:
     # GPU; bge-m3 + reranker + bge-small resident): deepest request 123,807 prompt tokens, needle recalled, plus one
     # image request (donut chart, answered 30% correctly), min free 10,636 MiB >= 512.
     lfmvl_retrieval: "lfmvl & m3 & rr & sm"
+    # Gemma 4 12B QAT (HIP fork, c256k f16 KV, MTP, mmproj) fit gate 2026-12-12 (plan gemma-4-12b-servable-disabled WP-1): min free 2170 MiB over the whole sequence (load, residents, images, deep) at 254,343 prompt + 3,000 generated tokens, recall correct, all four resident, 4 image requests answered (docs/spikes/gemma-4-12b-servable-disabled/WP-1-GATE.md).
+    g12m_retrieval: "g12m & m3 & rr & sm"

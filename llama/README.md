@@ -79,6 +79,7 @@ The live alias set, as of 2026-12-04 (refreshed from `config.yaml` itself — th
 | `nemotron-4b` | `nemo_retrieval` | chat | 1800s | UD-Q4_K_XL, `-c 131072`, `--jinja`; small/fast option |
 | `ling-3-tiny-ud-q4-xl` | solo | chat | 1800s | Ling-3.0-tiny UD-Q4_K_XL, `-c 131072` (its real ceiling) |
 | `qwen4-35b-a3b-iq2xxs-kvq8` | `q4_retrieval` | chat + vision | 1800s | Vulkan; Qwen4-35B-A3B UD-IQ2_XXS, `-c 131072`, q8_0/q8_0 KV, `-fa on`, `--mmproj` on the GPU, `--image-min-tokens 1024`, per-layer token embedding on CPU (`-ot`, `-lm mmap`); thinks by default, the request turns it off; the Claude Code picker row |
+| `gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16` | `g12m_retrieval` | chat + vision | 1800s | **fork only (HIP)**; Gemma 4 12B QAT UD-Q4_K_XL, `-c 262144`, f16 KV, `-fa on`, MTP drafter, `--mmproj` (vision requests need `reasoning_effort: "none"`); re-served 2026-12-12, disabled by default in the router's serving policy, no consumer |
 | `inkling-2-mini-q2kxl-kvq8` | solo | chat | 1800s | **fork only (HIP)**; Inkling 2 Mini UD-Q2_K_XL, `-c 229376`, `-ub 2048`, q8_0/q8_0 KV, `-fa on` |
 | `minicpm5-2b-q6k-c32k-kvf16` | `cpm32_retrieval` | chat | 1800s | MiniCPM5-2B Q6_K, `-c 32768`, f16 KV |
 | `minicpm5-2b-q6k-c64k-kvq8` | `cpm64_retrieval` | chat | 1800s | same weights, `-c 65536`, q8_0 KV |

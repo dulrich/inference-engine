@@ -2,6 +2,10 @@
 
 All notable changes to the inference-engine `router` component, released as `router-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
+## Unreleased
+
+- Catalog row `claude-local/gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16` (no consumer) shipped disabled: the serving policy's `enablement["host-a"]` turns it off, so the router answers 503 `target_unavailable` / `disabled` until an operator enables it (plan `gemma-4-12b-servable-disabled` WP-1).
+
 ## 0.5.0 — 2026-12-12
 
 - Serving policy data: model groups `bge-m3` (host-a, du-host-c) and `qwen4-35b-a3b` (the five host-a Qwen4 35B A3B variants), and consumer labels `bge-m3-fleet` "BGE-M3" (du-host-c), `bge-m3-workstation` "BGE-M3 · workstation" (host-a) and `qwen4-high` "Qwen4 35B A3B · high" (effort high, on the Cloudroom strata variant). Label ids are append-only and are listed in `/v1/models` for allowed principals.

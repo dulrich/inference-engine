@@ -97,7 +97,7 @@ Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombsto
   change instead of a model-id rewrite. Never rename or delete an alias once a vault may be
   using it; only add new ones. `gemma-4-12b` and `nemotron-4b` were the first two additions
   (`gemma-4-12b` has since been removed from serving — the alias stays reserved forever).
-- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model and with Qwen4 (`nemo_retrieval`, `cpm*_retrieval`, `q4_retrieval`), so a retrieval request beside one of them evicts nothing; Inkling and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 1800` (30 min) unloads an idle model and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`.
+- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model and with Qwen4 (`nemo_retrieval`, `cpm*_retrieval`, `q4_retrieval`), so a retrieval request beside one of them evicts nothing; Inkling and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 300` (5 min) unloads an idle retrieval model (chat models keep 1800) and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`.
 - `-b 8192`, `-ngl 99`, and the **absence** of `--pooling` on the retrieval macro are carried over from the compose invocations this service replaces, and its `-ub` is 4096 (its `config.yaml` comment says why) — don't add `--pooling` back;
   the GGUF metadata and `--embeddings`/`--reranking` already select the right pooling. The chat
   macro (`llama_server_chat_common`) deliberately uses smaller `-b 2048 -ub 512` (llama.cpp's own
@@ -126,7 +126,7 @@ hang — per the fleet's standing "an endpoint that never fails loudly can still
 broken" lesson; `/v1/chat/completions` for each configured chat alias (the `LOCAL_VISION` and
 `LOCAL_SMALL` test-slot aliases from `test-slots.json`) with `max_tokens: 256` returns a non-empty
 `content` (this check budgets a longer timeout for the cold spawn). The `ttl`-unload check is opt-in and slow (`--wait-ttl`) because the
-retrieval models' `ttl` is 1800s; without the flag it's reported as skipped, not silently
+retrieval models' `ttl` is 300s; without the flag it's reported as skipped, not silently
 omitted.
 
 Exits non-zero on any failed check.
@@ -147,8 +147,8 @@ model load. The compose healthcheck hits llama-swap's own `/health` every
 binary, so it kept answering `OK` for ~30 hours in August 2026 while every `llama-server` child
 was dead at dynamic-link time (the ABI trap, above). `/health` proves the router process is up;
 it has never proved a model can spawn and serve, and now says so in its own comment. A 30s
-probe also *cannot* be turned into a spawn test: `bge-small-en-v1.5-f16` has `ttl: 1800` in
-`config.yaml`, so any interval under 1800s keeps resetting the idle timer and the model never
+probe also *cannot* be turned into a spawn test: `bge-small-en-v1.5-f16` has `ttl: 300` in
+`config.yaml`, so any interval under 300s keeps resetting the idle timer and the model never
 actually unloads — the probe would only ever observe an already-warm process.
 
 `deep-health-check.sh` is the other half: it `POST`s `/v1/embeddings` for `bge-small` (the

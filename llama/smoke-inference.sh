@@ -37,7 +37,7 @@
 # not applicable; one with it and missing marker/payload/prompt-file/slot evidence fails; complete evidence passes the static check) and
 # the descriptor derivation on built fixture configs and a shape check of the shipped config.
 #
-# --wait-ttl is opt-in and slow on purpose: the retrieval group's ttl is 1800s (30 minutes), so
+# --wait-ttl is opt-in and slow on purpose: the retrieval group's ttl is 300s (5 minutes), so
 # proving unload-on-ttl for real means sleeping through it. Without the flag, that check is
 # skipped and reported as such rather than silently omitted.
 #
@@ -774,8 +774,8 @@ fork_cell "$DESC"
 
 # ── 7. GET /running — ttl unload (optional, slow) ───────────────────────────────────────────
 if [ "$WAIT_TTL" -eq 1 ]; then
-	ttl_seconds=1800
-	note "checking GET /running shows the retrieval group unloading after ttl (${ttl_seconds}s) — this will sleep through the full ttl, ~30 minutes ..."
+	ttl_seconds=300
+	note "checking GET /running shows the retrieval group unloading after ttl (${ttl_seconds}s) — this will sleep through the full ttl, ~6 minutes ..."
 	running_before=$(curl -s --max-time 10 "$URL/running")
 	before_count=$(echo "$running_before" | jq -r '(.running // .models // []) | length' 2>/dev/null)
 	note "models running before wait: ${before_count:-unknown}"
@@ -788,7 +788,7 @@ if [ "$WAIT_TTL" -eq 1 ]; then
 		bad "/running still shows ${after_count:-unknown} model(s) loaded after waiting past ttl. Response: $running_after"
 	fi
 else
-	note "SKIPPED: ttl-unload check (pass --wait-ttl to run it — it sleeps ~30 minutes for the retrieval group's 1800s ttl)"
+	note "SKIPPED: ttl-unload check (pass --wait-ttl to run it — it sleeps ~6 minutes for the retrieval group's 300s ttl)"
 fi
 
 echo

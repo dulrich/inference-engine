@@ -7,6 +7,7 @@ mod common;
 
 use common::*;
 use inference_router::peers::{PeerModel, Timing};
+use inference_router::utility::UtilityKind;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -299,6 +300,17 @@ async fn a_named_client_is_its_ceiling_and_its_allow_row() {
 
 /// Tower `a` and host-c `b` peered both ways, each with its own policy.
 async fn pair(a_pol: Value, b_pol: Value, timing: Timing) -> (Stub, Stub, Node, Node) {
+    pair_utility(a_pol, b_pol, timing, None, None).await
+}
+
+/// `pair` with a `model-utility-v1` file per node (each `None` = no utility declarations).
+async fn pair_utility(
+    a_pol: Value,
+    b_pol: Value,
+    timing: Timing,
+    a_util: Option<String>,
+    b_util: Option<String>,
+) -> (Stub, Stub, Node, Node) {
     let (sa, sb) = (stub().await, stub().await);
     let (la, a_url) = prebind();
     let (lb, b_url) = prebind();
@@ -311,6 +323,7 @@ async fn pair(a_pol: Value, b_pol: Value, timing: Timing) -> (Stub, Stub, Node, 
     )
     .env("A_TO_B", KAB)
     .env("B_TO_A", KBA);
+    bs.utility = b_util;
     bs.policy = Some(policy(b_pol));
     (bs.seams, bs.timing, bs.listener) = (seams(), Some(fast()), Some(lb));
     let b = start(bs).await;
@@ -323,6 +336,7 @@ async fn pair(a_pol: Value, b_pol: Value, timing: Timing) -> (Stub, Stub, Node, 
     )
     .env("A_TO_B", KAB)
     .env("B_TO_A", KBA);
+    as_.utility = a_util;
     as_.policy = Some(policy(a_pol));
     (as_.seams, as_.timing, as_.listener) = (seams(), Some(timing), Some(la));
     let a = start(as_).await;
@@ -393,6 +407,80 @@ async fn an_ineligible_local_target_falls_to_a_peer_else_the_typed_503() {
     let p = last_post(&sa);
     assert_eq!(p.path, "/anthropic/v1/messages");
     assert_eq!(p.header("authorization"), Some("Bearer oauth-tok"));
+}
+
+fn utility_file(models: Value) -> String {
+    json!({"schema": "model-utility-v1", "providers": {"claude-local": {"models": models}}})
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_disabled_utility_id_falls_to_the_advertising_peer_else_the_typed_503() {
+    // Tower declares four ungrouped utility ids and disables each under one enablement key:
+    // the Console's provider-qualified spelling for the embedding ids, the bare id for the
+    // rerank ids. The peer node `b` declares (and serves) only the two `peer-*` ids.
+    let (sa, sb, a, _b) = pair_utility(
+        json!({"enablement": {"tower": {
+            "claude-local/peer-emb": false, "peer-rr": false,
+            "claude-local/solo-emb": false, "solo-rr": false}}}),
+        json!({}),
+        fast(),
+        Some(utility_file(json!([
+            {"id": "peer-emb", "kind": "embedding"}, {"id": "peer-rr", "kind": "rerank"},
+            {"id": "solo-emb", "kind": "embedding"}, {"id": "solo-rr", "kind": "rerank"}]))),
+        Some(utility_file(json!([
+            {"id": "peer-emb", "kind": "embedding"}, {"id": "peer-rr", "kind": "rerank"}]))),
+    )
+    .await;
+    let st = a.state.clone();
+    wait_for("a learns b's utility ids", || {
+        let st = st.clone();
+        async move {
+            !st.peers
+                .advertisers("peer-emb", Some(UtilityKind::Embedding))
+                .is_empty()
+        }
+    })
+    .await;
+    // Disabled here, advertised by the peer: served there, never by the local target.
+    let emb = json!({"model": "claude-local/peer-emb", "input": "x"}).to_string();
+    let (s, v) = post(&a.url, "/v1/embeddings", Some(KEY), &emb).await;
+    assert_eq!(s, 200, "{v}");
+    let p = last_post(&sb);
+    assert_eq!(
+        (p.path.as_str(), &p.body["model"]),
+        ("/local/v1/embeddings", &json!("peer-emb"))
+    );
+    let rr = json!({"model": "peer-rr", "query": "q", "documents": ["d"]}).to_string();
+    let (s, v) = post(&a.url, "/v1/rerank", Some(KEY), &rr).await;
+    assert_eq!(s, 200, "{v}");
+    let p = last_post(&sb);
+    assert_eq!(
+        (p.path.as_str(), &p.body["model"]),
+        ("/local/v1/rerank", &json!("peer-rr"))
+    );
+    // Disabled here, no advertising peer: the typed 503, nothing sent anywhere.
+    let before = sb.posts().len();
+    for (path, body) in [
+        (
+            "/v1/embeddings",
+            json!({"model": "claude-local/solo-emb", "input": "x"}),
+        ),
+        (
+            "/v1/rerank",
+            json!({"model": "solo-rr", "query": "q", "documents": ["d"]}),
+        ),
+    ] {
+        let (s, v) = post(&a.url, path, Some(KEY), &body.to_string()).await;
+        assert_eq!(s, 503, "{path}: {v}");
+        assert_eq!(v["error"]["code"], "target_unavailable", "{path}: {v}");
+        assert_eq!(v["error"]["reason"], "disabled", "{path}: {v}");
+    }
+    assert_eq!(sb.posts().len(), before);
+    assert!(
+        sa.posts().is_empty(),
+        "never sent to a disabled local target"
+    );
 }
 
 #[tokio::test]

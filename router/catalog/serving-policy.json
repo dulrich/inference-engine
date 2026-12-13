@@ -1,6 +1,24 @@
 {
   "schema": "serving-policy-v1",
-  "models": {},
+  "models": {
+    "bge-m3": {
+      "host-a": [
+        "bge-m3"
+      ],
+      "du-host-c": [
+        "bge-m3"
+      ]
+    },
+    "qwen4-35b-a3b": {
+      "host-a": [
+        "qwen4-35b-a3b-iq2xxs-kvq8",
+        "qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4",
+        "qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8",
+        "qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8",
+        "qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8"
+      ]
+    }
+  },
   "enablement": {},
   "labels": {},
   "picker": {

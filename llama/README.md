@@ -73,9 +73,9 @@ The live alias set, as of 2026-12-04 (refreshed from `config.yaml` itself — th
 
 | Alias | Matrix set(s) | Role | ttl | Notes |
 |---|---|---|---|---|
-| `bge-m3` | every `*_retrieval` set | embedding | 1800s | f16, 1024d, `--embeddings` |
-| `bge-reranker-v2` | every `*_retrieval` set | rerank | 1800s | Q8_0, `/rerank` only |
-| `bge-small` | every `*_retrieval` set | embedding | 1800s | f16, 384d; news-ingestion stores it as `bge-small-en-v1.5` |
+| `bge-m3` | every `*_retrieval` set | embedding | the entry's `ttl:` | f16, 1024d, `--embeddings` |
+| `bge-reranker-v2` | every `*_retrieval` set | rerank | the entry's `ttl:` | Q8_0, `/rerank` only |
+| `bge-small` | every `*_retrieval` set | embedding | the entry's `ttl:` | f16, 384d; news-ingestion stores it as `bge-small-en-v1.5` |
 | `nemotron-4b` | `nemo_retrieval` | chat | 1800s | UD-Q4_K_XL, `-c 131072`, `--jinja`; small/fast option |
 | `ling-3-tiny-ud-q4-xl` | solo | chat | 1800s | Ling-3.0-tiny UD-Q4_K_XL, `-c 131072` (its real ceiling) |
 | `qwen4-35b-a3b-iq2xxs-kvq8` | `q4_retrieval` | chat + vision | 1800s | Vulkan; Qwen4-35B-A3B UD-IQ2_XXS, `-c 131072`, q8_0/q8_0 KV, `-fa on`, `--mmproj` on the GPU, `--image-min-tokens 1024`, per-layer token embedding on CPU (`-ot`, `-lm mmap`); thinks by default, the request turns it off; the Claude Code picker row |
@@ -171,7 +171,7 @@ incident exposed:
 */5 * * * * mkdir -p $HOME/.local/state/inference-engine && <your-cron-wrapper> -- /usr/bin/flock -n -E 0 $HOME/.local/state/inference-engine/deep-health-check.lock <your-stale-gate> --json-field $HOME/.local/state/inference-engine/deep-health-check.json:observed_at --max-age 55m -- sh -c '/path/to/inference-engine/llama/deep-health-check.sh >>$HOME/.local/state/inference-engine/deep-health-check.log 2>&1' > $HOME/.local/state/inference-engine/deep-health-check-tick.log 2>&1
 ```
 
-A 5-minute tick (`flock` + a stale-gate wrapper on the artifact's `observed_at`, max age 55m; tick output in `deep-health-check-tick.log`) runs the check at most hourly, so every run is still a genuine cold spawn past the 1800s `ttl` above, and after a boot the artifact catches up within 5 minutes instead of up to an hour (2026-10-25). The check relies on every exit path writing the artifact with `observed_at`. It logs under
+A 5-minute tick (`flock` + a stale-gate wrapper on the artifact's `observed_at`, max age 55m; tick output in `deep-health-check-tick.log`) runs the check at most hourly, so every run is still a genuine cold spawn past the entry's `ttl:` (`config.yaml`), and after a boot the artifact catches up within 5 minutes instead of up to an hour (2026-10-25). The check relies on every exit path writing the artifact with `observed_at`. It logs under
 `$HOME/.local/state` rather than `/var/log`, which is root-owned on this box: a user
 crontab redirecting into an unwritable directory fails *before* the script runs, which
 would leave this guardrail silently dead — the same shape of bug it exists to detect. The

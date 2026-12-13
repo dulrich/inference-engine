@@ -211,7 +211,7 @@ COPY --from=build /libc6.version /usr/local/share/llama-abi/libc6.version
 # running container (`dpkg-query -W libc6` must equal it) and entrypoint.sh can cite it.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       "libc6=$(cat /usr/local/share/llama-abi/libc6.version)" \
-      libvulkan1 mesa-vulkan-drivers vulkan-tools libgomp1 curl \
+      libvulkan1 mesa-vulkan-drivers vulkan-tools libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
@@ -347,9 +347,9 @@ FROM ${BASE_CUDA_RUN_CONTAINER} AS cuda
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.revision=${GIT_SHA}
 
-# libgomp1 for the CPU backend variants; curl for the compose healthcheck.
+# libgomp1 for the CPU backend variants. No curl: the compose healthcheck is a bash /dev/tcp probe.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
-    && apt-get install -y --no-install-recommends libgomp1 curl \
+    && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Some hosts only mount the driver here; the CDI path puts libcuda in the ld cache, so this is belt-and-braces (upstream's line).

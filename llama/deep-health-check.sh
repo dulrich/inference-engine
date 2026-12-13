@@ -19,8 +19,9 @@
 # HTTP 200 and an error body, and llama-swap answered /health with OK through a total outage —
 # so this script asserts on the response BODY, never a status code.
 #
-# Runs on the host, not in the container: the image has neither python3 nor jq, and its
-# exec-form CMD cannot express a pipeline. Requires: curl, jq.
+# Runs on the host, not in the container: the compose healthcheck is the frequent shallow probe
+# (a bash /dev/tcp status check); this is the slow cold-spawn/body check, and it needs host
+# tools (curl, jq) that the images deliberately do not carry. Requires: curl, jq.
 #
 # Usage:
 #   llama/deep-health-check.sh [--url http://127.0.0.1:4811] [--model bge-small]

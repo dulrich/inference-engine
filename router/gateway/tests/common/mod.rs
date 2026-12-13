@@ -475,3 +475,91 @@ pub fn fixture_state(raw: Value, env: config::Env) -> Arc<app::AppState> {
     let (settings, holder) = fixture(raw, env);
     app::state_with(settings, holder, telemetry::from_env(env)).unwrap()
 }
+
+pub mod fed;
+
+pub fn fast() -> peers::Timing {
+    peers::Timing {
+        poll_interval: std::time::Duration::from_millis(100),
+        poll_deadline: std::time::Duration::from_millis(300),
+        stale_after: std::time::Duration::from_millis(800),
+        preconnect_budget: std::time::Duration::from_secs(9),
+    }
+}
+
+pub async fn wait_for<F: std::future::Future<Output = bool>>(what: &str, mut f: impl FnMut() -> F) {
+    let t0 = std::time::Instant::now();
+    while !f().await {
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(8),
+            "timed out: {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+pub fn peer(name: &str, url: &str, out_env: &str, in_env: &str) -> Value {
+    json!({"name": name, "baseurl": url, "outboundKeyEnv": out_env, "inboundKeyEnv": in_env})
+}
+
+pub fn msg(model: &str) -> String {
+    json!({"model": model, "max_tokens": 5, "messages": []}).to_string()
+}
+
+/// Raw loopback upstream: every request gets `status`, `content_type` and `chunks`, each chunk
+/// its own TCP write, then a clean chunked end. Returns the address.
+pub async fn upstream(
+    status: u16,
+    content_type: &'static str,
+    chunks: Vec<Vec<u8>>,
+) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = l.accept().await.unwrap();
+            let chunks = chunks.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let (head_end, want) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        break (p + 4, len);
+                    }
+                };
+                while buf.len() < head_end + want {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let head = format!("HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ntransfer-encoding: chunked\r\n\r\n");
+                let _ = sock.write_all(head.as_bytes()).await;
+                for c in chunks {
+                    let _ = sock
+                        .write_all(format!("{:x}\r\n", c.len()).as_bytes())
+                        .await;
+                    let _ = sock.write_all(&c).await;
+                    let _ = sock.write_all(b"\r\n").await;
+                    let _ = sock.flush().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                }
+                let _ = sock.write_all(b"0\r\n\r\n").await;
+            });
+        }
+    });
+    addr
+}

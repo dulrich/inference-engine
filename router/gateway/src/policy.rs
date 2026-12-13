@@ -2,7 +2,8 @@
 //! `inference-console-serving-views` WP-1): model grouping, enablement, consumer labels, picker
 //! visibility and per-principal permission. A separate file the catalog never names, located only
 //! by `GATEWAY_POLICY_PATH`, reloaded with the catalog and utility files as one triple
-//! (`catalog::Holder`). This module parses and validates it; nothing here enforces it yet.
+//! (`catalog::Holder`). This module parses and validates it; the federation relay
+//! (`caller_allows`, `serve_label`) enforces it.
 //!
 //! Strict inside known sections (`deny_unknown_fields`), tolerant of unknown top-level sections
 //! (each one is a `policyWarnings` entry), so a later section never breaks a rollback between two

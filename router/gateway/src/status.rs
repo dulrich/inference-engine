@@ -240,10 +240,11 @@ fn enabled_in(
     }
 }
 
-/// The effective state of one of this node's targets: `disabled` → `stale` → (host reachable
-/// by definition here) → `exclusive-inference` → `runtime-unreachable` → `ready`; a hosted or
-/// unobserved target is `not-observed` and a chained one `delegated` (eligibility = enablement
-/// for both). An unloaded on-demand llama target is eligible. `host-unreachable` and
+/// The effective state of one of this node's targets: `disabled`, then `not-observed` (a hosted
+/// or unobserved target) or `delegated` (a chained one; eligibility = enablement for both), then
+/// `stale` → (host reachable by definition here) → `exclusive-inference` →
+/// `runtime-unreachable` → `ready`. An unloaded on-demand llama target is eligible.
+/// `host-unreachable` and
 /// `status-unsupported` are what a consumer of a *peer* view reports (`peer_reason`).
 pub fn effective(
     node: Option<&str>,

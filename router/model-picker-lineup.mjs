@@ -96,7 +96,8 @@ const LAUNCH_PROFILE_ENV = {
 // codex sidecar leg".
 const FAMILIES = [
   // Codex families (WP-2, plans/codex-leg-effort-and-auditor-unpinning.md): the six suffix ids per
-  // persona are tagged `["router"]` in gateway.config.json, so only the bare id is a picker row and
+  // persona carry only the `["router"]` consumer tag in the catalog and are not in the policy's
+  // `picker.cc`, so only the bare id is a picker row and
   // the harness's own effort control (`/model` effort, `--effort`, agent frontmatter `effort:`,
   // `modelSettings.effortLevel`) chooses the level. `defaultEffort` is what applies when the
   // request carries no effort at all — it still labels the bare row, and it still labels a

@@ -9,32 +9,11 @@ use common::*;
 use inference_router::peers::{PeerModel, Timing};
 use inference_router::utility::UtilityKind;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const KAB: &str = "serving-peer-a-to-b";
 const KBA: &str = "serving-peer-b-to-a";
 const LAPTOP: &str = "serving-laptop-peer-key";
-
-fn fast() -> Timing {
-    Timing {
-        poll_interval: Duration::from_millis(100),
-        poll_deadline: Duration::from_millis(300),
-        stale_after: Duration::from_millis(800),
-        preconnect_budget: Duration::from_secs(9),
-    }
-}
-
-async fn wait_for<F: std::future::Future<Output = bool>>(what: &str, mut f: impl FnMut() -> F) {
-    let t0 = Instant::now();
-    while !f().await {
-        assert!(t0.elapsed() < Duration::from_secs(8), "timed out: {what}");
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-}
-
-fn peer(name: &str, url: &str, out_env: &str, in_env: &str) -> Value {
-    json!({"name": name, "baseurl": url, "outboundKeyEnv": out_env, "inboundKeyEnv": in_env})
-}
 
 /// A tower-like node: its local llama provider, the hosted OAuth passthrough and a codex-like
 /// provider.
@@ -100,10 +79,6 @@ fn label_policy(extra: Value) -> Value {
 
 fn last_post(s: &Stub) -> Seen {
     s.posts().pop().expect("a POST")
-}
-
-fn msg(model: &str) -> String {
-    json!({"model": model, "max_tokens": 5, "messages": []}).to_string()
 }
 
 fn entry<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {

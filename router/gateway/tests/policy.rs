@@ -1,6 +1,7 @@
 //! The serving policy (`serving-policy-v1`, plan `inference-console-serving-views` WP-1): the
 //! shared fixtures, the triple reload, `/health`, `check-catalog`/`--check-config`, fleet mode,
-//! the ratchet and the rollback invariant. Behaviour runs on fixtures built here or in
+//! the ratchet and unknown top-level sections as warnings. Behaviour runs on fixtures built here
+//! or in
 //! `router/test/fixtures/serving-policy-v1/`; shipped files are asserted loadable, never their contents
 //! (root gate 6).
 

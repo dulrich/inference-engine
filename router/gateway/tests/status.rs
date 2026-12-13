@@ -469,6 +469,7 @@ fn generated() -> (Value, Value) {
         },
     ];
     let mut own = node.clone();
+    own["targets"] = json!([own["targets"][0].clone()]);
     own["ageMs"] = json!(4000);
     let fleet = status::fleet_document(serde_json::from_value(own).unwrap(), &peers, now);
     (node, fleet)

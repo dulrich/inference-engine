@@ -6,8 +6,9 @@
 //! - discovery is `GET <baseurl>/v1/models` (OpenAI list form) with `x-gateway-key: <outbound
 //!   key>`; the serving router answers a peer key with only what its node serves itself;
 //! - a relayed request carries [`HOP_HEADER`]; a router never relays a marked request onward;
-//! - a cap refusal is HTTP 503 with `error.code == "peer_cap"` ([`CAP_CODE`]), the only
-//!   response that sends a request on to the next peer.
+//! - a cap refusal is HTTP 503 with `error.code == "peer_cap"` ([`CAP_CODE`]), and a typed 503
+//!   `target_unavailable` likewise; those two are the only responses that send a request on to
+//!   the next peer.
 
 use crate::config::{Credential, EffortKwargs, Env, Kind, MaxOutputTokens, NativeEffort, Provider};
 use crate::env::trimmed as read_str;

@@ -156,6 +156,46 @@ impl Client {
             None => self.unscoped(),
         }
     }
+
+    /// The one client-scope decision, used by requests and the listing alike (scope only:
+    /// never runtime availability or a route-specific refusal).
+    pub fn in_scope(&self, r: ScopeRef<'_>) -> bool {
+        match r {
+            ScopeRef::Local { providers, id } => {
+                // A client has no caller OAuth: a passthrough target is never in its scope.
+                if providers
+                    .iter()
+                    .any(|p| p.credential == crate::config::Credential::CallerOauthPassthrough)
+                {
+                    return false;
+                }
+                if self.allow_ids.iter().flatten().any(|a| a == id.trim()) {
+                    return true;
+                }
+                if providers.is_empty() {
+                    return self.permits_id(id);
+                }
+                providers.iter().all(|p| self.permits_provider(&p.name))
+            }
+            ScopeRef::Remote { id, via } => {
+                self.permits_id(id) || via.is_some_and(|p| self.permits_provider(p))
+            }
+        }
+    }
+}
+
+/// A reference as client scope judges it. `Local`: served here by `providers` (empty = no
+/// local target, judged by the id). `Remote`: a peer or chain ref, judged by its id or the
+/// carrying chain provider `via` (the remote router enforces its own targets).
+pub enum ScopeRef<'a> {
+    Local {
+        providers: &'a [&'a crate::config::Provider],
+        id: &'a str,
+    },
+    Remote {
+        id: &'a str,
+        via: Option<&'a str>,
+    },
 }
 
 /// `clients[]`: unique names, a `keyEnv` no other client, local key or peer shares, known

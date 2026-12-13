@@ -94,6 +94,48 @@ impl Reason {
             Reason::StatusUnsupported => "status-unsupported",
         }
     }
+
+    const ALL: [Reason; 9] = [
+        Reason::Disabled,
+        Reason::Stale,
+        Reason::HostUnreachable,
+        Reason::ExclusiveInference,
+        Reason::RuntimeUnreachable,
+        Reason::Ready,
+        Reason::NotObserved,
+        Reason::Delegated,
+        Reason::StatusUnsupported,
+    ];
+}
+
+/// The reason a typed 503 `target_unavailable` named: one of ours, or a peer's text that is
+/// not one of this router's reasons (relayed as received). `Reason` itself stays the closed
+/// set the node view publishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Ours(Reason),
+    Other(String),
+}
+
+impl Cause {
+    /// The cause a 503 body's reason text names; `None` for an empty text.
+    pub fn from_text(text: &str) -> Option<Cause> {
+        if text.is_empty() {
+            return None;
+        }
+        Some(match Reason::ALL.into_iter().find(|r| r.name() == text) {
+            Some(r) => Cause::Ours(r),
+            None => Cause::Other(text.to_string()),
+        })
+    }
+
+    /// The wire text: our reason's name, or the peer's text unchanged.
+    pub fn name(&self) -> &str {
+        match self {
+            Cause::Ours(r) => r.name(),
+            Cause::Other(t) => t,
+        }
+    }
 }
 
 /// A target's effective state. `eligible: None` = Unknown.

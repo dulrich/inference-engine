@@ -4,13 +4,15 @@
 use crate::app::AppState;
 use crate::auth::Caller;
 use crate::catalog::{names, Catalog, Classified, Local};
-use crate::peers::{CAP_CODE, SCOPE_CODE};
+use crate::clients::ScopeRef;
+use crate::peers::SCOPE_CODE;
 use crate::policy::{Label, LOCAL_PRINCIPAL};
 use crate::relay::admit::Admitted;
 use crate::relay::reply::{json_response, refuse, typed_error};
 use crate::relay::tap::{relay_stream, Guard};
 use crate::relay::upstream::{
-    attempt, failure, into_upstream, prepare, relay_headers, send_once, UpstreamResponse,
+    attempt, classify_503, failure, into_upstream, prepare, relay_headers, send_once, Typed503,
+    UpstreamResponse,
 };
 use crate::relay::{fallthrough, relay_one, serve_local, Ask, Route, Served, Yielded};
 use crate::routing::{self, Attempt, Candidate, Leg, Target};
@@ -394,48 +396,70 @@ pub(crate) fn federate(
 }
 
 /// A named client's scope, on the send decision already taken: relayed to peers = every
-/// advertised id in scope; served here = no `caller-oauth-passthrough` provider among the local
-/// targets (a client has no caller OAuth) and every target provider in scope, or the requested
-/// id listed in `allowIds`. A local refusal with no target is checked by the requested id.
+/// advertised id in scope; an undeclared id with no peer = the requested id; else served here
+/// by the local targets' providers (`clients::Client::in_scope`).
 fn in_client_scope(
     client: &crate::clients::Client,
     requested: &str,
     cls: &Classified,
     decided: &Federated,
 ) -> bool {
-    use crate::config::Credential;
     match decided {
-        Federated::Peers(v) => return v.iter().all(|(_, id)| client.permits_id(id)),
+        Federated::Peers(v) => v
+            .iter()
+            .all(|(_, id)| client.in_scope(ScopeRef::Remote { id, via: None })),
         Federated::Unavailable(_) if !cls.declaration.declared() => {
-            return client.permits_id(requested)
+            client.in_scope(ScopeRef::Remote {
+                id: requested,
+                via: None,
+            })
         }
-        _ => {}
+        _ => client.in_scope(ScopeRef::Local {
+            providers: &local_providers(&cls.local),
+            id: requested,
+        }),
     }
-    let providers: Vec<&crate::config::Provider> = match &cls.local {
+}
+
+/// The providers a local result would send to (none for a local refusal).
+fn local_providers(local: &Local) -> Vec<&crate::config::Provider> {
+    match local {
         Local::Targets(t) | Local::CountTokens { targets: t, .. } => {
             t.iter().map(|t| t.provider.as_ref()).collect()
         }
         Local::Utility(c) | Local::Systemone(c) => vec![c.provider.as_ref()],
         Local::Refused(_) => Vec::new(),
+    }
+}
+
+/// A label ref's client-scope decision on `route`, the one both `serve_label` and the listing
+/// take: this node's ref by its local providers, a peer ref by its id, a chained ref by its id
+/// or the carrying chain provider. Never availability.
+pub(crate) fn ref_in_scope(
+    st: &AppState,
+    cat: &Catalog,
+    client: &crate::clients::Client,
+    route: Route,
+    r: &crate::policy::Ref,
+) -> bool {
+    let id = r.id.as_str();
+    if Some(r.node.as_str()) == st.settings.node_name.as_deref() {
+        let cls = cat.classify(route, id);
+        let providers = local_providers(&cls.local);
+        return client.in_scope(ScopeRef::Local {
+            providers: &providers,
+            id,
+        });
+    }
+    let via = if st.peers.configs.iter().any(|p| p.name == r.node) {
+        None
+    } else {
+        chain_for(st, &r.node, id)
     };
-    if providers
-        .iter()
-        .any(|p| p.credential == Credential::CallerOauthPassthrough)
-    {
-        return false;
-    }
-    if client
-        .allow_ids
-        .iter()
-        .flatten()
-        .any(|a| a == requested.trim())
-    {
-        return true;
-    }
-    if providers.is_empty() {
-        return client.permits_id(requested);
-    }
-    providers.iter().all(|p| client.permits_provider(&p.name))
+    client.in_scope(ScopeRef::Remote {
+        id,
+        via: via.as_deref().map(|p| p.name.as_str()),
+    })
 }
 
 /// The peer relay: peers in order, the next one only on a failure before a connection was
@@ -518,29 +542,27 @@ pub(crate) async fn relay_peer(
         if resp.status() == StatusCode::SERVICE_UNAVAILABLE {
             let (status, headers) = (resp.status(), relay_headers(resp.headers()));
             let raw = resp.bytes().await.unwrap_or_default();
-            let v = serde_json::from_slice::<Value>(&raw).ok();
-            let code = v.as_ref().map(|v| v["error"]["code"].clone());
-            if code.as_ref().is_some_and(|c| c == CAP_CODE) {
-                let msg = format!(
-                    "Peer {} refused: its peer concurrency cap is reached.",
-                    p.name
-                );
-                attempts.push(attempt(&p, "peer_cap", 503, msg));
-                continue;
+            match classify_503(&raw) {
+                Typed503::Cap => {
+                    let msg = format!(
+                        "Peer {} refused: its peer concurrency cap is reached.",
+                        p.name
+                    );
+                    attempts.push(attempt(&p, "peer_cap", 503, msg));
+                    continue;
+                }
+                Typed503::Unavailable(reason) => {
+                    // The peer enforces its own targets: a fall-through to the next candidate.
+                    let msg = format!("Peer {} answered {UNAVAILABLE_CODE} ({reason}).", p.name);
+                    attempts.push(attempt(&p, "peer_unavailable", 503, msg));
+                    last_unavailable = Some((status, headers, raw, reason));
+                    continue;
+                }
+                Typed503::Other => {
+                    let up = UpstreamResponse::from_bytes(status, headers, raw);
+                    return Ok(relay_stream(st, route, up, guard, None, None));
+                }
             }
-            if let Some(reason) = crate::relay::unavailable_reason(&raw) {
-                // The peer enforces its own targets: a fall-through to the next candidate.
-                let msg = format!("Peer {} answered target_unavailable ({reason}).", p.name);
-                attempts.push(attempt(&p, "peer_unavailable", 503, msg));
-                last_unavailable = Some((status, headers, raw, reason));
-                continue;
-            }
-            let up = UpstreamResponse {
-                status,
-                headers,
-                body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
-            };
-            return Ok(relay_stream(st, route, up, guard, None, None));
         }
         return Ok(relay_stream(
             st,
@@ -552,15 +574,11 @@ pub(crate) async fn relay_peer(
         ));
     }
     if ask.yield_ok {
-        let reason = last_unavailable.map(|(.., r)| r).filter(|r| !r.is_empty());
+        let reason = last_unavailable.and_then(|(.., r)| status::Cause::from_text(&r));
         return Err(Yielded { guard, reason });
     }
     if let Some((status, headers, raw, _)) = last_unavailable {
-        let up = UpstreamResponse {
-            status,
-            headers,
-            body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
-        };
+        let up = UpstreamResponse::from_bytes(status, headers, raw);
         return Ok(relay_stream(st, route, up, guard, None, None));
     }
     let (status, payload) = routing::envelope(&targets, &attempts);
@@ -621,11 +639,6 @@ fn chain_for(st: &AppState, node: &str, id: &str) -> Option<Arc<crate::config::P
         .cloned()
 }
 
-/// A named client's ceiling on a non-local ref: the id's scope, or the carrying provider's.
-fn ceiling_admits(client: &crate::clients::Client, id: &str, via: Option<&str>) -> bool {
-    client.permits_id(id) || via.is_some_and(|p| client.permits_provider(p))
-}
-
 /// Serve a label request: a tombstone is the typed 404; the principal's `allow` row must admit
 /// the label; then the ordered refs (this node → the local target, a configured peer → that
 /// peer, a chained destination node → that chained provider, the remote router enforcing; any
@@ -680,7 +693,12 @@ pub(crate) async fn serve_label(
             }
             steps.push(Step::Local(cls.local));
         } else if let Some(i) = st.peers.configs.iter().position(|p| p.name == r.node) {
-            if client.is_some_and(|c| !ceiling_admits(c, &r.id, None)) {
+            if client.is_some_and(|c| {
+                !c.in_scope(ScopeRef::Remote {
+                    id: &r.id,
+                    via: None,
+                })
+            }) {
                 out_of_ceiling = true;
                 continue;
             }
@@ -694,7 +712,11 @@ pub(crate) async fn serve_label(
             }
             steps.push(Step::Peer(i, r.id.clone()));
         } else if let Some(p) = chain_for(st, &r.node, &r.id) {
-            if client.is_some_and(|c| !ceiling_admits(c, &r.id, Some(&p.name))) {
+            let via = ScopeRef::Remote {
+                id: &r.id,
+                via: Some(&p.name),
+            };
+            if client.is_some_and(|c| !c.in_scope(via)) {
                 out_of_ceiling = true;
                 continue;
             }
@@ -766,7 +788,7 @@ pub(crate) async fn serve_label(
             Ok(r) => return r,
             Err(y) => {
                 guard = y.guard;
-                reason = y.reason.or(reason);
+                reason = y.reason.map(|c| c.name().to_string()).or(reason);
             }
         }
     }

@@ -8,6 +8,7 @@ use crate::catalog::Local;
 use crate::federation::{federate, relay_peer, unavailable, Federated};
 use crate::local_leg;
 use crate::routing::{self, Attempt, Candidate, Ingress, Target};
+use crate::status::{Cause, Reason};
 use crate::telemetry::OutcomeKind;
 use crate::utility::UtilityKind;
 use axum::body::Body;
@@ -31,8 +32,8 @@ use admit::{admit, hold, Admitted};
 use reply::{details, error_body, json_response, overflow_reply, refuse, typed_error};
 use tap::{relay_stream, start, Guard};
 use upstream::{
-    attempt, buffered, into_upstream, is_event_stream, prepare, send, Prepared,
-    NO_CALLER_CRED_STAGE,
+    attempt, buffered, classify_503, into_upstream, is_event_stream, prepare, send, Prepared,
+    Typed503, CONNECT_STAGE, NO_CALLER_CRED_STAGE, RESPONSE_STAGE,
 };
 pub use upstream::{UpstreamFailure, UpstreamResponse};
 
@@ -95,7 +96,7 @@ pub(crate) struct Ask<'a> {
 /// typed 503 named, if one did.
 pub(crate) struct Yielded {
     pub guard: Guard,
-    pub reason: Option<String>,
+    pub reason: Option<Cause>,
 }
 
 pub(crate) type Served = Result<Response, Yielded>;
@@ -103,20 +104,8 @@ pub(crate) type Served = Result<Response, Yielded>;
 /// A yielded leg with nothing left to try: the typed 503 with its reason.
 pub(crate) fn settle(s: Served, requested: &str) -> Response {
     s.unwrap_or_else(|mut y| {
-        let reason = y.reason.unwrap_or_else(|| "runtime-unreachable".into());
-        unavailable(&mut y.guard, requested, &reason)
-    })
-}
-
-/// `reason` of a typed 503 `target_unavailable` body, `Some("")` when the code matches without
-/// a reason; `None` for any other body.
-pub(crate) fn unavailable_reason(raw: &[u8]) -> Option<String> {
-    let v: Value = serde_json::from_slice(raw).ok()?;
-    (v["error"]["code"] == "target_unavailable").then(|| {
-        v["error"]["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
+        let reason = y.reason.unwrap_or(Cause::Ours(Reason::RuntimeUnreachable));
+        unavailable(&mut y.guard, requested, reason.name())
     })
 }
 
@@ -162,17 +151,13 @@ pub(crate) async fn relay_one(
         Ok(resp) if ask.yield_ok && resp.status().as_u16() == 503 => {
             let (status, headers) = (resp.status(), upstream::relay_headers(resp.headers()));
             let raw = resp.bytes().await.unwrap_or_default();
-            if let Some(reason) = unavailable_reason(&raw) {
+            if let Typed503::Unavailable(text) = classify_503(&raw) {
                 return Err(Yielded {
                     guard,
-                    reason: Some(reason).filter(|r| !r.is_empty()),
+                    reason: Cause::from_text(&text),
                 });
             }
-            let up = UpstreamResponse {
-                status,
-                headers,
-                body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
-            };
+            let up = UpstreamResponse::from_bytes(status, headers, raw);
             Ok(relay_stream(
                 st,
                 route,
@@ -190,7 +175,7 @@ pub(crate) async fn relay_one(
             prepared.local.as_ref(),
             None,
         )),
-        Err((_, "upstream_connect", _)) if ask.yield_ok => Err(Yielded {
+        Err((_, stage, _)) if ask.yield_ok && stage == CONNECT_STAGE => Err(Yielded {
             guard,
             reason: None,
         }),
@@ -366,7 +351,6 @@ pub(crate) async fn fallthrough(
     let ingress = route.ingress();
     let mut attempts: Vec<Attempt> = Vec::new();
     let mut upstream_called = false;
-    let mut responded = false;
     for (i, t) in targets.iter().enumerate() {
         let last = i + 1 == targets.len();
         let planned = match &t.plan {
@@ -388,7 +372,6 @@ pub(crate) async fn fallthrough(
                 continue;
             }
         };
-        responded = true;
         let local_messages = prepared
             .local
             .as_ref()
@@ -400,7 +383,7 @@ pub(crate) async fn fallthrough(
                 Ok(r) => r,
                 Err(e) => {
                     let message = format!("Upstream body could not be read: {e}");
-                    attempts.push(attempt(&c.provider, "upstream_response", 502, message));
+                    attempts.push(attempt(&c.provider, RESPONSE_STAGE, 502, message));
                     continue;
                 }
             };
@@ -442,7 +425,7 @@ pub(crate) async fn fallthrough(
                 let message = format!("Upstream error body could not be read: {e}");
                 attempts.push(attempt(
                     &c.provider,
-                    "upstream_response",
+                    RESPONSE_STAGE,
                     status.as_u16(),
                     message,
                 ));
@@ -457,10 +440,10 @@ pub(crate) async fn fallthrough(
             }
         }
         if last && ask.yield_ok && status.as_u16() == 503 {
-            if let Some(reason) = unavailable_reason(&raw) {
+            if let Typed503::Unavailable(text) = classify_503(&raw) {
                 return Err(Yielded {
                     guard,
-                    reason: Some(reason).filter(|r| !r.is_empty()),
+                    reason: Cause::from_text(&text),
                 });
             }
         }
@@ -471,10 +454,7 @@ pub(crate) async fn fallthrough(
             guard.finish(
                 OutcomeKind::UpstreamError,
                 status.as_u16(),
-                Some((
-                    "upstream_response".into(),
-                    "Upstream request failed.".into(),
-                )),
+                Some((RESPONSE_STAGE.into(), "Upstream request failed.".into())),
             );
             let mut r = Response::new(Body::from(raw));
             *r.status_mut() = status;
@@ -485,13 +465,18 @@ pub(crate) async fn fallthrough(
         }
         attempts.push(Attempt {
             provider: c.provider.clone(),
-            stage: "upstream_response",
+            stage: RESPONSE_STAGE,
             message: "Upstream request failed.".into(),
             status: Some(status.as_u16()),
             details: Some(details(&raw)),
         });
     }
-    if ask.yield_ok && !responded && attempts.iter().any(|a| a.stage == "upstream_connect") {
+    // Yield only when no target answered at all (every answer either returned or was recorded
+    // at `RESPONSE_STAGE`) and one failed before connecting.
+    if ask.yield_ok
+        && attempts.iter().all(|a| a.stage != RESPONSE_STAGE)
+        && attempts.iter().any(|a| a.stage == CONNECT_STAGE)
+    {
         return Err(Yielded {
             guard,
             reason: None,

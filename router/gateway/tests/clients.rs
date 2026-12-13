@@ -332,3 +332,47 @@ fn config_validation_split() {
     assert!(config::check_file(p.to_str().unwrap()).is_err());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Listing and request reach one scope decision per label ref (MO-1): a local ref on a
+/// caller-OAuth passthrough provider is out of every client's scope on both sides, a peer ref
+/// is judged by its id on both sides.
+#[tokio::test]
+async fn a_label_is_listed_exactly_when_its_refs_are_in_the_client_scope() {
+    let s = stub().await;
+    let mut spec = Spec::new(node_config(&s.url()), catalog())
+        .env("K_OWUI", OWUI)
+        .env("K_LOOP", LOOP)
+        .env("K_OPEN", OPEN)
+        .env("P_OUT", "peer-key-out")
+        .env("P_IN", PEER_IN);
+    spec.policy = Some(
+        json!({"schema": "serving-policy-v1",
+        "models": {"c-g": {"host-c": ["anthropic/claude-x"]}, "q-g": {"p": ["claude-local/pq"]}},
+        "labels": {
+            "claude-l": {"name": "Claude", "group": "c-g", "effort": null,
+                         "targets": [{"node": "host-c", "id": "anthropic/claude-x"}]},
+            "pq-l": {"name": "PQ", "group": "q-g", "effort": null,
+                     "targets": [{"node": "p", "id": "claude-local/pq"}]}
+        }})
+        .to_string(),
+    );
+    let n = start(spec).await;
+    let (_, list) = models_with(&reqwest::Client::new(), &n.url, OPEN).await;
+    let listed = ids(&list);
+    let h = [("x-gateway-key", OPEN)];
+    let body = r#"{"model":"claude-l","max_tokens":5,"messages":[]}"#;
+    let (st, v) = send(&n.url, &h, body).await;
+    assert_eq!(
+        (st, &v["error"]["code"]),
+        (403, &json!("client_scope")),
+        "{v}"
+    );
+    assert!(!listed.contains(&"claude-l".to_string()), "{listed:?}");
+    // The peer ref is in scope (the peer enforces its own targets): listed, and the request
+    // passes the scope check (it then fails on the peer, never as client_scope).
+    assert!(listed.contains(&"pq-l".to_string()), "{listed:?}");
+    let body = r#"{"model":"pq-l","max_tokens":5,"messages":[]}"#;
+    let (st, v) = send(&n.url, &h, body).await;
+    assert_ne!(v["error"]["code"], "client_scope", "{st} {v}");
+    assert!(s.posts().iter().all(|p| !p.path.starts_with("/anthropic")));
+}

@@ -31,6 +31,46 @@ pub struct UpstreamResponse {
     pub body: ByteStream,
 }
 
+impl UpstreamResponse {
+    /// A response already read whole, relayed as one chunk.
+    pub(crate) fn from_bytes(status: StatusCode, headers: HeaderMap, raw: Bytes) -> Self {
+        UpstreamResponse {
+            status,
+            headers,
+            body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
+        }
+    }
+}
+
+/// The stage of a failure before a connection was established (the yieldable failure).
+pub(crate) const CONNECT_STAGE: &str = "upstream_connect";
+/// The stage of a failure after the upstream answered (its body unreadable or an error status).
+pub(crate) const RESPONSE_STAGE: &str = "upstream_response";
+
+/// What a 503 body says, for the relay loops: a peer's concurrency-cap refusal, a typed
+/// `target_unavailable` (with its reason text, empty when absent), or anything else (relayed).
+pub(crate) enum Typed503 {
+    Cap,
+    Unavailable(String),
+    Other,
+}
+
+/// The one 503 classifier `relay_one`, `fallthrough` and `relay_peer` share.
+pub(crate) fn classify_503(raw: &[u8]) -> Typed503 {
+    let Ok(v) = serde_json::from_slice::<Value>(raw) else {
+        return Typed503::Other;
+    };
+    let code = &v["error"]["code"];
+    if code == crate::peers::CAP_CODE {
+        Typed503::Cap
+    } else if code == crate::federation::UNAVAILABLE_CODE {
+        let reason = v["error"]["reason"].as_str().unwrap_or_default();
+        Typed503::Unavailable(reason.to_string())
+    } else {
+        Typed503::Other
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct UpstreamFailure {
     pub timeout: bool,
@@ -43,7 +83,7 @@ impl UpstreamFailure {
         if self.timeout {
             (OutcomeKind::Timeout, "upstream_timeout")
         } else {
-            (OutcomeKind::UpstreamError, "upstream_connect")
+            (OutcomeKind::UpstreamError, CONNECT_STAGE)
         }
     }
 }

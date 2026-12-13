@@ -1,10 +1,11 @@
 //! `/v1/models` (with the peer merge) and `/health`.
 
 use crate::auth::Caller;
+use crate::clients::ScopeRef;
 use crate::relay::admit::authenticate;
 use crate::relay::reply::json_response;
 use crate::relay::upstream::hdr;
-use crate::relay::{Source, St};
+use crate::relay::{Route, Source, St};
 use crate::utility::UtilityKind;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -85,13 +86,14 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         Caller::Client(i) => Some(&st.settings.clients[i]),
         _ => None,
     };
-    let passthrough = |p: &crate::config::Provider| {
-        p.credential == crate::config::Credential::CallerOauthPassthrough
-    };
     // The serving policy's `allow` row narrows a local or client caller's list (never a peer's).
     let allowed = |id: &str| peer_view || crate::federation::caller_allows(&st, &cat, caller, id);
     let hidden = |p: &crate::config::Provider, id: &str| {
-        client.is_some_and(|c| passthrough(p) || !c.permits_id(id)) || !allowed(id)
+        let local = ScopeRef::Local {
+            providers: &[p],
+            id,
+        };
+        client.is_some_and(|c| !c.in_scope(local)) || !allowed(id)
     };
     let node = st.settings.node_name.clone();
     let mut list: Vec<ListEntry> = Vec::new();
@@ -143,7 +145,11 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         for (i, models) in st.peers.advertised() {
             let name = st.peers.configs[i].name.clone();
             for m in models {
-                if client.is_some_and(|c| !c.permits_id(&m.id)) || !allowed(&m.id) {
+                let remote = ScopeRef::Remote {
+                    id: &m.id,
+                    via: None,
+                };
+                if client.is_some_and(|c| !c.in_scope(remote)) || !allowed(&m.id) {
                     continue;
                 }
                 let kind = m.kind;
@@ -180,13 +186,24 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
             if !allowed(id) || list.iter().any(|e| &e.id == id) {
                 continue;
             }
-            if client.is_some_and(|c| !l.targets.iter().any(|r| ref_in_ceiling(&cat, c, &r.id))) {
-                continue;
-            }
             let kind = l
                 .targets
                 .iter()
                 .find_map(|r| cat.utility.lookup(&r.id).map(|(_, e)| e.kind));
+            // The route the label is served on: the request's scope decision per ref.
+            let route = match kind {
+                Some(UtilityKind::Embedding) => Route::Embeddings,
+                Some(UtilityKind::Rerank) => Route::Rerank,
+                None => Route::Messages,
+            };
+            let in_scope = |c| {
+                l.targets
+                    .iter()
+                    .any(|r| crate::federation::ref_in_scope(&st, &cat, c, route, r))
+            };
+            if client.is_some_and(|c| !in_scope(c)) {
+                continue;
+            }
             list.push(ListEntry {
                 id: id.clone(),
                 display: l.name.clone(),
@@ -210,24 +227,6 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         json!({"object": "list", "data": list.iter().map(|e| e.extra(json!({"id": e.id, "object": "model", "created": 0, "owned_by": e.owner}))).collect::<Vec<_>>()})
     };
     json_response(200, &body)
-}
-
-/// A label ref's id is in a client's ceiling: its own scope, or a declaring local provider's
-/// (never a caller-OAuth passthrough provider).
-fn ref_in_ceiling(cat: &crate::catalog::Catalog, c: &crate::clients::Client, id: &str) -> bool {
-    use crate::config::Credential;
-    c.permits_id(id)
-        || cat.providers.iter().any(|p| {
-            p.credential != Credential::CallerOauthPassthrough
-                && p.models
-                    .iter()
-                    .any(|m| crate::catalog::names(&p.name, m, id))
-                && c.permits_provider(&p.name)
-        })
-        || cat
-            .utility
-            .lookup(id)
-            .is_some_and(|(p, _)| c.permits_provider(&p.name))
 }
 
 /// Unauthenticated liveness, plus the live catalog revision, the last reload rejection, and

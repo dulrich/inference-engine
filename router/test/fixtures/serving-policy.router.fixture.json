@@ -1,0 +1,21 @@
+{
+  "schema": "serving-policy-v1",
+  "picker": {
+    "cc": [
+      "or-anthropic/z-ai/glm-5.3-flash",
+      "codex-a/gpt-5.6-luna",
+      "codex-a/gpt-6-astra-high",
+      "codex-a/gpt-6.2-sol",
+      "codex-a/gpt-6.2-astra",
+      "codex-a/gpt-6.1-terra",
+      "codex-b/gpt-5.6-sol",
+      "codex-b/gpt-6.2-sol",
+      "codex-b/gpt-6.2-astra",
+      "codex-b/gpt-6.1-terra",
+      "codex-b/gpt-6-luna"
+    ],
+    "openwebui": [
+      "claude-local/nemotron-4b"
+    ]
+  }
+}

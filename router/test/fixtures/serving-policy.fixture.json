@@ -1,0 +1,22 @@
+{
+  "schema": "serving-policy-v1",
+  "picker": {
+    "cc": [
+      "claude-local/qwen38-27b-iq3s",
+      "claude-local/qwen38-27b-iq3s-off",
+      "claude-local/qwen38-27b-iq3s-low",
+      "claude-local/qwen38-27b-iq3s-medium",
+      "claude-local/qwen38-27b-iq3s-high",
+      "claude-local/some-future-model-9b",
+      "or-anthropic/z-ai/glm-5.3",
+      "codex-a/gpt-5.6-luna",
+      "codex-a/gpt-6-astra-low",
+      "codex-b/gpt-5.6-sol",
+      "codex-b/gpt-5.6-luna-high"
+    ],
+    "openwebui": [
+      "claude-local/qwen38-27b-iq3s",
+      "claude-local/nemotron-4b"
+    ]
+  }
+}

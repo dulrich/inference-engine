@@ -25,6 +25,7 @@ from sync_test_helpers import (
     _metadata,
     _node_files,
     _policy,
+    _serving_policy,
     _write_json_once,
 )
 
@@ -171,8 +172,25 @@ class JoinClassificationTest(unittest.TestCase):
         self.assertIn("utility", by_id[BGE_M3])
         self.assertNotIn("meta", by_id[BGE_M3], "a utility id is not joined")
         self.assertEqual(joined.visibility[BGE_M3]["consumers"], [])
-        self.assertEqual(joined.visibility[LFM3]["consumers"], ["router", "openwebui"])
-        self.assertEqual(joined.visibility[CODER]["consumers"], ["cc"])
+        # Visibility is the serving policy's `picker.openwebui` (WP-4), never the raw catalog tags.
+        self.assertEqual(joined.visibility[LFM3]["consumers"], ["openwebui"])
+        self.assertEqual(joined.visibility[CODER]["consumers"], [])
+
+    def test_the_serving_policy_not_the_catalog_tag_decides_activity(self):
+        tower, host-c = _production_nodes()
+        root = _decl_tree(self, tower, host-c, serving_policy=_serving_policy([PREFIX + "qwen4-35b-a3b-iq2xxs-kvq8"]))
+        decls = sync.sources.load_declarations(root)
+        joined = sync.sources.join([LFM3, QWEN4], decls)
+        self.assertEqual(joined.visibility[LFM3]["consumers"], [], "a catalog `openwebui` tag alone is not activity")
+        self.assertEqual(joined.visibility[QWEN4]["consumers"], ["openwebui"])
+
+    def test_a_missing_or_malformed_serving_policy_fails_closed(self):
+        tower, host-c = _production_nodes()
+        for policy in (False, "{not json", {"schema": "serving-policy-v0"}, {"schema": "serving-policy-v1", "picker": {"openwebui": "x"}}):
+            with self.subTest(policy=policy):
+                root = _decl_tree(self, tower, host-c, serving_policy=policy)
+                with self.assertRaises(sync.SyncError):
+                    sync.sources.load_declarations(root)
 
     def test_an_id_declared_by_both_catalogs_fails(self):
         tower, host-c = _production_nodes()

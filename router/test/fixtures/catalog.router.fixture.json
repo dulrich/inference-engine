@@ -62,9 +62,7 @@
         {
           "id": "nemotron-4b",
           "modelKey": "nemotron-3-nano-4B-UD-Q4_K_XL",
-          "consumers": [
-            "openwebui"
-          ],
+          "consumers": [],
           "effortKwargs": {
             "disabled": {
               "enable_thinking": false
@@ -119,9 +117,7 @@
       "models": [
         {
           "id": "z-ai/glm-5.3-flash",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "qwen/qwen3.8-flash",
@@ -143,9 +139,7 @@
       "models": [
         {
           "id": "gpt-5.6-luna",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-5.6-luna-medium",
@@ -187,9 +181,7 @@
         },
         {
           "id": "gpt-6-astra-high",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6-sol",
@@ -209,9 +201,7 @@
         },
         {
           "id": "gpt-6.2-sol",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6.2-sol-low",
@@ -227,9 +217,7 @@
         },
         {
           "id": "gpt-6.2-astra",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6.2-astra-medium",
@@ -261,9 +249,7 @@
         },
         {
           "id": "gpt-6.1-terra",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6.1-terra-medium",
@@ -315,10 +301,7 @@
         },
         {
           "id": "gpt-5.6-sol",
-          "consumers": [
-            "cc",
-            "openwebui"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-5.6-sol-low",
@@ -366,9 +349,7 @@
         },
         {
           "id": "gpt-6.2-sol",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6.2-sol-low",
@@ -384,9 +365,7 @@
         },
         {
           "id": "gpt-6.2-astra",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6.2-astra-medium",
@@ -418,9 +397,7 @@
         },
         {
           "id": "gpt-6.1-terra",
-          "consumers": [
-            "cc"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6.1-terra-medium",
@@ -436,10 +413,7 @@
         },
         {
           "id": "gpt-6-luna",
-          "consumers": [
-            "cc",
-            "openwebui"
-          ]
+          "consumers": []
         },
         {
           "id": "gpt-6-luna-medium",
@@ -467,9 +441,7 @@
       "consumers": []
     },
     "Ling-3.0-tiny-UD-Q4_K_XL": {
-      "consumers": [
-        "openwebui"
-      ]
+      "consumers": []
     },
     "Ling-3.0-tiny-UD-Q6_K_XL": {
       "consumers": []
@@ -478,24 +450,16 @@
       "consumers": []
     },
     "MiniCPM5-2B-Q6_K-c32k-f16": {
-      "consumers": [
-        "openwebui"
-      ]
+      "consumers": []
     },
     "MiniCPM5-2B-Q6_K-c64k-q8_0": {
-      "consumers": [
-        "openwebui"
-      ]
+      "consumers": []
     },
     "MiniCPM5-2B-Q6_K-c128k-q4_0": {
-      "consumers": [
-        "openwebui"
-      ]
+      "consumers": []
     },
     "gemma-4-12B-it-qat-UD-Q4_K_XL": {
-      "consumers": [
-        "openwebui"
-      ]
+      "consumers": []
     },
     "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL": {
       "consumers": []

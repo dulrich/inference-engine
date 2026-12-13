@@ -72,6 +72,36 @@ def default_catalog_path() -> Path:
     return REPO_ROOT / "router" / "catalog" / "catalog.json"
 
 
+# The serving policy (`router/catalog/serving-policy.json`, `serving-policy-v1`, plan
+# `inference-console-serving-views` WP-4) carries the Open WebUI visibility since the catalog's
+# `cc`/`openwebui` tags migrated out: `picker.openwebui` lists the raw `claude-local/<id>` router ids
+# whose rows this sync drives active. One fleet-wide file, located under the repo root the catalogs
+# are read from. Labels are Claude Code only and never appear there.
+SERVING_POLICY_SCHEMA = "serving-policy-v1"
+SERVING_POLICY_REL = Path("router") / "catalog" / "serving-policy.json"
+
+
+def load_openwebui_picker(path: Path) -> List[str]:
+    """`picker.openwebui` of a `serving-policy-v1` file. Fail-closed: a missing, unparseable or
+    wrong-schema file, or a `picker.openwebui` that is not a list of strings, raises `SyncError`
+    (an empty-by-accident list would deactivate every row). An absent section means `[]`."""
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SyncError(f"cannot read serving policy {path}: {exc}") from exc
+    except ValueError as exc:
+        raise SyncError(f"serving policy {path} is not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict) or parsed.get("schema") != SERVING_POLICY_SCHEMA:
+        raise SyncError(f"serving policy {path} is not a {SERVING_POLICY_SCHEMA!r} object")
+    picker = parsed.get("picker", {})
+    if not isinstance(picker, dict):
+        raise SyncError(f"serving policy {path}: `picker` is not a mapping")
+    ids = picker.get("openwebui", [])
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise SyncError(f"serving policy {path}: `picker.openwebui` is not a list of strings")
+    return list(ids)
+
+
 def default_policy_path() -> Path:
     """`<repo>/scripts/openwebui-policy.json`, resolved from THIS FILE, never from the cwd."""
     return SCRIPTS_DIR / "openwebui-policy.json"
@@ -112,6 +142,8 @@ def _catalog_entries(catalog: Dict[str, Any], provider: str) -> List[Dict[str, A
 def _checked_consumers(path: Path, model_key: str, consumers: Any) -> List[str]:
     if not isinstance(consumers, list):
         raise SyncError(f"model catalog {path}: {model_key!r} has no `consumers` list")
+    # The gateway-only `router` tag is catalog vocabulary, not a llama-key visibility consumer.
+    consumers = [c for c in consumers if c != "router"]
     unknown = [c for c in consumers if c not in CONSUMER_VOCABULARY]
     if unknown:
         raise SyncError(

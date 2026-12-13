@@ -1,21 +1,27 @@
 #!/usr/bin/env bun
-// Generate Claude Code `modelPicker.options` rows from the router's model catalog.
+// Generate Claude Code `modelPicker.options` rows from the router's model catalog and the serving
+// policy.
 //
-// The catalog (`router/catalog/catalog.json`, schema `model-catalog-v1`) is the single source of
-// truth for the id list and for visibility: there is no hand-maintained list here, only the
-// family/label table below. Every `<provider>/<model>` id in the catalog becomes one picker row,
-// except the hosted `anthropic` provider (its ids duplicate Claude Code's built-in rows, and the
-// bare id is what Claude Code sends anyway) and any id Claude Code is not a declared consumer of.
-// Provider order is the static `gateway.config.json`'s (the gateway's routing order).
-// `replaceBuiltInOptions` is never written, so the built-in subscription rows stay first.
+// The catalog (`router/catalog/catalog.json`, schema `model-catalog-v1`) is the source of truth for
+// the id list; the serving policy (`router/catalog/serving-policy.json`, schema `serving-policy-v1`)
+// is the source of truth for visibility: there is no hand-maintained list here, only the
+// family/label table below. A catalog id `<provider>/<model>` becomes one picker row exactly when
+// the policy's `picker.cc` lists that `<provider>/<model>` string, except the hosted `anthropic`
+// provider (its ids duplicate Claude Code's built-in rows, and the bare id is what Claude Code sends
+// anyway). Raw rows keep the static `gateway.config.json` provider order (the gateway's routing
+// order) and catalog order; then each live consumer label `picker.cc` lists becomes one row, in
+// `picker.cc` order, titled by the label's `name` (the label pins its effort; the description names
+// the resolved target and the effort). `replaceBuiltInOptions` is never written, so the built-in
+// subscription rows stay first.
 //
-// VISIBILITY (plans/serving-control-redesign.md WP-3): every catalog entry may carry `consumers`.
-// On `claude-local` it is REQUIRED (each entry carries the `llama/config.yaml` `modelKey` the
-// serving dispatcher writes it by), and absent there is drift, not "every consumer". On every
-// other provider an absent `consumers` means every consumer (see CLAUDE_CODE_CONSUMER below).
+// VISIBILITY (plans/inference-console-serving-views.md WP-4): the catalog's `consumers` lists no
+// longer carry `cc`/`openwebui` (only the gateway-only `router` tag, or `[]`); `--check` reports a
+// catalog entry that still carries one, a `picker.cc` entry naming no catalog id or live label, and
+// a `picker.openwebui` entry that is not a raw `claude-local/<id>`. A `claude-local` entry still
+// must carry `consumers` + `modelKey` (the serving dispatcher and `check:recipes` key off them).
 //
 // Usage:
-//   model-picker-lineup.mjs [--config <path>] [--catalog <path>] [--home <dir>]
+//   model-picker-lineup.mjs [--config <path>] [--catalog <path>] [--policy <path>] [--home <dir>]
 //                           [--env-file <path>]   (default: the environment via
 //                                                  `fleet-env run model-picker`)
 //                           [--check | --write [--launch-profile] [--canonicalize]]
@@ -32,18 +38,16 @@ import { fleetEnvReexec } from "./fleet-env.mjs";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CONFIG = path.join(SCRIPT_DIR, "gateway.config.json");
 const DEFAULT_CATALOG = path.join(SCRIPT_DIR, "catalog", "catalog.json");
+const DEFAULT_POLICY = path.join(SCRIPT_DIR, "catalog", "serving-policy.json");
+const POLICY_SCHEMA = "serving-policy-v1";
 const GATEWAY_KEY_VAR = "INFERENCE_ROUTER_GATEWAY_KEY";
 const ROUTER_URL = "http://127.0.0.1:4813";
 
 // Providers whose ids never become picker rows.
 const EXCLUDED_PROVIDERS = new Set(["anthropic"]);
-// Consumer tagging (plans/local-leg-claude-code-serving-fit.md WP-2; moved onto catalog entries in
-// plans/serving-control-redesign.md WP-2/WP-3). `consumers` is an optional per-entry list in the
-// catalog. ABSENT MEANS EVERY CONSUMER on every provider except `claude-local` (DECLARED_PROVIDER),
-// so the annotation stays additive. A row is emitted only when the id is untagged or carries this
-// tag. Motivation: the OpenRouter legs and the codex effort-suffix ids are other consumers'
-// routes, not Claude Code's, and every one of them used to land in the `/model` picker.
-const CLAUDE_CODE_CONSUMER = "cc";
+// Picker consumers whose tags moved from catalog `consumers` to the policy's `picker` (WP-4). A
+// catalog entry carrying one is drift: the policy is the only visibility declaration.
+const MOVED_CONSUMERS = ["cc", "openwebui"];
 // Provider name -> the word used as the "leg" in a label.
 const LEG_NAMES = { "claude-local": "local" };
 // The one provider whose entries must declare `consumers` (and a `modelKey`): the serving
@@ -148,6 +152,7 @@ function parseArgs(argv) {
   const opts = {
     config: DEFAULT_CONFIG,
     catalog: DEFAULT_CATALOG,
+    policy: DEFAULT_POLICY,
     home: os.homedir(),
     envFile: null, // null = default source (see gatewayKeySource)
     mode: "print",
@@ -165,6 +170,7 @@ function parseArgs(argv) {
     };
     if (arg === "--config") opts.config = value();
     else if (arg === "--catalog") opts.catalog = value();
+    else if (arg === "--policy") opts.policy = value();
     else if (arg === "--home") opts.home = value();
     else if (arg === "--env-file") opts.envFile = value();
     else if (arg === "--check") opts.mode = "check";
@@ -174,7 +180,7 @@ function parseArgs(argv) {
     else if (arg === "--quiet") opts.quiet = true;
     else if (arg === "--help" || arg === "-h") {
       process.stdout.write(
-        "usage: model-picker-lineup.mjs [--config <path>] [--catalog <path>] [--home <dir>] [--env-file <path>] [--check | --write [--launch-profile] [--canonicalize] [--quiet]]\n",
+        "usage: model-picker-lineup.mjs [--config <path>] [--catalog <path>] [--policy <path>] [--home <dir>] [--env-file <path>] [--check | --write [--launch-profile] [--canonicalize] [--quiet]]\n",
       );
       process.exit(0);
     } else die(`unknown argument: ${arg}`);
@@ -228,23 +234,37 @@ function catalogEntries(catalog, providerName) {
   return Array.isArray(models) ? models.filter((e) => e && typeof e.id === "string") : [];
 }
 
-function isClaudeCodeModel(providerName, entry) {
-  const tags = Array.isArray(entry.consumers) ? entry.consumers : null;
-  // claude-local: an undeclared entry is drift (--check reports it), never "every consumer", so a
-  // stale catalog can never silently add a row.
-  if (providerName === DECLARED_PROVIDER) return tags !== null && tags.includes(CLAUDE_CODE_CONSUMER);
-  return tags === null || tags.includes(CLAUDE_CODE_CONSUMER);
+// The policy's `picker.<consumer>` list ([] when absent).
+function pickerList(policy, consumer) {
+  const list = policy?.picker?.[consumer];
+  return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
 }
 
-export function buildRows(config, catalog) {
+// A live (not tombstoned) label of the policy, or null.
+function liveLabel(policy, id) {
+  const label = policy?.labels?.[id];
+  if (!label || typeof label !== "object" || label.tombstone === true) return null;
+  return label;
+}
+
+// A label row's description: the resolved target (first ref) and the pinned effort. < 90 chars.
+function describeLabel(label) {
+  const target = Array.isArray(label.targets) && label.targets[0] ? label.targets[0] : null;
+  const id = target && typeof target.id === "string" ? target.id : "no target";
+  const shown = id.length > 52 ? `${id.slice(0, 49)}...` : id;
+  return label.effort ? `Label -> ${shown}; effort ${label.effort} (pinned)` : `Label -> ${shown}; caller effort`;
+}
+
+export function buildRows(config, catalog, policy) {
   const rows = [];
+  const visible = new Set(pickerList(policy, "cc"));
   for (const provider of config.providers ?? []) {
     if (!provider || typeof provider.name !== "string") continue;
     if (EXCLUDED_PROVIDERS.has(provider.name)) continue;
     const leg = LEG_NAMES[provider.name] ?? provider.name;
     for (const catalogEntry of catalogEntries(catalog, provider.name)) {
       const modelId = catalogEntry.id;
-      if (!isClaudeCodeModel(provider.name, catalogEntry)) continue;
+      if (!visible.has(`${provider.name}/${modelId}`)) continue;
       const entry = describeFamily(modelId);
       const effort = effortOf(modelId, entry);
       // Codex bare ids carry the proper model name only (user, 2026-09-13): effort is the
@@ -259,7 +279,75 @@ export function buildRows(config, catalog) {
       });
     }
   }
+  // Consumer labels (cc only): one row per live label `picker.cc` lists, in that order.
+  for (const id of pickerList(policy, "cc")) {
+    const label = liveLabel(policy, id);
+    if (!label) continue;
+    rows.push({ model: id, label: typeof label.name === "string" ? label.name : id, description: describeLabel(label) });
+  }
   return rows;
+}
+
+// Fail-closed like the catalog: an unreadable or malformed policy is an error, never "no rows".
+function readPolicy(policyPath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(policyPath, "utf8");
+  } catch {
+    die(`cannot read serving policy ${policyPath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    die(`serving policy ${policyPath} is not valid JSON: ${err.message}`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    die(`serving policy ${policyPath} is not a JSON object`);
+  }
+  if (parsed.schema !== POLICY_SCHEMA) {
+    die(`serving policy ${policyPath} carries schema ${JSON.stringify(parsed.schema ?? null)}, expected ${POLICY_SCHEMA}`);
+  }
+  const picker = parsed.picker ?? {};
+  for (const consumer of ["cc", "openwebui"]) {
+    const list = picker[consumer];
+    if (list !== undefined && (!Array.isArray(list) || list.some((x) => typeof x !== "string"))) {
+      die(`serving policy ${policyPath}: picker.${consumer} is not a list of strings`);
+    }
+  }
+  return parsed;
+}
+
+// Policy drift (WP-4): visibility lives in the policy only, and every picker entry must name
+// something the generator can render.
+function policyDriftFailure(config, catalog, policy, catalogPath, policyPath) {
+  for (const [name, provider] of Object.entries(catalog.providers)) {
+    for (const e of provider?.models ?? []) {
+      const moved = (Array.isArray(e?.consumers) ? e.consumers : []).filter((c) => MOVED_CONSUMERS.includes(c));
+      if (moved.length > 0) {
+        return `${name}/${e.id} in ${catalogPath} carries \`${moved[0]}\` in \`consumers\` — picker visibility lives in ${policyPath} \`picker\` since WP-4`;
+      }
+    }
+  }
+  for (const [key, record] of Object.entries(catalog.exposures ?? {})) {
+    const moved = (Array.isArray(record?.consumers) ? record.consumers : []).filter((c) => MOVED_CONSUMERS.includes(c));
+    if (moved.length > 0) return `exposure ${key} in ${catalogPath} carries \`${moved[0]}\` — picker visibility lives in ${policyPath}`;
+  }
+  const served = new Set((config.providers ?? []).map((p) => p?.name).filter((n) => !EXCLUDED_PROVIDERS.has(n)));
+  const rowIds = new Set();
+  for (const name of served) for (const e of catalogEntries(catalog, name)) rowIds.add(`${name}/${e.id}`);
+  for (const id of pickerList(policy, "cc")) {
+    if (rowIds.has(id)) continue;
+    if (liveLabel(policy, id)) continue;
+    const why = policy?.labels?.[id] ? "a tombstoned label" : "no catalog id of a served non-anthropic provider and no label";
+    return `picker.cc entry ${JSON.stringify(id)} in ${policyPath} names ${why}`;
+  }
+  for (const id of pickerList(policy, "openwebui")) {
+    if (!id.startsWith(`${DECLARED_PROVIDER}/`) || policy?.labels?.[id]) {
+      return `picker.openwebui entry ${JSON.stringify(id)} in ${policyPath} is not a raw ${DECLARED_PROVIDER}/<id> (Open WebUI takes raw ids only)`;
+    }
+  }
+  return null;
 }
 
 function readConfig(configPath) {
@@ -468,7 +556,8 @@ function main() {
   const opts = parseArgs(wantsHelp ? argv.filter((a) => a !== "--build" && a !== "--version") : argv);
   const config = readConfig(opts.config);
   const catalog = readCatalog(opts.catalog);
-  const rows = buildRows(config, catalog);
+  const policy = readPolicy(opts.policy);
+  const rows = buildRows(config, catalog, policy);
 
   if (opts.mode === "print") {
     process.stdout.write(`${JSON.stringify(rows, null, 2)}\n`);
@@ -479,7 +568,8 @@ function main() {
   const gatewayKey = opts.launchProfile ? gatewayKeySource(opts.envFile) : null;
 
   if (opts.mode === "check") {
-    const drift = configDriftFailure(config, catalog, opts.config, opts.catalog);
+    const drift = configDriftFailure(config, catalog, opts.config, opts.catalog)
+      ?? policyDriftFailure(config, catalog, policy, opts.catalog, opts.policy);
     if (drift) {
       process.stderr.write(`model-picker-lineup: ${drift}\n`);
       process.exit(1);

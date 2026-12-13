@@ -3,6 +3,32 @@
   "models": {},
   "enablement": {},
   "labels": {},
-  "picker": {"cc": [], "openwebui": []},
+  "picker": {
+    "cc": [
+      "claude-local/qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4",
+      "claude-local/qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8",
+      "claude-local/qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8",
+      "claude-local/qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8",
+      "or-anthropic/z-ai/glm-5.3-flash",
+      "codex-a/gpt-6.2-sol",
+      "codex-a/gpt-6.2-astra",
+      "codex-a/gpt-6.1-terra",
+      "codex-b/gpt-6.2-sol",
+      "codex-b/gpt-6.2-astra",
+      "codex-b/gpt-6.1-terra"
+    ],
+    "openwebui": [
+      "claude-local/qwen4-35b-a3b-iq2xxs-kvq8",
+      "claude-local/qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8",
+      "claude-local/qwen4-35b-a3b-cloudroom4-strata-mtp-c256k-kvi8",
+      "claude-local/qwen4-35b-a3b-q4kxl-strata-mtp-c256k-kvi8",
+      "claude-local/nemotron-4b",
+      "claude-local/minicpm5-15b-q4km-c128k-kvq8",
+      "claude-local/minicpm5-15b-q4km-c256k-kvq8",
+      "claude-local/lfm3-1.7b-qadq4-c256k-kvf16",
+      "claude-local/lfm3-vl-2b-q8-c128k-kvf16",
+      "claude-local/lfm3-1.7b-qadq4-kvf16"
+    ]
+  },
   "allow": {}
 }

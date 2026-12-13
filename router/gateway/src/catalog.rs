@@ -60,8 +60,7 @@ pub struct ProviderEntry {
 #[serde(deny_unknown_fields)]
 pub struct CatalogFile {
     pub schema: String,
-    /// Keyed by static provider name (JSON object order is kept but routing order is the
-    /// static config's).
+    /// Keyed by static provider name (JSON order kept; routing order is the static config's).
     pub providers: serde_json::Map<String, Value>,
     /// Visibility records for llama model keys with no gateway id, keyed by model key. Parsed
     /// strictly, never routed on.
@@ -153,6 +152,7 @@ pub struct Catalog {
     pub utility: crate::utility::Utility,
     /// The serving policy (`policy.rs`); `None` without `GATEWAY_POLICY_PATH`.
     pub policy: Option<Arc<crate::policy::Policy>>,
+    pub targets: crate::status::TargetCell,
 }
 
 /// FNV-1a 64 over the file bytes, 16 hex digits: stable across processes and builds.
@@ -346,6 +346,7 @@ pub fn check(static_providers: &[Arc<Provider>], bytes: &[u8]) -> Result<Catalog
         exposures,
         utility: crate::utility::Utility::default(),
         policy: None,
+        targets: Default::default(),
     })
 }
 
@@ -901,8 +902,7 @@ impl Holder {
         }
     }
 
-    /// Run `poll_once` every `interval` (no-op without a catalog path). Must run inside a tokio
-    /// runtime.
+    /// Run `poll_once` every `interval` (no-op without a catalog path); inside a tokio runtime.
     pub fn spawn_reloader(self: &Arc<Self>, interval: Duration) {
         if self.path.is_none() {
             return;

@@ -11,6 +11,7 @@
 
 use crate::config::{Credential, EffortKwargs, Env, Kind, MaxOutputTokens, NativeEffort, Provider};
 use crate::env::trimmed as read_str;
+use crate::status::NodeView;
 use crate::utility::UtilityKind;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -206,37 +207,105 @@ fn advertised_names(advertised: &str, requested: &str) -> bool {
             .is_some_and(|(p, bare)| crate::catalog::names(p, bare, requested))
 }
 
+/// One polled feed: whether it was polled, the last success and when it arrived, and the
+/// failure kind of the last poll (`None` after a success).
+#[derive(Clone, Debug)]
+struct Polled<T, F = ()> {
+    polled: bool,
+    ok: Option<(Instant, T)>,
+    failure: Option<F>,
+}
+
+impl<T, F> Default for Polled<T, F> {
+    fn default() -> Self {
+        Polled {
+            polled: false,
+            ok: None,
+            failure: None,
+        }
+    }
+}
+
+impl<T, F> Polled<T, F> {
+    fn record(&mut self, result: Result<T, F>) {
+        self.polled = true;
+        match result {
+            Ok(v) => {
+                self.ok = Some((Instant::now(), v));
+                self.failure = None;
+            }
+            Err(f) => self.failure = Some(f),
+        }
+    }
+
+    fn age(&self) -> Option<Duration> {
+        self.ok.as_ref().map(|(t, _)| t.elapsed())
+    }
+
+    fn value(&self) -> Option<&T> {
+        self.ok.as_ref().map(|(_, v)| v)
+    }
+}
+
+/// Why a node-view fetch failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewFailure {
+    /// HTTP 404: a pre-status build (`status-unsupported`).
+    Unsupported,
+    Failed,
+}
+
 #[derive(Clone, Debug, Default)]
 struct PeerState {
-    last_ok: Option<Instant>,
-    last_poll_failed: bool,
-    polled: bool,
-    models: Vec<PeerModel>,
-    /// The peer's last `node-status-v1` view and when it arrived (beside, never instead of,
-    /// `models`; WP-2 of `inference-console-serving-views`).
-    view: Option<(Instant, Value)>,
-    /// The last node-view fetch answered 404: a pre-status build (`status-unsupported`).
-    view_unsupported: bool,
-    view_polled: bool,
+    /// Discovery (`/v1/models`).
+    models: Polled<Vec<PeerModel>>,
+    /// The peer's `node-status-v1` view (beside, never instead of, `models`; WP-2 of
+    /// `inference-console-serving-views`).
+    view: Polled<Arc<NodeView>, ViewFailure>,
 }
 
 /// The outcome of one node-view fetch (`GET /v1/serving/node`).
 #[derive(Clone, Debug)]
 pub enum ViewResult {
-    View(Value),
+    View(Arc<NodeView>),
     /// HTTP 404: the peer predates the status API.
     Unsupported,
     Failed,
+}
+
+/// A peer feed's state as `/health` and the fleet status name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PollState {
+    Ok,
+    Stale,
+    StatusUnsupported,
+    Pending,
+    Failed,
+    /// No outbound key: never polled.
+    Unusable,
+}
+
+impl PollState {
+    pub fn name(self) -> &'static str {
+        match self {
+            PollState::Ok => "ok",
+            PollState::Stale => "stale",
+            PollState::StatusUnsupported => "status-unsupported",
+            PollState::Pending => "pending",
+            PollState::Failed => "failed",
+            PollState::Unusable => "unusable",
+        }
+    }
 }
 
 /// One peer's node view as the fleet status reports it.
 #[derive(Clone, Debug)]
 pub struct PeerView {
     pub name: String,
-    /// `ok`, `stale`, `status-unsupported`, `pending`, `failed` or `unusable`.
-    pub state: &'static str,
+    /// `Ok`, `Stale`, `StatusUnsupported`, `Pending`, `Failed` or `Unusable`.
+    pub state: PollState,
     pub age: Option<Duration>,
-    pub view: Option<Value>,
+    pub view: Option<Arc<NodeView>>,
 }
 
 /// The configured peers, their poll cache and the peer inference cap.
@@ -336,16 +405,7 @@ impl Peers {
             return;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let s = &mut st[i];
-        s.polled = true;
-        match result {
-            Some(models) => {
-                s.last_ok = Some(Instant::now());
-                s.last_poll_failed = false;
-                s.models = models;
-            }
-            None => s.last_poll_failed = true,
-        }
+        st[i].models.record(result.ok_or(()));
     }
 
     /// Store one node-view fetch result (the poller's other write; tests seed through it).
@@ -354,53 +414,49 @@ impl Peers {
             return;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let s = &mut st[i];
-        s.view_polled = true;
-        match result {
-            ViewResult::View(v) => {
-                s.view = Some((Instant::now(), v));
-                s.view_unsupported = false;
-            }
-            ViewResult::Unsupported => s.view_unsupported = true,
-            ViewResult::Failed => s.view_unsupported = false,
+        st[i].view.record(match result {
+            ViewResult::View(v) => Ok(v),
+            ViewResult::Unsupported => Err(ViewFailure::Unsupported),
+            ViewResult::Failed => Err(ViewFailure::Failed),
+        });
+    }
+
+    /// Peer `c`'s node-view state: older than `stale_after` is `Stale` (its targets Unknown,
+    /// `crate::status`); a 404 is `StatusUnsupported`.
+    fn view_state(&self, c: &PeerConfig, s: &PeerState) -> PollState {
+        let age = s.view.age();
+        if c.outbound_key.is_none() {
+            PollState::Unusable
+        } else if s.view.failure == Some(ViewFailure::Unsupported) {
+            PollState::StatusUnsupported
+        } else if !s.view.polled {
+            PollState::Pending
+        } else if age.is_some_and(|a| a <= self.timing.stale_after) {
+            PollState::Ok
+        } else if age.is_some() {
+            PollState::Stale
+        } else {
+            PollState::Failed
         }
     }
 
-    /// Every configured peer's last node view, config order. A view older than `stale_after`
-    /// is `stale` (its targets Unknown, `crate::status`); a 404 is `status-unsupported`.
+    /// Every configured peer's last node view, config order (`view_state`).
     pub fn views(&self) -> Vec<PeerView> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         self.configs
             .iter()
             .zip(st.iter())
-            .map(|(c, s)| {
-                let age = s.view.as_ref().map(|(t, _)| t.elapsed());
-                let state = if c.outbound_key.is_none() {
-                    "unusable"
-                } else if s.view_unsupported {
-                    "status-unsupported"
-                } else if !s.view_polled {
-                    "pending"
-                } else if age.is_some_and(|a| a <= self.timing.stale_after) {
-                    "ok"
-                } else if age.is_some() {
-                    "stale"
-                } else {
-                    "failed"
-                };
-                PeerView {
-                    name: c.name.clone(),
-                    state,
-                    age,
-                    view: s.view.as_ref().map(|(_, v)| v.clone()),
-                }
+            .map(|(c, s)| PeerView {
+                name: c.name.clone(),
+                state: self.view_state(c, s),
+                age: s.view.age(),
+                view: s.view.value().cloned(),
             })
             .collect()
     }
 
     fn fresh(&self, s: &PeerState) -> bool {
-        s.last_ok
-            .is_some_and(|t| t.elapsed() <= self.timing.stale_after)
+        s.models.age().is_some_and(|a| a <= self.timing.stale_after)
     }
 
     /// Every peer's currently advertised ids, config order; a stale peer advertises nothing.
@@ -409,7 +465,7 @@ impl Peers {
         st.iter()
             .enumerate()
             .filter(|(_, s)| self.fresh(s))
-            .map(|(i, s)| (i, s.models.clone()))
+            .map(|(i, s)| (i, s.models.value().cloned().unwrap_or_default()))
             .collect()
     }
 
@@ -442,8 +498,8 @@ impl Peers {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.iter().any(|s| {
             s.models
-                .iter()
-                .any(|m| m.kind == kind && m.matches(requested))
+                .value()
+                .is_some_and(|ms| ms.iter().any(|m| m.kind == kind && m.matches(requested)))
         })
     }
 
@@ -451,14 +507,17 @@ impl Peers {
     /// fresh and says the target is ineligible (`eligible: false`); a stale, Unknown, pending or
     /// `status-unsupported` view, or no matching target, is `None` (the peer is tried).
     pub fn ineligible(&self, i: usize, id: &str) -> Option<String> {
-        let views = self.views();
-        let v = views.get(i).filter(|v| v.state == "ok")?.view.as_ref()?;
-        let t = v["targets"]
-            .as_array()?
-            .iter()
-            .find(|t| advertised_names(t["id"].as_str().unwrap_or_default(), id))?;
-        (t["eligible"] == Value::Bool(false))
-            .then(|| t["reason"].as_str().unwrap_or("disabled").to_string())
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let s = st.get(i)?;
+        if self.view_state(&self.configs[i], s) != PollState::Ok {
+            return None;
+        }
+        let t = s
+            .view
+            .value()?
+            .targets()
+            .find(|t| advertised_names(t.id(), id))?;
+        t.ineligible().map(str::to_string)
     }
 
     /// `/health` `peers`: name, state, age of the last success, advertised id count. No key
@@ -471,20 +530,23 @@ impl Peers {
             .zip(st.iter())
             .map(|(c, s)| {
                 let state = if c.outbound_key.is_none() {
-                    "unusable"
-                } else if !s.polled {
-                    "pending"
-                } else if s.last_poll_failed {
-                    "failed"
+                    PollState::Unusable
+                } else if !s.models.polled {
+                    PollState::Pending
+                } else if s.models.failure.is_some() {
+                    PollState::Failed
                 } else {
-                    "ok"
+                    PollState::Ok
                 };
-                let fresh = self.fresh(s);
+                let advertised = match s.models.value() {
+                    Some(ms) if self.fresh(s) => ms.len(),
+                    _ => 0,
+                };
                 json!({
                     "name": c.name,
-                    "state": state,
-                    "lastSuccessAgeMs": s.last_ok.map(|t| t.elapsed().as_millis() as u64),
-                    "advertised": if fresh { s.models.len() } else { 0 },
+                    "state": state.name(),
+                    "lastSuccessAgeMs": s.models.age().map(|a| a.as_millis() as u64),
+                    "advertised": advertised,
                 })
             })
             .collect();
@@ -503,36 +565,11 @@ impl Peers {
             return;
         };
         let url = format!("{}{}", c.baseurl.trim_end_matches('/'), NODE_VIEW_PATH);
-        let exchange = async {
-            let Ok(r) = client
-                .get(&url)
-                .header(crate::auth::HEADER, key)
-                .send()
-                .await
-            else {
-                return ViewResult::Failed;
-            };
-            if r.status().as_u16() == 404 {
-                return ViewResult::Unsupported;
-            }
-            if !r.status().is_success() {
-                return ViewResult::Failed;
-            }
-            match r
-                .bytes()
-                .await
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            {
-                Some(v) if v.get("schema").and_then(Value::as_str) == Some(NODE_VIEW_SCHEMA) => {
-                    ViewResult::View(v)
-                }
-                _ => ViewResult::Failed,
-            }
+        let result = match fetch(client, &url, key, self.timing.poll_deadline).await {
+            Err(Some(404)) => ViewResult::Unsupported,
+            Err(_) => ViewResult::Failed,
+            Ok(b) => parse_view(&b).map_or(ViewResult::Failed, |v| ViewResult::View(Arc::new(v))),
         };
-        let result = tokio::time::timeout(self.timing.poll_deadline, exchange)
-            .await
-            .unwrap_or(ViewResult::Failed);
         self.record_view(i, result);
     }
 
@@ -542,23 +579,10 @@ impl Peers {
             return;
         };
         let url = format!("{}/v1/models", c.baseurl.trim_end_matches('/'));
-        let exchange = async {
-            let r = client
-                .get(&url)
-                .header(crate::auth::HEADER, key)
-                .send()
-                .await
-                .ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let bytes = r.bytes().await.ok()?;
-            parse_list(&bytes)
-        };
-        let result = tokio::time::timeout(self.timing.poll_deadline, exchange)
+        let result = fetch(client, &url, key, self.timing.poll_deadline)
             .await
             .ok()
-            .flatten();
+            .and_then(|b| parse_list(&b));
         self.record(i, result);
     }
 
@@ -575,14 +599,64 @@ impl Peers {
         if !self.configs.iter().any(|c| c.outbound_key.is_some()) {
             return;
         }
-        let me = self.clone();
-        tokio::spawn(async move {
-            loop {
-                me.poll_all(&client).await;
-                tokio::time::sleep(me.timing.poll_interval).await;
-            }
+        spawn_every(self.clone(), client, self.timing.poll_interval, |me, c| {
+            Box::pin(async move { me.poll_all(&c).await })
         });
     }
+}
+
+/// One `GET <url>` under `key`, the whole exchange (connect, headers, body) under `deadline`:
+/// the body of a 2xx, else `Err(Some(status))` or `Err(None)` (transport failure, timeout).
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    deadline: Duration,
+) -> Result<bytes::Bytes, Option<u16>> {
+    let exchange = async {
+        let r = client
+            .get(url)
+            .header(crate::auth::HEADER, key)
+            .send()
+            .await
+            .map_err(|_| None)?;
+        if !r.status().is_success() {
+            return Err(Some(r.status().as_u16()));
+        }
+        r.bytes().await.map_err(|_| None)
+    };
+    tokio::time::timeout(deadline, exchange)
+        .await
+        .unwrap_or(Err(None))
+}
+
+/// A boxed poll round over `me` (the shape `spawn_every` loops).
+type Round<S> =
+    fn(Arc<S>, reqwest::Client) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// The background loop both pollers run: one round, then `interval`, forever.
+fn spawn_every<S: Send + Sync + 'static>(
+    me: Arc<S>,
+    client: reqwest::Client,
+    interval: Duration,
+    round: Round<S>,
+) {
+    tokio::spawn(async move {
+        loop {
+            round(me.clone(), client.clone()).await;
+            tokio::time::sleep(interval).await;
+        }
+    });
+}
+
+/// A node-view body: accepted on its schema marker alone (every known field optional, unknown
+/// fields kept, `crate::status::NodeView`).
+fn parse_view(bytes: &[u8]) -> Option<NodeView> {
+    let v: Value = serde_json::from_slice(bytes).ok()?;
+    if v.get("schema").and_then(Value::as_str) != Some(NODE_VIEW_SCHEMA) {
+        return None;
+    }
+    serde_json::from_value(v).ok()
 }
 
 /// The chained `upstream-gateway` providers and the node each one reaches, learned at runtime
@@ -638,29 +712,21 @@ impl Chains {
         let base = base.trim_end_matches('/');
         let base = base.strip_suffix("/v1").unwrap_or(base);
         let url = format!("{base}{CHAIN_NODE_PATH}");
-        let exchange = async {
-            let r = client
-                .get(&url)
-                .header(crate::auth::HEADER, key)
-                .send()
-                .await
-                .ok()?;
-            if !r.status().is_success() {
-                return None;
-            }
-            let v: Value = serde_json::from_slice(&r.bytes().await.ok()?).ok()?;
-            v.get("node")?.as_str().map(str::to_string)
-        };
-        tokio::time::timeout(deadline, exchange)
-            .await
-            .ok()
-            .flatten()
+        let body = fetch(client, &url, key, deadline).await.ok()?;
+        let v: Value = serde_json::from_slice(&body).ok()?;
+        v.get("node")?.as_str().map(str::to_string)
     }
 
-    /// One fetch round over every chained provider; an unresolved one is one stderr line.
+    /// One fetch round over every chained provider, concurrently; an unresolved one is one
+    /// stderr line.
     pub async fn poll_all(&self, client: &reqwest::Client, deadline: Duration) {
-        for (i, p) in self.providers.iter().enumerate() {
-            let got = Self::fetch(client, p, deadline).await;
+        let got = futures_util::future::join_all(
+            self.providers
+                .iter()
+                .map(|p| Self::fetch(client, p, deadline)),
+        )
+        .await;
+        for (i, (p, got)) in self.providers.iter().zip(got).enumerate() {
             if got.is_none() && self.destination(i).is_none() {
                 eprintln!(
                     "inference-router: chained provider {}: destination node unknown ({CHAIN_NODE_PATH} unanswered); label refs through it are skipped",
@@ -676,12 +742,10 @@ impl Chains {
         if self.providers.is_empty() {
             return;
         }
-        let me = self.clone();
-        tokio::spawn(async move {
-            loop {
-                me.poll_all(&client, timing.poll_deadline).await;
-                tokio::time::sleep(timing.poll_interval).await;
-            }
+        // A non-capturing closure is a fn pointer: the deadline rides in through `Timing`.
+        let me = Arc::new((self.clone(), timing.poll_deadline));
+        spawn_every(me, client, timing.poll_interval, |me, c| {
+            Box::pin(async move { me.0.poll_all(&c, me.1).await })
         });
     }
 }

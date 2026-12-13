@@ -395,7 +395,8 @@ async fn pair_utility(
     wait_for("a learns b's ids and view", || {
         let st = st.clone();
         async move {
-            !st.peers.advertisers("bqwen", None).is_empty() && st.peers.views()[0].state == "ok"
+            !st.peers.advertisers("bqwen", None).is_empty()
+                && st.peers.views()[0].state.name() == "ok"
         }
     })
     .await;
@@ -556,7 +557,7 @@ async fn a_stale_view_is_tried_and_expired_feeds_keep_known_ids_503() {
         max_input_tokens: None,
     }];
     a.state.peers.record(0, Some(ad));
-    assert_eq!(a.state.peers.views()[0].state, "stale");
+    assert_eq!(a.state.peers.views()[0].state.name(), "stale");
     let (st, v) = post(&a.url, "/v1/messages", Some(KEY), &msg("bqwen")).await;
     assert_eq!(
         (st, &v["error"]["reason"]),
@@ -608,7 +609,7 @@ async fn an_old_peer_without_a_node_view_is_still_tried() {
     wait_for("the old peer is status-unsupported", || {
         let st = st.clone();
         async move {
-            st.peers.views()[0].state == "status-unsupported"
+            st.peers.views()[0].state.name() == "status-unsupported"
                 && !st.peers.advertisers("oldm", None).is_empty()
         }
     })
@@ -887,4 +888,40 @@ async fn a_label_skips_a_disabled_ref() {
         "{v}"
     );
     assert!(s.posts().is_empty());
+}
+
+#[tokio::test]
+async fn a_policy_only_reload_moves_local_eligibility_without_a_catalog_change() {
+    // The snapshot's target index carries declarations and groups only; a reload that changes
+    // just the policy (regrouping `qwen` and disabling the new group) must take effect at once.
+    let (s, a) = lone_tower(json!({
+        "models": {"qwen-g": {"tower": ["qwen"]}},
+        "enablement": {"tower": {"qwen-g": true}}
+    }))
+    .await;
+    let (code, v) = post(&a.url, "/v1/messages", Some(KEY), &msg("qwen")).await;
+    assert_ne!(v["error"]["code"], "target_unavailable", "{code} {v}");
+    assert_eq!(s.posts().len(), 1);
+    let rev = a.holder.snapshot().revision.clone();
+    std::fs::write(
+        a.dir.join("serving-policy.json"),
+        policy(json!({
+            "models": {"qwen-moved": {"tower": ["qwen"]}},
+            "enablement": {"tower": {"qwen-moved": false}}
+        })),
+    )
+    .unwrap();
+    a.holder.poll_once();
+    assert_eq!(
+        a.holder.snapshot().revision,
+        rev,
+        "the catalog is unchanged"
+    );
+    let (code, v) = post(&a.url, "/v1/messages", Some(KEY), &msg("qwen")).await;
+    assert_eq!(
+        (code, &v["error"]["reason"]),
+        (503, &json!("disabled")),
+        "{v}"
+    );
+    assert_eq!(s.posts().len(), 1);
 }

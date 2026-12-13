@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use inference_router::observe::{self, LockObs, Observation, ObserveEnv, Observer, Plan};
-use inference_router::peers::{PeerView, Timing, ViewResult};
+use inference_router::peers::{PeerView, PollState, Timing, ViewResult};
 use inference_router::status::{self, effective, Reason, Target, Tier};
 use inference_router::{catalog, config, policy};
 use serde_json::{json, Value};
@@ -428,7 +428,7 @@ fn generated() -> (Value, Value) {
         ..obs(at)
     };
     let now = at + Duration::from_secs(4);
-    let node = status::node_document(
+    let node = json!(status::node_document(
         &status::NodeInputs {
             node: Some("fx-tower"),
             catalog: &cat,
@@ -437,22 +437,23 @@ fn generated() -> (Value, Value) {
             principals: vec!["local".into(), "fx-client".into()],
         },
         now,
-    );
+    ));
+    let view = |v: Value| Some(std::sync::Arc::new(serde_json::from_value(v).unwrap()));
     let mut peer_view = node.clone();
     peer_view["node"] = json!("fx-host-c");
     peer_view["targets"] = json!([peer_view["targets"][0].clone()]);
     let peers = vec![
         PeerView {
             name: "fx-host-c".into(),
-            state: "ok",
+            state: PollState::Ok,
             age: Some(Duration::from_millis(4000)),
-            view: Some(peer_view.clone()),
+            view: view(peer_view.clone()),
         },
         PeerView {
             name: "fx-stale".into(),
-            state: "stale",
+            state: PollState::Stale,
             age: Some(Duration::from_millis(95_000)),
-            view: Some({
+            view: view({
                 let mut s = peer_view.clone();
                 s["node"] = json!("fx-stale");
                 s
@@ -460,14 +461,14 @@ fn generated() -> (Value, Value) {
         },
         PeerView {
             name: "fx-old".into(),
-            state: "status-unsupported",
+            state: PollState::StatusUnsupported,
             age: None,
             view: None,
         },
     ];
     let mut own = node.clone();
     own["ageMs"] = json!(4000);
-    let fleet = status::fleet_document(own, &peers, now);
+    let fleet = status::fleet_document(serde_json::from_value(own).unwrap(), &peers, now);
     (node, fleet)
 }
 
@@ -656,9 +657,9 @@ async fn peer_views_sit_beside_advertisement_and_a_404_is_status_unsupported() {
         "a node-view failure never touches advertisement"
     );
     let views = peers.views();
-    assert_eq!(views[0].state, "status-unsupported");
-    assert_eq!(views[1].state, "ok");
-    assert_eq!(views[2].state, "failed");
+    assert_eq!(views[0].state.name(), "status-unsupported");
+    assert_eq!(views[1].state.name(), "ok");
+    assert_eq!(views[2].state.name(), "failed");
     for st in [&old, &new] {
         let n = st
             .seen()
@@ -678,9 +679,9 @@ async fn peer_views_sit_beside_advertisement_and_a_404_is_status_unsupported() {
     );
     // A view that goes stale turns Unknown; a later 404 marks the peer unsupported.
     peers.record_view(1, ViewResult::Unsupported);
-    assert_eq!(peers.views()[1].state, "status-unsupported");
+    assert_eq!(peers.views()[1].state.name(), "status-unsupported");
     let stale = PeerView {
-        state: "stale",
+        state: PollState::Stale,
         ..views[1].clone()
     };
     let e = status::peer_entry(&stale);

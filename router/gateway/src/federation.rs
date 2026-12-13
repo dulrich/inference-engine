@@ -91,21 +91,21 @@ pub const TOMBSTONED_CODE: &str = "label_tombstoned";
 pub const POLICY_SCOPE_CODE: &str = "policy_scope";
 
 /// The effective state of the local target a candidate names (`None` when no status target
-/// matches it: Unknown, tried).
+/// matches it: Unknown, tried). The target and its group come from the snapshot's index; the
+/// state is evaluated now.
 fn candidate_state(
     st: &AppState,
     cat: &Catalog,
-    targets: &[status::Target],
+    index: &status::TargetIndex,
     c: &Candidate,
     kind: Option<UtilityKind>,
 ) -> Option<status::Effective> {
-    let t = targets.iter().find(|t| {
-        t.provider == c.provider.name && t.kind == kind && names(&t.provider, &t.bare, &c.model)
-    })?;
+    let (t, group) = index.find(&c.provider.name, kind, &c.model)?;
     let obs = st.observer.latest();
-    Some(status::effective(
+    Some(status::effective_in(
         st.settings.node_name.as_deref(),
         t,
+        group.as_deref(),
         cat.policy.as_deref(),
         obs.as_deref(),
         SystemTime::now(),
@@ -121,7 +121,9 @@ fn local_unavailable(
     route: Route,
     cls: &mut Classified,
 ) -> Option<String> {
-    let ts = status::targets(cat, &st.observer.plan);
+    let ts = cat.targets.get_or_init(|| {
+        status::TargetIndex::new(cat, &st.observer.plan, st.settings.node_name.as_deref())
+    });
     let off = |c: &Candidate, kind| {
         candidate_state(st, cat, &ts, c, kind)
             .filter(|e| e.eligible == Some(false))

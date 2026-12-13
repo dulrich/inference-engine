@@ -12,7 +12,7 @@ use crate::auth::Caller;
 use crate::catalog::{names, Catalog};
 use crate::config::Credential;
 use crate::observe::{Observation, Plan, STALE_AFTER};
-use crate::peers::PeerView;
+use crate::peers::{PeerView, PollState};
 use crate::policy::{Policy, LOCAL_PRINCIPAL};
 use crate::relay::admit::{authenticate, Source};
 use crate::relay::reply::{json_response, typed_error};
@@ -21,8 +21,10 @@ use crate::utility::UtilityKind;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::Response;
-use serde_json::{json, Value};
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 pub const NODE_SCHEMA: &str = crate::peers::NODE_VIEW_SCHEMA;
@@ -171,14 +173,24 @@ pub fn group_of(policy: Option<&Policy>, node: Option<&str>, t: &Target) -> Opti
 /// Enablement for node × group (a target in no group is its own group, keyed by its id);
 /// no policy, no slice or no row = enabled.
 pub fn enabled(policy: Option<&Policy>, node: Option<&str>, t: &Target) -> bool {
+    enabled_in(policy, node, t, group_of(policy, node, t).as_deref())
+}
+
+/// [`enabled`] with the target's group already looked up (`group_of`).
+fn enabled_in(
+    policy: Option<&Policy>,
+    node: Option<&str>,
+    t: &Target,
+    group: Option<&str>,
+) -> bool {
     let (Some(p), Some(n)) = (policy, node) else {
         return true;
     };
     let Some(slice) = p.enablement.get(n) else {
         return true;
     };
-    match group_of(policy, node, t) {
-        Some(g) => slice.get(&g).copied().unwrap_or(true),
+    match group {
+        Some(g) => slice.get(g).copied().unwrap_or(true),
         None => slice
             .iter()
             .find(|(k, _)| names_target(t, k))
@@ -198,7 +210,20 @@ pub fn effective(
     obs: Option<&Observation>,
     now: SystemTime,
 ) -> Effective {
-    let on = enabled(policy, node, target);
+    let group = group_of(policy, node, target);
+    effective_in(node, target, group.as_deref(), policy, obs, now)
+}
+
+/// [`effective`] with the target's group already looked up (a [`TargetIndex`] row).
+pub fn effective_in(
+    node: Option<&str>,
+    target: &Target,
+    group: Option<&str>,
+    policy: Option<&Policy>,
+    obs: Option<&Observation>,
+    now: SystemTime,
+) -> Effective {
+    let on = enabled_in(policy, node, target, group);
     let state = |eligible: Option<bool>, reason: Reason| Effective {
         enabled: on,
         eligible,
@@ -252,6 +277,83 @@ pub fn effective(
     }
 }
 
+/// The declarations of one catalog snapshot, indexed: its target list, each target's group
+/// on this node, and a `(provider, bare id)` lookup. Only declarations live here; effective
+/// state is evaluated per request from the policy, the observation and the clock.
+#[derive(Debug)]
+pub struct TargetIndex {
+    pub targets: Vec<(Target, Option<String>)>,
+    by_id: HashMap<(String, String), usize>,
+}
+
+impl TargetIndex {
+    pub fn new(cat: &Catalog, plan: &Plan, node: Option<&str>) -> TargetIndex {
+        let policy = cat.policy.as_deref();
+        let targets: Vec<(Target, Option<String>)> = targets(cat, plan)
+            .into_iter()
+            .map(|t| {
+                let g = group_of(policy, node, &t);
+                (t, g)
+            })
+            .collect();
+        let by_id = targets
+            .iter()
+            .enumerate()
+            .map(|(i, (t, _))| ((t.provider.clone(), t.bare.clone()), i))
+            .collect();
+        TargetIndex { targets, by_id }
+    }
+
+    /// The first target of `provider` with `kind` that `requested` names (`catalog::names`).
+    pub fn find(
+        &self,
+        provider: &str,
+        kind: Option<UtilityKind>,
+        requested: &str,
+    ) -> Option<&(Target, Option<String>)> {
+        let r = requested.trim();
+        let stripped = r
+            .split_once('/')
+            .filter(|(h, _)| h.trim().eq_ignore_ascii_case(provider))
+            .map(|(_, rest)| rest.trim());
+        [Some(r), stripped]
+            .into_iter()
+            .flatten()
+            .filter_map(|b| self.by_id.get(&(provider.to_string(), b.to_string())))
+            .copied()
+            .filter(|i| self.targets[*i].0.kind == kind)
+            .min()
+            .map(|i| &self.targets[i])
+    }
+}
+
+/// The per-snapshot [`TargetIndex`] slot a `Catalog` carries: filled on first use, never
+/// carried by a clone (a clone may be edited into another snapshot).
+#[derive(Default)]
+pub struct TargetCell(OnceLock<Arc<TargetIndex>>);
+
+impl TargetCell {
+    pub fn get_or_init(&self, f: impl FnOnce() -> TargetIndex) -> Arc<TargetIndex> {
+        self.0.get_or_init(|| Arc::new(f())).clone()
+    }
+}
+
+impl Clone for TargetCell {
+    fn clone(&self) -> Self {
+        TargetCell::default()
+    }
+}
+
+impl std::fmt::Debug for TargetCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "TargetCell(built)"
+        } else {
+            "TargetCell"
+        })
+    }
+}
+
 fn iso(t: SystemTime) -> String {
     crate::telemetry::sink::iso8601(t)
 }
@@ -265,11 +367,223 @@ pub struct NodeInputs<'a> {
     pub principals: Vec<String>,
 }
 
+/// A known `node-status-v1` field as it arrived: typed when it parses, else carried raw. A view
+/// is accepted on its schema marker alone (`crate::peers`), so a wrong-typed known field never
+/// rejects it; it is relayed as sent and reads as absent.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Field<T> {
+    Typed(T),
+    Raw(Value),
+}
+
+impl<T> Field<T> {
+    pub fn typed(&self) -> Option<&T> {
+        match self {
+            Field::Typed(t) => Some(t),
+            Field::Raw(_) => None,
+        }
+    }
+}
+
+impl<'de, T: for<'a> Deserialize<'a>> Deserialize<'de> for Field<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Ok(T::deserialize(&v).map_or(Field::Raw(v), Field::Typed))
+    }
+}
+
+fn known<T>(t: T) -> Option<Field<T>> {
+    Some(Field::Typed(t))
+}
+
+/// Remove `key` from `m` (order of the rest kept), typed when it parses.
+fn take<T: for<'a> Deserialize<'a>>(m: &mut Map<String, Value>, key: &str) -> Option<Field<T>> {
+    m.shift_remove(key)
+        .map(|v| T::deserialize(&v).map_or(Field::Raw(v), Field::Typed))
+}
+
+/// Overwrite a known field in place, or append it after the rest when it was absent (the
+/// position a JSON insert gave it before the view was typed).
+fn overwrite<T: Serialize>(
+    slot: &mut Option<Field<T>>,
+    extra: &mut Map<String, Value>,
+    key: &str,
+    v: T,
+) {
+    match slot {
+        Some(f) => *f = Field::Typed(v),
+        None => {
+            extra.insert(key.into(), json!(v));
+        }
+    }
+}
+
+/// One `node-status-v1` target. Every field is optional on receipt; unknown fields are kept
+/// (`extra`, serialized after the known ones).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TargetView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Field<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Field<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Field<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<Field<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persona: Option<Field<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<Field<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<Field<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eligible: Option<Field<Option<bool>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Field<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub residency: Option<Field<Option<String>>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for TargetView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut m = Map::deserialize(d)?;
+        Ok(TargetView {
+            id: take(&mut m, "id"),
+            provider: take(&mut m, "provider"),
+            kind: take(&mut m, "kind"),
+            tier: take(&mut m, "tier"),
+            persona: take(&mut m, "persona"),
+            group: take(&mut m, "group"),
+            enabled: take(&mut m, "enabled"),
+            eligible: take(&mut m, "eligible"),
+            reason: take(&mut m, "reason"),
+            residency: take(&mut m, "residency"),
+            extra: m,
+        })
+    }
+}
+
+impl TargetView {
+    /// The id as a string (`""` when absent or not a string).
+    pub fn id(&self) -> &str {
+        self.id
+            .as_ref()
+            .and_then(Field::typed)
+            .map_or("", String::as_str)
+    }
+
+    /// `Some(reason)` when the target says `eligible: false` (reason `disabled` when unnamed).
+    pub fn ineligible(&self) -> Option<&str> {
+        (self.eligible == Some(Field::Typed(Some(false)))).then(|| {
+            self.reason
+                .as_ref()
+                .and_then(Field::typed)
+                .map_or("disabled", String::as_str)
+        })
+    }
+
+    /// Unknown: `eligible: null` and `reason`.
+    fn mark_unknown(&mut self, reason: &str) {
+        overwrite(&mut self.eligible, &mut self.extra, "eligible", None);
+        overwrite(
+            &mut self.reason,
+            &mut self.extra,
+            "reason",
+            reason.to_string(),
+        );
+    }
+}
+
+/// A `node-status-v1` document: what this node renders and what a peer poll stores. Field
+/// order is the wire order; every field is optional on receipt and unknown fields are kept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<Field<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<Field<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<Field<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<Field<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock: Option<Field<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tiers: Option<Field<Map<String, Value>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Field<Vec<Field<TargetView>>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principals: Option<Field<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<Field<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_revision: Option<Field<String>>,
+    /// Set by `node_view` (this node's observation age), absent from `node_document`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age_ms: Option<Field<Option<u64>>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for NodeView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut m = Map::deserialize(d)?;
+        Ok(NodeView {
+            schema: take(&mut m, "schema"),
+            node: take(&mut m, "node"),
+            observed_at: take(&mut m, "observedAt"),
+            stale: take(&mut m, "stale"),
+            lock: take(&mut m, "lock"),
+            tiers: take(&mut m, "tiers"),
+            targets: take(&mut m, "targets"),
+            principals: take(&mut m, "principals"),
+            policy_revision: take(&mut m, "policyRevision"),
+            catalog_revision: take(&mut m, "catalogRevision"),
+            age_ms: take(&mut m, "ageMs"),
+            extra: m,
+        })
+    }
+}
+
+impl NodeView {
+    /// The typed targets (raw entries skipped).
+    pub fn targets(&self) -> impl Iterator<Item = &TargetView> {
+        self.targets
+            .as_ref()
+            .and_then(Field::typed)
+            .into_iter()
+            .flatten()
+            .filter_map(Field::typed)
+    }
+
+    /// The view as a consumer of a not-fresh peer reports it: every target Unknown, `stale`.
+    fn unknown(&self, reason: Reason) -> NodeView {
+        let mut v = self.clone();
+        if let Some(Field::Typed(ts)) = &mut v.targets {
+            for t in ts.iter_mut() {
+                if let Field::Typed(t) = t {
+                    t.mark_unknown(reason.name());
+                }
+            }
+        }
+        overwrite(&mut v.stale, &mut v.extra, "stale", true);
+        v
+    }
+}
+
+fn opt_json<T: Serialize>(f: &Option<Field<T>>) -> Value {
+    f.as_ref().map_or(Value::Null, |f| json!(f))
+}
+
 /// Render `node-status-v1`.
-pub fn node_document(i: &NodeInputs<'_>, now: SystemTime) -> Value {
+pub fn node_document(i: &NodeInputs<'_>, now: SystemTime) -> NodeView {
     let policy = i.catalog.policy.as_deref();
     let obs = i.obs;
-    let mut tiers = serde_json::Map::new();
+    let mut tiers = Map::new();
     if i.plan.llama.is_some() {
         let l = obs.and_then(|o| o.llama.as_ref());
         tiers.insert(
@@ -309,80 +623,80 @@ pub fn node_document(i: &NodeInputs<'_>, now: SystemTime) -> Value {
         (Some(_), None) => json!({"held": null, "method": null}),
         (Some(_), Some(l)) => json!({"held": l.held, "method": l.method}),
     };
-    let targets: Vec<Value> = targets(i.catalog, i.plan)
+    let targets = targets(i.catalog, i.plan)
         .iter()
         .map(|t| {
-            let e = effective(i.node, t, policy, obs, now);
-            json!({
-                "id": t.id,
-                "provider": t.provider,
-                "kind": t.kind.map_or("chat", UtilityKind::name),
-                "tier": t.tier.name(),
-                "persona": match &t.tier { Tier::Sidecar(p) => Some(p.clone()), _ => None },
-                "group": group_of(policy, i.node, t),
-                "enabled": e.enabled,
-                "eligible": e.eligible,
-                "reason": e.reason.name(),
-                "residency": e.residency,
+            let group = group_of(policy, i.node, t);
+            let e = effective_in(i.node, t, group.as_deref(), policy, obs, now);
+            Field::Typed(TargetView {
+                id: known(t.id.clone()),
+                provider: known(t.provider.clone()),
+                kind: known(t.kind.map_or("chat", UtilityKind::name).to_string()),
+                tier: known(t.tier.name().to_string()),
+                persona: known(match &t.tier {
+                    Tier::Sidecar(p) => Some(p.clone()),
+                    _ => None,
+                }),
+                group: known(group),
+                enabled: known(e.enabled),
+                eligible: known(e.eligible),
+                reason: known(e.reason.name().to_string()),
+                residency: known(e.residency.map(str::to_string)),
+                extra: Map::new(),
             })
         })
         .collect();
-    json!({
-        "schema": NODE_SCHEMA,
-        "node": i.node,
-        "observedAt": obs.map(|o| iso(o.at)),
-        "stale": obs.is_none_or(|o| now.duration_since(o.at).unwrap_or_default() > STALE_AFTER),
-        "lock": lock,
-        "tiers": tiers,
-        "targets": targets,
-        "principals": i.principals,
-        "policyRevision": policy.map(|p| p.revision.clone()),
-        "catalogRevision": i.catalog.revision,
-    })
+    NodeView {
+        schema: known(NODE_SCHEMA.to_string()),
+        node: known(i.node.map(str::to_string)),
+        observed_at: known(obs.map(|o| iso(o.at))),
+        stale: known(
+            obs.is_none_or(|o| now.duration_since(o.at).unwrap_or_default() > STALE_AFTER),
+        ),
+        lock: known(lock),
+        tiers: known(tiers),
+        targets: known(targets),
+        principals: known(i.principals.clone()),
+        policy_revision: known(policy.map(|p| p.revision.clone())),
+        catalog_revision: known(i.catalog.revision.clone()),
+        age_ms: None,
+        extra: Map::new(),
+    }
 }
 
 /// A peer view projected for the fleet document: a view that is not fresh has every target
 /// Unknown (`eligible: null`, reason `stale`, or `status-unsupported` for a pre-status peer).
 pub fn peer_entry(p: &PeerView) -> Value {
-    let fresh = p.state == "ok";
-    let view = p.view.clone().map(|mut v| {
-        if !fresh {
-            let reason = peer_reason(p.state).name();
-            if let Some(ts) = v.get_mut("targets").and_then(Value::as_array_mut) {
-                for t in ts {
-                    t["eligible"] = Value::Null;
-                    t["reason"] = json!(reason);
-                }
-            }
-            v["stale"] = json!(true);
-        }
-        v
+    let view = p.view.as_deref().map(|v| match p.state {
+        PollState::Ok => json!(v),
+        s => json!(v.unknown(peer_reason(s))),
     });
     json!({
         "node": p.name,
         "source": "peer",
-        "state": p.state,
+        "state": p.state.name(),
         "ageMs": p.age.map(|a| a.as_millis() as u64),
         "view": view,
     })
 }
 
 /// The reason a not-fresh peer view's targets carry.
-pub fn peer_reason(state: &str) -> Reason {
+pub fn peer_reason(state: PollState) -> Reason {
     match state {
-        "status-unsupported" => Reason::StatusUnsupported,
-        "ok" => Reason::Ready,
+        PollState::StatusUnsupported => Reason::StatusUnsupported,
+        PollState::Ok => Reason::Ready,
         _ => Reason::Stale,
     }
 }
 
 /// Render `fleet-status-v1`: the own view first, then each configured peer.
-pub fn fleet_document(own: Value, peers: &[PeerView], now: SystemTime) -> Value {
+pub fn fleet_document(own: NodeView, peers: &[PeerView], now: SystemTime) -> Value {
+    let stale = own.stale.as_ref().and_then(Field::typed) == Some(&true);
     let mut nodes = vec![json!({
-        "node": own.get("node").cloned().unwrap_or(Value::Null),
+        "node": opt_json(&own.node),
         "source": "self",
-        "state": if own["stale"] == json!(true) { "stale" } else { "ok" },
-        "ageMs": own.get("ageMs").cloned().unwrap_or(Value::Null),
+        "state": if stale { "stale" } else { "ok" },
+        "ageMs": opt_json(&own.age_ms),
         "view": own,
     })];
     nodes.extend(peers.iter().map(peer_entry));
@@ -401,7 +715,7 @@ fn principals(st: &AppState) -> Vec<String> {
         .collect()
 }
 
-pub fn node_view(st: &AppState) -> Value {
+pub fn node_view(st: &AppState) -> NodeView {
     let cat = st.catalog.snapshot();
     let obs = st.observer.latest();
     let now = SystemTime::now();
@@ -415,8 +729,7 @@ pub fn node_view(st: &AppState) -> Value {
         },
         now,
     );
-    v["ageMs"] =
-        json!(obs.map(|o| now.duration_since(o.at).unwrap_or_default().as_millis() as u64));
+    v.age_ms = known(obs.map(|o| now.duration_since(o.at).unwrap_or_default().as_millis() as u64));
     v
 }
 
@@ -436,7 +749,7 @@ pub async fn node(State(st): St, src: Source, headers: HeaderMap) -> Response {
     match authenticate(&st, &headers, &src) {
         Err(r) => r,
         Ok(Caller::Client(_)) => forbidden("The node view is not available to named clients."),
-        Ok(_) => json_response(200, &node_view(&st)),
+        Ok(_) => json_response(200, &json!(node_view(&st))),
     }
 }
 

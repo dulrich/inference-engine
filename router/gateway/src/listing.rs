@@ -181,6 +181,13 @@ pub async fn health(State(st): St) -> Response {
         "build": env!("FLEET_BUILD_ID"),
         "telemetry": st.telemetry.status(),
     });
+    // Serving policy (additive, only when GATEWAY_POLICY_PATH selects one).
+    if st.catalog.has_policy() {
+        let pol = st.catalog.snapshot().policy.clone();
+        v["policyRevision"] = json!(pol.as_ref().map(|p| p.revision.clone()));
+        v["policyError"] = json!(st.catalog.policy_error());
+        v["policyWarnings"] = json!(pol.map(|p| p.warnings.clone()).unwrap_or_default());
+    }
     // Federation (additive, only when peers are configured): name, state, age, id count.
     if !st.peers.is_empty() {
         v["peers"] = st.peers.health();

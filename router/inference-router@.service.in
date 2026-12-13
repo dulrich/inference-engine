@@ -23,6 +23,8 @@ Environment=INFERENCE_ROUTER_ACTIVATION=%i
 Environment=GATEWAY_CONFIG_PATH=@LIB_DIR@/generations/%i/gateway.config.json
 Environment=GATEWAY_CATALOG_PATH=@CATALOG@
 Environment=GATEWAY_UTILITY_PATH=@UTILITY@
+# Empty for a generation without the serving-policy capability (no policy).
+Environment=GATEWAY_POLICY_PATH=@POLICY@
 # The binary default (/var/log/inference-router) is the container path; a wrong directory
 # silently disables the sink, so the unit names it.
 Environment=ROUTER_TELEMETRY_DIR=%h/.local/state/inference-router/logs

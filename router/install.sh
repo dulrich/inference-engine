@@ -16,8 +16,10 @@ TEMPLATE="$SCRIPT_DIR/inference-router@.service.in"
 WG_TEMPLATE="$SCRIPT_DIR/inference-router-wg.socket.in"
 BRIDGE_TEMPLATE="$SCRIPT_DIR/inference-router-bridge.socket.in"
 # Written into every generation this checkout builds: its binary admits named clients by
-# listener class (the bridge socket is safe to hand it). A generation without it predates that.
-CAPABILITIES="bridge-admission"
+# listener class (the bridge socket is safe to hand it), and validates and reloads the serving
+# policy (selection `policy=`). A generation without a capability predates it.
+CAPABILITIES="bridge-admission
+serving-policy"
 STATIC_UNITS="inference-router.socket inference-router-hold.service"
 HEALTH_BASE="${INFERENCE_ROUTER_HEALTH_BASE:-http://127.0.0.1:4813}"
 VERIFY_TRIES="${INFERENCE_ROUTER_VERIFY_TRIES:-60}"
@@ -42,25 +44,28 @@ usage: install.sh [--env-file <path>] [--home <dir>] [--rust-bin <path>] [--roll
       inference-engine-llama, or any dotless name other than localhost) is an install
       error ("commit the loopback host"); a peer baseurl is never checked (a peer is a
       WireGuard router); --preflight prints the node name and each peer name (never a key);
-      the catalog and utility declaration are the files named by INFERENCE_ROUTER_CATALOG_FILE
-      and INFERENCE_ROUTER_UTILITY_FILE (else catalog/catalog.json, catalog/utility.json);
+      the catalog, utility declaration and serving policy are the files named by
+      INFERENCE_ROUTER_CATALOG_FILE, INFERENCE_ROUTER_UTILITY_FILE and INFERENCE_ROUTER_POLICY_FILE
+      (else catalog/catalog.json, catalog/utility.json, catalog/serving-policy.json);
    3. staged check (forward installs only): before the generation directory exists, the new
-      binary runs --check-config on the staged config, catalog and utility under an empty
+      binary runs --check-config on the staged config, catalog, utility and policy under an empty
       environment (env -i; the env file is never read); a failure changes nothing (no
       generation, no unit, no pointer). Credential presence, peer-key equality and the bind
       are certified by the service start and the /health verify, not by this check;
       --rollback skips it (the previous binary may predate the flag);
    4. writes <home>/.local/lib/inference-router/generations/<activation>/ (the binary, the
-      copied gateway.config.json and `selection`: two lines, catalog=<absolute path> and
-      utility=<absolute path, or none>, the files the unit points the generation at) and
+      copied gateway.config.json and `selection`: catalog=<absolute path>,
+      utility=<absolute path, or none> and, only for a generation carrying the serving-policy
+      capability, policy=<absolute path>: the files the unit points the generation at) and
       renders inference-router@.service, inference-router.socket (127.0.0.1:4813),
       inference-router-hold.service and, only when the env file carries
       INFERENCE_ROUTER_WG_BIND_ADDRESS, inference-router-wg.socket (a wildcard address is
       refused); only when it carries INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS (same address rule),
       inference-router-bridge.socket, the named-client listener; a config with a client listed
       on "bridge" and no bridge address is refused. Each generation records `capabilities`
-      (bridge-admission); a --rollback to a generation without it withholds and removes the
-      bridge socket (that binary would admit peer keys on it by remote address alone);
+      (bridge-admission, serving-policy); a --rollback to a generation without bridge-admission
+      withholds and removes the bridge socket (that binary would admit peer keys on it by remote
+      address alone); one without serving-policy gets no policy= and no GATEWAY_POLICY_PATH;
    5. (real home) starts the sockets, starts inference-router@<activation>, polls /health
       until that activation id answers; a failed verify retires the new generation and
       leaves the old one serving;
@@ -160,6 +165,8 @@ node_file() { # <env key> <default path>: the node file the env file names (abso
 # GATEWAY_UTILITY_PATH).
 CATALOG="$(node_file INFERENCE_ROUTER_CATALOG_FILE "$SCRIPT_DIR/catalog/catalog.json")"
 UTILITY="$(node_file INFERENCE_ROUTER_UTILITY_FILE "$SCRIPT_DIR/catalog/utility.json")"
+# The serving policy (one fleet-wide file by default); only a policy-aware generation reads it.
+POLICY="$(node_file INFERENCE_ROUTER_POLICY_FILE "$SCRIPT_DIR/catalog/serving-policy.json")"
 
 SRC_CONFIG_REL="$(env_value INFERENCE_ROUTER_CONFIG_FILE)"
 if [ -n "$SRC_CONFIG_REL" ]; then
@@ -238,6 +245,7 @@ if [ "$PREFLIGHT" -eq 1 ]; then
   printf 'env     %s\n' "$ENV_FILE"
   printf 'catalog %s\n' "$CATALOG"
   printf 'utility %s\n' "$UTILITY"
+  printf 'policy  %s\n' "$POLICY"
   printf 'listen  %s\n' "$LISTEN${BRIDGE_LISTEN:+ $BRIDGE_LISTEN}"
   { topology "$SRC_CONFIG"; } 2>&1 || die "topology check failed for $SRC_CONFIG"
   printf 'preflight: nothing written\n'
@@ -307,8 +315,16 @@ if [ -n "$BRIDGE_LISTEN" ]; then
   fi
 fi
 # The selection the unit points this generation at (a rollback generation too: the unit's
-# GATEWAY_*_PATH are the current CATALOG/UTILITY, not the previous generation's).
+# GATEWAY_*_PATH are the current CATALOG/UTILITY/POLICY, not the previous generation's). A
+# generation without the serving-policy capability never advertises a policy it cannot validate.
+GEN_POLICY=""
+if grep -qx 'serving-policy' -- "$tmp_gen/capabilities"; then
+  GEN_POLICY="$POLICY"
+fi
 printf 'catalog=%s\nutility=%s\n' "$CATALOG" "${UTILITY:-none}" > "$tmp_gen/selection"
+if [ -n "$GEN_POLICY" ]; then
+  printf 'policy=%s\n' "$GEN_POLICY" >> "$tmp_gen/selection"
+fi
 chmod 0644 -- "$tmp_gen/selection"
 
 # The staged check: the new binary validates the staged config, catalog and utility before the
@@ -318,11 +334,12 @@ if [ "$ROLLBACK" -eq 1 ]; then
 else
   if ! env -i PATH=/usr/bin:/bin "$tmp_gen/inference-router" --check-config \
       --config "$tmp_gen/gateway.config.json" --catalog "$CATALOG" --utility "$UTILITY" \
+      --policy "$POLICY" \
       >/dev/null 2> "$tmp_gen/check.err"; then
     die "staged check failed: $(tail -n 1 -- "$tmp_gen/check.err")"
   fi
   rm -f -- "$tmp_gen/check.err"
-  printf 'check   --check-config passed (config, catalog, utility)\n'
+  printf 'check   --check-config passed (config, catalog, utility, policy)\n'
 fi
 
 mv -T -- "$tmp_gen" "$GEN_DIR"
@@ -331,6 +348,7 @@ printf 'gen     %s (activation %s)\n' "$GEN_DIR" "$ACTIVATION"
 printf 'source  %s\n' "$SRC_CONFIG"
 printf 'catalog %s\n' "$CATALOG"
 printf 'utility %s\n' "$UTILITY"
+printf 'policy  %s\n' "${GEN_POLICY:-none (the generation predates the serving policy)}"
 printf 'listen  %s\n' "$LISTEN"
 mkdir -p -- "$INSTALL_HOME/.local/state/inference-router/logs"
 
@@ -349,6 +367,7 @@ gen_put_unit "$UNIT_DIR" "inference-router@.service" "$(sed \
   -e "s|@LIB_DIR@|$LIB_DIR|g" \
   -e "s|@CATALOG@|$CATALOG|g" \
   -e "s|@UTILITY@|$UTILITY|g" \
+  -e "s|@POLICY@|$GEN_POLICY|g" \
   -e "s|@SOCKETS@|$SOCKETS|g" \
   -- "$TEMPLATE")"
 for u in $STATIC_UNITS; do

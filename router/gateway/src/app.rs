@@ -146,14 +146,17 @@ fn service(
     router(state).into_make_service_with_connect_info::<PeerAddr>()
 }
 
-/// Production state: the catalog from `GATEWAY_CATALOG_PATH` and the optional utility file from
-/// `GATEWAY_UTILITY_PATH` (missing/invalid = fatal).
+/// Production state: the catalog from `GATEWAY_CATALOG_PATH`, the optional utility file from
+/// `GATEWAY_UTILITY_PATH` and the optional serving policy from `GATEWAY_POLICY_PATH`
+/// (missing/invalid = fatal; unset = none).
 pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
     let path = catalog::path_from_env(env);
-    let holder = Holder::load_with_utility(
+    let holder = Holder::load_triple(
         settings.providers.clone(),
+        crate::policy::NodeContext::from_settings(&settings),
         path,
         crate::utility::path_from_env(env),
+        crate::policy::path_from_env(env),
     )?;
     let tel = telemetry::from_env(env);
     state_with(settings, Arc::new(holder), tel)
@@ -162,14 +165,17 @@ pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
 /// `inference-router --check-config`: the static validation `serve` runs before it builds any
 /// `AppState`, reloader or telemetry sink — the config against a placeholder credential
 /// environment (`config::check_file`), then the catalog + utility pair against it
-/// (`catalog::load_pair`). Binds nothing; reads only the three named files.
+/// (`catalog::load_pair`), then the serving policy against both and the config's node, peer and
+/// client names (`catalog::load_triple`). Binds nothing; reads only the named files.
 pub fn check_config(
     config: &str,
     catalog_path: &std::path::Path,
     utility: Option<&std::path::Path>,
+    policy: Option<&std::path::Path>,
 ) -> Result<(), String> {
     let settings = crate::config::check_file(config)?;
-    catalog::load_pair(&settings.providers, catalog_path, utility).map(|_| ())
+    let node = crate::policy::NodeContext::from_settings(&settings);
+    catalog::load_triple(&settings.providers, &node, catalog_path, utility, policy).map(|_| ())
 }
 
 pub fn router(state: Arc<AppState>) -> Router {

@@ -12,6 +12,7 @@ pub mod healthcheck;
 pub mod listing;
 pub mod local_leg;
 pub mod peers;
+pub mod policy;
 pub mod relay;
 pub mod routing;
 pub mod telemetry;

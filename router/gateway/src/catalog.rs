@@ -84,6 +84,8 @@ pub struct Catalog {
     pub exposures: Vec<(String, Exposure)>,
     /// The utility declaration (`utility.rs`); empty without `GATEWAY_UTILITY_PATH`.
     pub utility: crate::utility::Utility,
+    /// The serving policy (`policy.rs`); `None` without `GATEWAY_POLICY_PATH`.
+    pub policy: Option<Arc<crate::policy::Policy>>,
 }
 
 /// FNV-1a 64 over the file bytes, 16 hex digits: stable across processes and builds.
@@ -269,6 +271,7 @@ pub fn check(static_providers: &[Arc<Provider>], bytes: &[u8]) -> Result<Catalog
         entries,
         exposures,
         utility: crate::utility::Utility::default(),
+        policy: None,
     })
 }
 
@@ -536,6 +539,8 @@ struct Status {
     error: Option<String>,
     /// The last rejected pair revision (or read error), so a bad pair is checked and logged once.
     rejected: Option<String>,
+    /// The rejection reason when the policy step rejected the triple (`/health` `policyError`).
+    policy_error: Option<String>,
 }
 
 /// Check a catalog + optional utility pair together: the catalog first, then the utility
@@ -553,16 +558,53 @@ pub fn check_pair(
     Ok(cat)
 }
 
-/// The pair's bytes, read from the selected files (a read error names the file).
-type PairBytes = (Vec<u8>, Option<Vec<u8>>);
+/// The triple's bytes, read from the selected files (a read error names the file).
+type TripleBytes = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
-fn read_pair(path: &Path, utility: Option<&Path>) -> Result<PairBytes, String> {
+fn read_triple(
+    path: &Path,
+    utility: Option<&Path>,
+    policy: Option<&Path>,
+) -> Result<TripleBytes, String> {
     let c = std::fs::read(path).map_err(|e| format!("read catalog {}: {e}", path.display()))?;
     let u = match utility {
         Some(u) => Some(crate::utility::read(&u.to_path_buf())?),
         None => None,
     };
-    Ok((c, u))
+    let p = match policy {
+        Some(p) => Some(crate::policy::read(p)?),
+        None => None,
+    };
+    Ok((c, u, p))
+}
+
+/// A triple rejection: the reason, and whether the policy step (not the pair) rejected it.
+#[derive(Debug)]
+pub struct Rejection {
+    pub reason: String,
+    pub policy: bool,
+}
+
+/// Check the catalog + utility pair, then the policy against that pair and this node's names.
+pub fn check_triple(
+    static_providers: &[Arc<Provider>],
+    node: &crate::policy::NodeContext,
+    catalog: &[u8],
+    utility: Option<&[u8]>,
+    policy: Option<&[u8]>,
+) -> Result<Catalog, Rejection> {
+    let mut cat = check_pair(static_providers, catalog, utility).map_err(|reason| Rejection {
+        reason,
+        policy: false,
+    })?;
+    if let Some(p) = policy {
+        let pol = crate::policy::check(p, node, &cat).map_err(|reason| Rejection {
+            reason,
+            policy: true,
+        })?;
+        cat.policy = Some(Arc::new(pol));
+    }
+    Ok(cat)
 }
 
 /// Read + check a pair from files, errors prefixed with the offending file (startup,
@@ -572,11 +614,33 @@ pub fn load_pair(
     path: &Path,
     utility: Option<&Path>,
 ) -> Result<Catalog, String> {
-    let (c, u) = read_pair(path, utility)?;
+    load_triple(
+        static_providers,
+        &crate::policy::NodeContext::default(),
+        path,
+        utility,
+        None,
+    )
+}
+
+/// `load_pair` plus the serving policy at `policy` (checked against the pair and `node`).
+pub fn load_triple(
+    static_providers: &[Arc<Provider>],
+    node: &crate::policy::NodeContext,
+    path: &Path,
+    utility: Option<&Path>,
+    policy: Option<&Path>,
+) -> Result<Catalog, String> {
+    let (c, u, p) = read_triple(path, utility, policy)?;
     let mut cat = check(static_providers, &c).map_err(|e| format!("{}: {e}", path.display()))?;
     if let (Some(up), Some(ub)) = (utility, u) {
         cat.utility = crate::utility::check(static_providers, &cat.providers, &ub)
             .map_err(|e| format!("{} (against {}): {e}", up.display(), path.display()))?;
+    }
+    if let (Some(pp), Some(pb)) = (policy, p) {
+        let pol = crate::policy::check(&pb, node, &cat)
+            .map_err(|e| format!("{} (against {}): {e}", pp.display(), path.display()))?;
+        cat.policy = Some(Arc::new(pol));
     }
     Ok(cat)
 }
@@ -589,6 +653,8 @@ pub struct Holder {
     static_providers: Vec<Arc<Provider>>,
     path: Option<PathBuf>,
     utility_path: Option<PathBuf>,
+    policy_path: Option<PathBuf>,
+    node: crate::policy::NodeContext,
 }
 
 impl Holder {
@@ -604,6 +670,8 @@ impl Holder {
             static_providers,
             path,
             utility_path: None,
+            policy_path: None,
+            node: crate::policy::NodeContext::default(),
         }
     }
 
@@ -623,6 +691,42 @@ impl Holder {
         let mut h = Self::new(static_providers, initial, Some(path));
         h.utility_path = utility_path;
         Ok(h)
+    }
+
+    /// Startup load of the triple: catalog, optional utility file, optional serving policy
+    /// (`None` = no policy, nothing read or polled). A missing or invalid file is fatal.
+    pub fn load_triple(
+        static_providers: Vec<Arc<Provider>>,
+        node: crate::policy::NodeContext,
+        path: PathBuf,
+        utility_path: Option<PathBuf>,
+        policy_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let initial = load_triple(
+            &static_providers,
+            &node,
+            &path,
+            utility_path.as_deref(),
+            policy_path.as_deref(),
+        )?;
+        let mut h = Self::new(static_providers, initial, Some(path));
+        h.utility_path = utility_path;
+        h.policy_path = policy_path;
+        h.node = node;
+        Ok(h)
+    }
+
+    /// Whether this holder carries a serving policy (`/health` adds the policy fields).
+    pub fn has_policy(&self) -> bool {
+        self.policy_path.is_some()
+    }
+
+    /// The policy step's rejection reason (`/health` `policyError`).
+    pub fn policy_error(&self) -> Option<String> {
+        self.status
+            .lock()
+            .map(|s| s.policy_error.clone())
+            .unwrap_or(None)
     }
 
     /// The per-request snapshot: clone once at request entry.
@@ -656,7 +760,12 @@ impl Holder {
         let Ok(mut st) = self.status.lock() else {
             return;
         };
-        let (cbytes, ubytes) = match read_pair(path, self.utility_path.as_deref()) {
+        let read = read_triple(
+            path,
+            self.utility_path.as_deref(),
+            self.policy_path.as_deref(),
+        );
+        let (cbytes, ubytes, pbytes) = match read {
             Ok(p) => p,
             Err(reason) => {
                 if st.rejected.as_deref() != Some(reason.as_str()) {
@@ -665,33 +774,53 @@ impl Holder {
                     );
                     st.rejected = Some(reason.clone());
                 }
+                st.policy_error = reason
+                    .starts_with("read serving policy")
+                    .then(|| reason.clone());
                 st.error = Some(reason);
                 return;
             }
         };
         let crev = revision(&cbytes);
         let urev = ubytes.as_deref().map(revision);
+        let prev = pbytes.as_deref().map(revision);
         let cur = self.snapshot();
-        if cur.revision == crev && cur.utility.revision == urev {
+        let cur_prev = cur.policy.as_ref().map(|p| p.revision.clone());
+        if cur.revision == crev && cur.utility.revision == urev && cur_prev == prev {
             st.error = None;
             st.rejected = None;
+            st.policy_error = None;
             return;
         }
-        let pair = format!("{crev}+{}", urev.as_deref().unwrap_or("-"));
+        // `<catalog>+<utility or ->`, plus `+<policy>` when a policy is selected.
+        let mut pair = format!("{crev}+{}", urev.as_deref().unwrap_or("-"));
+        if let Some(p) = &prev {
+            pair.push('+');
+            pair.push_str(p);
+        }
         if st.rejected.as_deref() == Some(pair.as_str()) {
             return;
         }
-        match check_pair(&self.static_providers, &cbytes, ubytes.as_deref()) {
+        let checked = check_triple(
+            &self.static_providers,
+            &self.node,
+            &cbytes,
+            ubytes.as_deref(),
+            pbytes.as_deref(),
+        );
+        match checked {
             Ok(next) => {
                 eprintln!("inference-router: catalog pair {pair} live");
                 self.swap(next);
                 st.error = None;
                 st.rejected = None;
+                st.policy_error = None;
             }
-            Err(reason) => {
+            Err(Rejection { reason, policy }) => {
                 eprintln!(
                     "inference-router: catalog pair {pair} rejected, last good pair stays live: {reason}"
                 );
+                st.policy_error = policy.then(|| reason.clone());
                 st.error = Some(reason);
                 st.rejected = Some(pair);
             }

@@ -11,7 +11,7 @@ import test from "node:test";
 
 const INSTALL = path.join(import.meta.dirname, "..", "install.sh");
 
-function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog", "utility"] } = {}) {
+function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog", "utility", "policy"] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cfg = path.join(dir, "node.gateway.config.json");
@@ -36,7 +36,7 @@ function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog",
   const bin = path.join(dir, "stub-router");
   fs.writeFileSync(bin, stubBinary(argv, false), { mode: 0o755 });
   const home = path.join(dir, "home");
-  return { dir, env, bin, home, argv, cfg, catalog: path.join(dir, "node.catalog.json"), utility: path.join(dir, "node.utility.json") };
+  return { dir, env, bin, home, argv, cfg, catalog: path.join(dir, "node.catalog.json"), utility: path.join(dir, "node.utility.json"), policy: path.join(dir, "node.policy.json") };
 }
 
 function stubBinary(argv, rejectCheck) {
@@ -68,7 +68,7 @@ test("the generation config is a byte copy of the committed config; units and se
   const cur = current(f.home);
   assert.match(cur, /^\d{8}T\d{6}Z-[0-9a-f]{8}$/);
   assert.equal(fs.readFileSync(genFile(f.home, cur, "gateway.config.json"), "utf8"), raw);
-  assert.equal(fs.readFileSync(genFile(f.home, cur, "selection"), "utf8"), `catalog=${f.catalog}\nutility=${f.utility}\n`);
+  assert.equal(fs.readFileSync(genFile(f.home, cur, "selection"), "utf8"), `catalog=${f.catalog}\nutility=${f.utility}\npolicy=${f.policy}\n`);
   assert.equal(fs.statSync(genFile(f.home, cur, "selection")).mode & 0o777, 0o644);
   const unit = fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8");
   assert.match(unit, /^Sockets=inference-router\.socket$/m);
@@ -102,8 +102,8 @@ test("a forward install runs the staged --check-config on the staged config, cat
   const staged = fs.readFileSync(f.argv, "utf8").trim().split("\n");
   assert.equal(staged.length, 1);
   assert.match(staged[0], new RegExp(
-    `^--check-config --config ${lib(f.home)}/generations/\\.new\\.[A-Za-z0-9]+/gateway\\.config\\.json --catalog ${f.catalog} --utility ${f.utility}$`));
-  assert.match(r.out, /^check {3}--check-config passed \(config, catalog, utility\)$/m);
+    `^--check-config --config ${lib(f.home)}/generations/\\.new\\.[A-Za-z0-9]+/gateway\\.config\\.json --catalog ${f.catalog} --utility ${f.utility} --policy ${f.policy}$`));
+  assert.match(r.out, /^check {3}--check-config passed \(config, catalog, utility, policy\)$/m);
   assert.ok(fs.existsSync(genFile(f.home, cur, "inference-router")));
 });
 
@@ -142,7 +142,7 @@ test("rollback skips the staged check and completes with a previous binary that 
   assert.match(rb.out, /^check {3}skipped: rollback/m);
   assert.equal(fs.readFileSync(f.argv, "utf8"), calls, "no --check-config on rollback");
   const now = current(f.home);
-  assert.equal(fs.readFileSync(genFile(f.home, now, "selection"), "utf8"), `catalog=${cat2}\nutility=${f.utility}\n`);
+  assert.equal(fs.readFileSync(genFile(f.home, now, "selection"), "utf8"), `catalog=${cat2}\nutility=${f.utility}\npolicy=${f.policy}\n`);
   assert.equal(fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim(), was, "previous = the generation that was current");
   assert.deepEqual(libEntries(f.home), ["current", "generations", "previous"], "no pointer temp residue");
 });
@@ -176,7 +176,7 @@ test("the bridge socket is opt-in, removed when the env drops it, and required b
   assert.match(sock, /^FreeBind=yes$/m);
   assert.match(fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8"),
     /^Sockets=inference-router\.socket inference-router-bridge\.socket$/m);
-  assert.equal(fs.readFileSync(genFile(f.home, current(f.home), "capabilities"), "utf8"), "bridge-admission\n");
+  assert.equal(fs.readFileSync(genFile(f.home, current(f.home), "capabilities"), "utf8"), "bridge-admission\nserving-policy\n");
   // Opt-out: the env no longer carries the address → the rendered socket is removed.
   fs.writeFileSync(f.env, fs.readFileSync(f.env, "utf8").replace(bridgeEnv, ""));
   const o = run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]);
@@ -250,6 +250,31 @@ test("generations: current/previous pointers, prune keeps two, --rollback reuses
     fs.readFileSync(path.join(lib(f.home), "generations", now, "gateway.config.json"), "utf8"),
     prevCfg);
   assert.equal(fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim(), ids[2]);
+});
+
+test("a policy generation selects policy= and GATEWAY_POLICY_PATH; a pre-policy rollback generation gets neither", t => {
+  const f = fixture(t);
+  const unitOf = () => fs.readFileSync(path.join(units(f.home), "inference-router@.service"), "utf8");
+  for (let i = 0; i < 2; i++) assert.equal(run(["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin]).code, 0);
+  const cur = current(f.home);
+  assert.match(fs.readFileSync(genFile(f.home, cur, "capabilities"), "utf8"), /^serving-policy$/m);
+  assert.match(fs.readFileSync(genFile(f.home, cur, "selection"), "utf8"), new RegExp(`^policy=${f.policy}$`, "m"));
+  assert.match(unitOf(), new RegExp(`^Environment=GATEWAY_POLICY_PATH=${f.policy}$`, "m"));
+  // The previous generation as a pre-policy build left it: bridge admission only.
+  const prev = fs.readFileSync(path.join(lib(f.home), "previous"), "utf8").trim();
+  fs.writeFileSync(genFile(f.home, prev, "capabilities"), "bridge-admission\n");
+  const rb = run(["--rollback", "--home", f.home, "--env-file", f.env]);
+  assert.equal(rb.code, 0, rb.err);
+  const now = current(f.home);
+  assert.equal(fs.readFileSync(genFile(f.home, now, "capabilities"), "utf8"), "bridge-admission\n");
+  assert.equal(fs.readFileSync(genFile(f.home, now, "selection"), "utf8"), `catalog=${f.catalog}\nutility=${f.utility}\n`);
+  assert.match(unitOf(), /^Environment=GATEWAY_POLICY_PATH=$/m);
+  assert.match(rb.out, /^policy {2}none \(the generation predates the serving policy\)$/m);
+  // Rolling back again (to the policy build) selects it again.
+  const back = run(["--rollback", "--home", f.home, "--env-file", f.env]);
+  assert.equal(back.code, 0, back.err);
+  assert.match(fs.readFileSync(genFile(f.home, current(f.home), "selection"), "utf8"), /^policy=/m);
+  assert.match(unitOf(), new RegExp(`^Environment=GATEWAY_POLICY_PATH=${f.policy}$`, "m"));
 });
 
 test("catalog and utility files: per-node selectors, else the router/catalog defaults; rollback keeps them", t => {

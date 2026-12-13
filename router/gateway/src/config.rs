@@ -268,6 +268,34 @@ pub fn load_static_providers(env: Env) -> Result<Vec<Arc<Provider>>, String> {
     parse_file(&raw, env).map(|(_, p)| p)
 }
 
+/// The static providers plus the node's names only (`nodeName`, peer names, `clients[]` names;
+/// never a key or key env). Used by `check-catalog` to check a serving policy.
+pub fn load_static_names(
+    env: Env,
+) -> Result<(Vec<Arc<Provider>>, crate::policy::NodeContext), String> {
+    let raw = read_file(env)?;
+    let (file, providers) = parse_file(&raw, env)?;
+    let names = |list: &str| -> Vec<String> {
+        raw.get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get("name").and_then(Value::as_str))
+            .map(|s| s.trim().to_string())
+            .collect()
+    };
+    let ctx = crate::policy::NodeContext {
+        node: read_str(file.node_name),
+        peers: names("peers"),
+        clients: names("clients"),
+        chains: Vec::new(),
+        chained: providers
+            .iter()
+            .any(|p| p.credential == Credential::UpstreamGateway),
+    };
+    Ok((providers, ctx))
+}
+
 pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
     let (file, providers) = parse_file(raw, env)?;
     let mut gateway_keys = list(env("AUTH_STATIC_API_KEYS"));

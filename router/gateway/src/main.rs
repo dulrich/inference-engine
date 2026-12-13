@@ -5,7 +5,7 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-const USAGE: &str = "usage: inference-router [serve | healthcheck | check-catalog <path> | --check-config [--config P] [--catalog P] [--utility P]]\n\n  serve (default)       run the gateway\n  healthcheck           probe the running gateway; exit 0 when healthy\n  check-catalog <path>  validate a candidate catalog against GATEWAY_CONFIG_PATH (and against the\n                        utility declaration at GATEWAY_UTILITY_PATH when set and non-empty; unset or\n                        empty = no utility file); print the catalog revision\n  --check-config        validate a config + catalog + utility triple together and exit 0/1 (error on\n                        stderr); binds no port, starts no reloader or telemetry, reads no env file.\n                        Defaults: --config GATEWAY_CONFIG_PATH else gateway.config.json; --catalog\n                        GATEWAY_CATALOG_PATH else catalog/catalog.json; --utility GATEWAY_UTILITY_PATH\n                        (unset or --utility '' = no utility file). Credentials are checked against a\n                        placeholder environment: every credential variable the config names\n                        (AUTH_STATIC_API_KEYS, INFERENCE_ROUTER_GATEWAY_KEY, apiKeyEnv, peer\n                        outboundKeyEnv/inboundKeyEnv, client keyEnv) resolves to placeholder-<NAME>; nothing else is set\n  -h, --help            print this usage and exit 0\n\nSignals (serve): SIGTERM/SIGINT drain and exit 0 within 5 s; SIGUSR1 retires the generation\n(stop accepting, finish in-flight requests, exit 0; exit 3 when INFERENCE_ROUTER_RETIRE_DEADLINE_MS\ncut them). Sockets handed over by systemd (LISTEN_FDS) are served instead of HOST/PORT.\n";
+const USAGE: &str = "usage: inference-router [serve | healthcheck | check-catalog <path> [--policy P] | check-catalog --fleet --repo R --policy P | --check-config [--config P] [--catalog P] [--utility P] [--policy P]]\n\n  serve (default)       run the gateway\n  healthcheck           probe the running gateway; exit 0 when healthy\n  check-catalog <path>  validate a candidate catalog against GATEWAY_CONFIG_PATH (and against the\n                        utility declaration at GATEWAY_UTILITY_PATH when set and non-empty; unset or\n                        empty = no utility file; and the serving policy at --policy P, else\n                        GATEWAY_POLICY_PATH, checked against the pair and the config's node, peer\n                        and client names); print the catalog revision (then `policy <revision>`)\n  check-catalog --fleet --repo R --policy P\n                        validate serving policy P against every node of checkout R (each\n                        router/nodes/<n>.gateway.config.json with its own catalog/utility file\n                        else router/catalog/*): each node's own slices, every label ref and effort\n                        against the owning node, every live label reachable from every node; one\n                        `node <name> ok <catalog revision>` line per node, else exit 1 with one\n                        `node <name>: <reason>` line per failure on stderr\n  --check-config        validate a config + catalog + utility (+ policy) set together and exit 0/1\n                        (error on stderr); binds no port, starts no reloader or telemetry, reads no\n                        env file. Defaults: --config GATEWAY_CONFIG_PATH else gateway.config.json;\n                        --catalog GATEWAY_CATALOG_PATH else catalog/catalog.json; --utility\n                        GATEWAY_UTILITY_PATH (unset or --utility '' = no utility file); --policy\n                        GATEWAY_POLICY_PATH (unset or --policy '' = no policy). Credentials are checked against a\n                        placeholder environment: every credential variable the config names\n                        (AUTH_STATIC_API_KEYS, INFERENCE_ROUTER_GATEWAY_KEY, apiKeyEnv, peer\n                        outboundKeyEnv/inboundKeyEnv, client keyEnv) resolves to placeholder-<NAME>; nothing else is set\n  -h, --help            print this usage and exit 0\n\nSignals (serve): SIGTERM/SIGINT drain and exit 0 within 5 s; SIGUSR1 retires the generation\n(stop accepting, finish in-flight requests, exit 0; exit 3 when INFERENCE_ROUTER_RETIRE_DEADLINE_MS\ncut them). Sockets handed over by systemd (LISTEN_FDS) are served instead of HOST/PORT.\n";
 
 fn main() -> ExitCode {
     // Help wins over every subcommand and is answered before any config, key or socket is touched.
@@ -61,7 +61,7 @@ async fn run(inherited: Vec<std::net::TcpListener>) -> ExitCode {
             }
             Err(e) => Err(e),
         },
-        Some("check-catalog") => check_catalog(std::env::args().nth(2)),
+        Some("check-catalog") => check_catalog(std::env::args().skip(2).collect()),
         Some(other) => Err(format!(
             "unknown subcommand {other:?}; usage: inference-router [serve|healthcheck|check-catalog <path>|--check-config]"
         )),
@@ -80,24 +80,64 @@ fn finish(result: Result<(), String>) -> ExitCode {
 }
 
 /// Validate a candidate catalog against the static config (and the utility declaration at
-/// `GATEWAY_UTILITY_PATH` when set and non-empty) without binding a port; prints the catalog
-/// revision on success. Needs only `GATEWAY_CONFIG_PATH` (no gateway or provider keys).
-fn check_catalog(path: Option<String>) -> Result<(), String> {
-    let path = path.ok_or("usage: inference-router check-catalog <path>")?;
-    let providers = config::load_static_providers(&env)?;
+/// `GATEWAY_UTILITY_PATH` when set and non-empty, and the serving policy at `--policy P` else
+/// `GATEWAY_POLICY_PATH`) without binding a port; prints the catalog revision on success (and
+/// `policy <revision>` when a policy was checked). Needs only `GATEWAY_CONFIG_PATH` (no gateway or
+/// provider keys). `check-catalog --fleet --repo <root> --policy <path>` checks a policy against
+/// every node of a checkout instead (`policy::check_fleet`).
+fn check_catalog(args: Vec<String>) -> Result<(), String> {
+    let mut path = None;
+    let mut policy = inference_router::policy::path_from_env(&env);
+    let mut fleet = false;
+    let mut repo = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--fleet" => fleet = true,
+            "--repo" => repo = Some(it.next().ok_or("check-catalog: --repo needs a value")?),
+            "--policy" => {
+                let v = it.next().ok_or("check-catalog: --policy needs a value")?;
+                policy = (!v.trim().is_empty()).then(|| v.into());
+            }
+            _ if path.is_none() && !a.starts_with("--") => path = Some(a),
+            _ => return Err(format!("check-catalog: unknown argument {a:?}")),
+        }
+    }
+    if fleet {
+        let repo = repo.ok_or("check-catalog --fleet needs --repo <root>")?;
+        let policy = policy.ok_or("check-catalog --fleet needs --policy <path>")?;
+        for line in inference_router::policy::check_fleet(repo.as_ref(), &policy)? {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    let path = path.ok_or(
+        "usage: inference-router check-catalog <path> [--policy P] | check-catalog --fleet --repo R --policy P",
+    )?;
+    let (providers, node) = config::load_static_names(&env)?;
     let utility = inference_router::utility::path_from_env(&env);
-    let cat = catalog::load_pair(&providers, path.as_ref(), utility.as_deref())?;
+    let cat = catalog::load_triple(
+        &providers,
+        &node,
+        path.as_ref(),
+        utility.as_deref(),
+        policy.as_deref(),
+    )?;
     println!("{}", cat.revision);
+    if let Some(p) = &cat.policy {
+        println!("policy {}", p.revision);
+    }
     Ok(())
 }
 
-/// `--check-config [--config P] [--catalog P] [--utility P]` (defaults in `USAGE`).
+/// `--check-config [--config P] [--catalog P] [--utility P] [--policy P]` (defaults in `USAGE`).
 fn check_config(args: Vec<String>) -> Result<(), String> {
     let mut config = crate::env("GATEWAY_CONFIG_PATH")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "gateway.config.json".into());
     let mut cat = catalog::path_from_env(&env);
     let mut utility = inference_router::utility::path_from_env(&env);
+    let mut policy = inference_router::policy::path_from_env(&env);
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
         let value = it
@@ -108,8 +148,10 @@ fn check_config(args: Vec<String>) -> Result<(), String> {
             "--catalog" => cat = value.into(),
             "--utility" if value.trim().is_empty() => utility = None,
             "--utility" => utility = Some(value.into()),
+            "--policy" if value.trim().is_empty() => policy = None,
+            "--policy" => policy = Some(value.into()),
             _ => return Err(format!("--check-config: unknown argument {flag:?}")),
         }
     }
-    app::check_config(&config, &cat, utility.as_deref())
+    app::check_config(&config, &cat, utility.as_deref(), policy.as_deref())
 }

@@ -264,6 +264,9 @@ fn a_selected_but_missing_or_invalid_policy_is_fatal_at_startup() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The observer's probe target for a gateway started from the context fixture (discard port).
+const DEAD_SIDECAR: &str = "http://127.0.0.1:9/healthz";
+
 async fn serve(state: Arc<app::AppState>) -> String {
     let (tx, rx) = tokio::sync::oneshot::channel();
     tokio::spawn(app::serve(state, move |a| tx.send(a).unwrap()));
@@ -285,6 +288,8 @@ async fn health_reports_the_policy_only_when_one_is_selected() {
     let mut settings = t.settings;
     settings.host = "127.0.0.1".into();
     settings.port = 0;
+    // The fixture's `codex-x` sits at the sidecar origin; probe a dead port, never the host's.
+    settings.observe.sidecar_url = DEAD_SIDECAR.into();
     let state = app::state_with(settings, t.holder.clone(), telemetry::from_env(&env)).unwrap();
     let gw = serve(state).await;
     let h = get_json(format!("{gw}/health")).await;
@@ -303,6 +308,7 @@ async fn health_reports_the_policy_only_when_one_is_selected() {
     let mut s = config::check_file(&cfg.to_string_lossy()).unwrap();
     s.port = 0;
     s.host = "127.0.0.1".into();
+    s.observe.sidecar_url = DEAD_SIDECAR.into();
     let holder = Holder::load_with_utility(s.providers.clone(), cat, Some(util)).unwrap();
     let state = app::state_with(s, Arc::new(holder), telemetry::from_env(&env)).unwrap();
     let gw = serve(state).await;

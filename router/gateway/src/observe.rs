@@ -8,8 +8,8 @@
 //! (`dev:inode`), else by a `LOCK_SH|LOCK_NB` try on a read-only fd released at once.
 //!
 //! A tier is observed only where this node's config routes to it: the llama tier when a
-//! self-served provider shares the llama URL's origin, the sidecar when a provider shares the
-//! sidecar URL's origin (`healthcheck::same_origin`), ONNX when the llama tier is observed on
+//! self-served provider shares the llama URL's origin, the sidecar when a provider is
+//! classed as served by it at load (`Provider::sidecar`), ONNX when the llama tier is observed on
 //! the fleet port pair (or its URL is set explicitly). A node without a tier never observes it.
 
 use crate::config::{Env, Provider};
@@ -142,7 +142,7 @@ impl Plan {
             let Some(b) = p.baseurl.as_deref() else {
                 continue;
             };
-            if p.self_served() || !same_origin(b, &env.sidecar_url) {
+            if p.self_served() || !p.sidecar {
                 continue;
             }
             let persona = reqwest::Url::parse(b)

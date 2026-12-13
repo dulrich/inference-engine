@@ -248,6 +248,57 @@ async fn an_allow_row_narrows_requests_and_the_listing() {
     );
 }
 
+/// The allow check decides on the (provider, model) pair routing resolves: bare, provider-
+/// qualified (case-folded prefix), slash-bearing bare and ambiguous ids.
+#[tokio::test]
+async fn an_allow_entry_names_the_resolved_provider_and_model() {
+    let s = stub().await;
+    let u = s.url();
+    let cfg = json!({"host": "127.0.0.1", "port": 0, "nodeName": "tower", "peers": [], "providers": [
+        {"name": "alpha", "type": "anthropic", "apikey": "a", "baseurl": format!("{u}/alpha")},
+        {"name": "beta", "type": "anthropic", "apikey": "b", "baseurl": format!("{u}/beta")}]});
+    let cat = json!({"schema": "model-catalog-v1", "providers": {
+        "alpha": {"models": [{"id": "m"}, {"id": "qwen/qwen3.8-flash"}]},
+        "beta": {"models": [{"id": "m"}, {"id": "qwen3.8-flash"}]}}})
+    .to_string();
+    let run = |allow: Value, cases: Vec<(&'static str, u16)>| {
+        let (cfg, cat) = (cfg.clone(), cat.clone());
+        async move {
+            let mut spec = Spec::new(cfg, cat);
+            spec.policy = Some(policy(json!({"allow": {"tower": {"local": allow}}})));
+            let a = start(spec).await;
+            for (id, want) in cases {
+                let (st, v) = post(&a.url, "/v1/messages", Some(KEY), &msg(id)).await;
+                assert_eq!(st, want, "{id}: {v}");
+            }
+        }
+    };
+    // A case-folded provider prefix admits that provider's id, bare or qualified; another
+    // provider's id and a slash-bearing id by its tail (here another provider's id) are not.
+    run(
+        json!(["ALPHA/m", "qwen3.8-flash"]),
+        vec![
+            ("alpha/m", 200),
+            ("m", 200),
+            ("beta/m", 403),
+            ("qwen/qwen3.8-flash", 403),
+        ],
+    )
+    .await;
+    // Ambiguous `m` resolves to `alpha` (first default route), so `beta/m` does not admit it; a
+    // slash-bearing bare id matches whole or under its provider's prefix.
+    run(
+        json!(["beta/m", "qwen/qwen3.8-flash"]),
+        vec![
+            ("m", 403),
+            ("BETA/m", 200),
+            ("qwen/qwen3.8-flash", 200),
+            ("alpha/qwen/qwen3.8-flash", 200),
+        ],
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_named_client_is_its_ceiling_and_its_allow_row() {
     let s = stub().await;

@@ -10,14 +10,13 @@
 
 use crate::catalog::{prefixed, revision, Catalog};
 use crate::config::{Credential, Env, Kind, Settings};
+use crate::effort::{self, Effort};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "serving-policy-v1";
-/// The closed label effort set (`null` = leave the client's).
-pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The known top-level keys; anything else is ignored with a warning.
 pub const SECTIONS: [&str; 6] = [
     "schema",
@@ -46,7 +45,7 @@ pub struct Ref {
 pub struct Label {
     pub name: String,
     pub group: String,
-    /// One of `EFFORTS`, or `null` (utility labels, or leave the client's).
+    /// One of `effort::REQUESTABLE`, or `null` (utility labels, or leave the client's).
     pub effort: Option<String>,
     pub targets: Vec<Ref>,
     #[serde(default)]
@@ -253,9 +252,13 @@ fn deliverable(cat: &Catalog, id: &str, effort: Option<&str>) -> Result<(), Stri
         ));
     }
     if p.native_messages {
-        let rows = p.effort_kwargs.get(&model);
-        let has = |l: &str| rows.is_some_and(|r| r.contains_key(l));
-        if has(level) || (matches!(level, "xhigh" | "max") && has("high")) {
+        // Rows name only `effort::ALL` keys (`config::check_effort_levels`).
+        let row = p
+            .effort_kwargs
+            .get(&model)
+            .zip(Effort::parse(level))
+            .and_then(|(rows, l)| effort::row_for(rows, l));
+        if row.is_some() {
             return Ok(());
         }
         return Err(format!(
@@ -263,7 +266,7 @@ fn deliverable(cat: &Catalog, id: &str, effort: Option<&str>) -> Result<(), Stri
         ));
     }
     if p.kind == Kind::Anthropic {
-        let codex = p.name.starts_with("codex-") && p.credential != Credential::UpstreamGateway;
+        let codex = p.sidecar && p.credential != Credential::UpstreamGateway;
         if codex && CODEX_SUFFIXES.iter().any(|s| model.ends_with(s)) {
             return Err(format!(
                 "effort {level:?} is not deliverable on {id:?}: a codex effort-suffix id wins over the body"
@@ -329,9 +332,10 @@ pub fn check(bytes: &[u8], ctx: &NodeContext, cat: &Catalog) -> Result<Policy, S
             ));
         }
         if let Some(e) = &l.effort {
-            if !EFFORTS.contains(&e.as_str()) {
+            if Effort::parse_requestable(e).is_none() {
                 return err(format!(
-                    "label {id:?}: effort {e:?} is not one of {EFFORTS:?} or null"
+                    "label {id:?}: effort {e:?} is not one of {:?} or null",
+                    crate::effort::REQUESTABLE
                 ));
             }
         }

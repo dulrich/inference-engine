@@ -182,28 +182,104 @@ fn principal(st: &AppState, caller: Caller) -> Option<&str> {
     }
 }
 
-/// `a` and `b` name the same id: equal, or one is the other's `provider/` form.
-fn same_id(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim(), b.trim());
-    let bare = |x: &str| x.split_once('/').map(|(_, r)| r.to_string());
-    a == b || bare(a).as_deref() == Some(b) || bare(b).as_deref() == Some(a)
+/// What an `allow` entry is compared against: a routed id as the (provider, model) pair it
+/// resolves to, or a label (or an id nothing resolves) as itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject<'a> {
+    Pair(&'a str, &'a str),
+    Name(&'a str),
 }
 
-/// The policy's `allow.<thisNode>.<principal>` row admits `id` (an id or a label); no policy,
-/// no node name, no slice or no row = allowed. It only narrows inside the `clients[]` ceiling.
-pub(crate) fn policy_allows(st: &AppState, cat: &Catalog, principal: &str, id: &str) -> bool {
+impl Subject<'_> {
+    /// The allow entry `entry` names this subject: a pair by `catalog::names` (the bare model
+    /// or `provider/model` with a case-folded prefix, routing's comparison), a name exactly.
+    pub fn admitted_by(&self, entry: &str) -> bool {
+        match *self {
+            Subject::Pair(provider, model) => names(provider, model, entry),
+            Subject::Name(n) => entry.trim() == n.trim(),
+        }
+    }
+}
+
+/// The subject a listed or label id stands for, without a routing decision: a policy label as
+/// itself; `prefix/model` whose prefix names a configured provider (case-folded) as that pair;
+/// another `prefix/model` (a peer's advertised id) as its split; anything else as itself.
+pub fn subject_of<'a>(cat: &'a Catalog, id: &'a str) -> Subject<'a> {
+    let id = id.trim();
+    if cat
+        .policy
+        .as_deref()
+        .is_some_and(|p| p.labels.contains_key(id))
+    {
+        return Subject::Name(id);
+    }
+    let Some((h, m)) = id
+        .split_once('/')
+        .filter(|(h, m)| !h.trim().is_empty() && !m.trim().is_empty())
+    else {
+        return Subject::Name(id);
+    };
+    match cat
+        .providers
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(h.trim()))
+    {
+        Some(p) => Subject::Pair(&p.name, m.trim()),
+        None => Subject::Pair(h.trim(), m.trim()),
+    }
+}
+
+/// The subject of a routed request on the decision `federate` took: the first callable local
+/// candidate's provider and model, else the first relaying peer's advertised id, else
+/// `subject_of` the requested id.
+fn routed_subject<'a>(
+    cat: &'a Catalog,
+    cls: &'a Classified,
+    decided: &'a Federated,
+    requested: &'a str,
+) -> Subject<'a> {
+    let local = match &cls.local {
+        Local::Targets(t) | Local::CountTokens { targets: t, .. } => {
+            t.iter().find_map(|t| t.plan.as_ref().ok())
+        }
+        Local::Utility(c) | Local::Systemone(c) => Some(c),
+        Local::Refused(_) => None,
+    };
+    if let Some(c) = local.filter(|c| !c.model.is_empty()) {
+        return Subject::Pair(&c.provider.name, &c.model);
+    }
+    match decided {
+        Federated::Peers(v) | Federated::Local { fallback: v } if !v.is_empty() => {
+            subject_of(cat, &v[0].1)
+        }
+        _ => subject_of(cat, requested),
+    }
+}
+
+/// The policy's `allow.<thisNode>.<principal>` row admits `subject`; no policy, no node name,
+/// no slice or no row = allowed. It only narrows inside the `clients[]` ceiling.
+pub(crate) fn policy_allows(
+    st: &AppState,
+    cat: &Catalog,
+    principal: &str,
+    subject: Subject<'_>,
+) -> bool {
     let (Some(p), Some(node)) = (cat.policy.as_deref(), st.settings.node_name.as_deref()) else {
         return true;
     };
     match p.allow.get(node).and_then(|s| s.get(principal)) {
         None => true,
-        Some(list) => list.iter().any(|x| same_id(x, id)),
+        Some(list) => list.iter().any(|x| subject.admitted_by(x)),
     }
 }
 
-/// The caller's principal and whether its `allow` row admits `id`.
+/// The caller's principal and whether its `allow` row admits `id` (`subject_of`).
 pub(crate) fn caller_allows(st: &AppState, cat: &Catalog, caller: Caller, id: &str) -> bool {
-    principal(st, caller).is_none_or(|p| policy_allows(st, cat, p, id))
+    caller_admits(st, cat, caller, subject_of(cat, id))
+}
+
+fn caller_admits(st: &AppState, cat: &Catalog, caller: Caller, subject: Subject<'_>) -> bool {
+    principal(st, caller).is_none_or(|p| policy_allows(st, cat, p, subject))
 }
 
 fn policy_refusal(guard: &mut Guard, requested: &str) -> Response {
@@ -302,7 +378,14 @@ pub(crate) fn federate(
         }
     }
     let routable = declared || !matches!(decided, Federated::Local { .. });
-    if routable && !caller_allows(st, cat, adm.caller, requested) {
+    if routable
+        && !caller_admits(
+            st,
+            cat,
+            adm.caller,
+            routed_subject(cat, cls, &decided, requested),
+        )
+    {
         return Err(policy_refusal(guard, requested));
     }
     Ok(decided)

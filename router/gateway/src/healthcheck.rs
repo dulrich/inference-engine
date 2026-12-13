@@ -53,8 +53,9 @@ pub async fn check(
     status_ok(&client, sidecar_url, sidecar_key).await
 }
 
-/// The sidecar is probed only when some provider's `baseurl` shares the sidecar URL's origin
-/// (scheme, host, port). A config that cannot be read keeps the probe (fail-closed, today's
+/// The sidecar is probed only when some provider is served by it (`Provider::sidecar`: its
+/// `baseurl` shares the sidecar URL's origin, classified at load against the same URL). A
+/// config that cannot be read keeps the probe (fail-closed, today's
 /// behaviour); a chained node with no local sidecar provider is healthy without one.
 pub fn probes_sidecar(providers: Option<&[Arc<Provider>]>, sidecar_url: &str) -> bool {
     let Some(providers) = providers else {
@@ -63,16 +64,12 @@ pub fn probes_sidecar(providers: Option<&[Arc<Provider>]>, sidecar_url: &str) ->
     if Url::parse(sidecar_url).is_err() {
         return true;
     }
-    providers.iter().any(|p| {
-        p.baseurl
-            .as_deref()
-            .is_some_and(|b| same_origin(b, sidecar_url))
-    })
+    providers.iter().any(|p| p.sidecar)
 }
 
 /// Whether two URLs share an origin (scheme, host, port); an unparsable one shares none. The
-/// one rule both this probe and the node observer (`crate::observe`) use to decide that a
-/// provider is served by the co-located sidecar.
+/// one rule that decides a provider is served by the co-located sidecar (`Provider::sidecar`
+/// at load, and the node observer against its own sidecar URL, `crate::observe`).
 pub fn same_origin(a: &str, b: &str) -> bool {
     match (Url::parse(a), Url::parse(b)) {
         (Ok(a), Ok(b)) => a.origin() == b.origin(),

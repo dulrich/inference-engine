@@ -243,6 +243,20 @@ const TOWER_POLICY: &str = r#"{"schema":"serving-policy-v1",
  "models":{"fx-chat":{"fx-tower":["fx-chat-q4"]},"fx-off":{"fx-tower":["fx-chat-off"]}},
  "enablement":{"fx-tower":{"fx-off":false}}}"#;
 
+/// The tower config loaded with the stub as its sidecar URL (the env var production uses for both
+/// the load-time `Provider::sidecar` classification and the observer's probe target).
+fn tower_settings(stub: &str) -> config::Settings {
+    let side = format!("{stub}/healthz");
+    let env = env_of(&[
+        ("AUTH_STATIC_API_KEYS", KEY),
+        (
+            inference_router::healthcheck::SIDECAR_URL_ENV,
+            side.as_str(),
+        ),
+    ]);
+    config::from_json(&tower_config(stub), &env).unwrap()
+}
+
 fn tower_env(stub: &str) -> ObserveEnv {
     ObserveEnv {
         llama_url: Some(stub.to_string()),
@@ -256,7 +270,7 @@ fn tower_env(stub: &str) -> ObserveEnv {
 #[tokio::test]
 async fn observer_reads_only_allowlisted_paths_and_a_degraded_persona_is_its_own() {
     let stub = scripted(llama_stub_script()).await;
-    let settings = config::from_json(&tower_config(&stub.url()), &no_env).unwrap();
+    let settings = tower_settings(&stub.url());
     let observer = Observer::new(&settings.providers, tower_env(&stub.url()));
     assert_eq!(observer.plan.persona_of("codex-down"), Some("codex-down"));
     assert!(observer.plan.persona_of("chain").is_none());
@@ -341,6 +355,25 @@ fn a_node_without_a_tier_never_observes_it() {
     let p = Plan::new(&s.providers, &off);
     assert!(p.llama.is_none() && p.onnx.is_none());
     assert!(ObserveEnv::from_env(&env_of(&[(observe::INTERVAL_ENV, "16000")])).is_err());
+}
+
+/// The sidecar is classified once at load by origin, never by name: a provider not named
+/// `codex-*` at the sidecar origin is the sidecar; a `codex-*` provider elsewhere is not.
+#[test]
+fn the_sidecar_is_classified_by_origin_at_load() {
+    let cfg = json!({"providers": [
+        {"name": "persona", "type": "anthropic", "apikey": "k",
+         "baseurl": "http://127.0.0.1:4877/persona"},
+        {"name": "codex-elsewhere", "type": "anthropic", "apikey": "k",
+         "baseurl": "http://127.0.0.1:9/codex-elsewhere"}
+    ]});
+    let s = config::from_json(&cfg, &no_env).unwrap();
+    let sidecar: Vec<bool> = s.providers.iter().map(|p| p.sidecar).collect();
+    assert_eq!(sidecar, vec![true, false]);
+    let e = ObserveEnv::from_env(&no_env).unwrap();
+    let (_, _, personas) = Plan::new(&s.providers, &e).sidecar.unwrap();
+    assert_eq!(personas.len(), 1);
+    assert_eq!(personas[0].persona, "persona");
 }
 
 fn tower_catalog_snapshot(settings: &config::Settings) -> catalog::Catalog {
@@ -763,7 +796,7 @@ fn telemetry_retention_never_touches_the_fleet_status_file() {
 async fn a_lock_taken_between_ticks_is_exclusive_inference_on_the_next_tick() {
     use std::os::fd::AsRawFd;
     let stub = scripted(llama_stub_script()).await;
-    let settings = config::from_json(&tower_config(&stub.url()), &no_env).unwrap();
+    let settings = tower_settings(&stub.url());
     let dir = tmpdir("tick-lock");
     let lock = dir.join("cron.lock");
     std::fs::write(&lock, "").unwrap();

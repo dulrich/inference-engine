@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::effort::{self, Effort};
 pub use crate::env::Env;
 use crate::env::{self as envp, trimmed as read_str};
 
@@ -14,8 +15,6 @@ const DEFAULT_BODY_LIMIT: usize = 50 * 1024 * 1024;
 /// Connect bound per attempt; with the one connect-only retry a blackholed upstream fails in
 /// about 2 × 3 s + 150 ms.
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 3000;
-/// Effort levels an `effortKwargs` row may name (the levels `derive_effort_level` emits).
-const EFFORT_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "disabled"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum Kind {
@@ -91,6 +90,10 @@ pub struct Provider {
     /// `effortDelivery: "output_config"` models (catalog-filled, like `effort_kwargs`).
     pub native_effort: NativeEffort,
     pub max_output_tokens: MaxOutputTokens,
+    /// The co-located codex sidecar serves this provider: its `baseurl` shares the sidecar
+    /// URL's origin (`healthcheck::same_origin` against `healthcheck::sidecar_url`), classified
+    /// once at load.
+    pub sidecar: bool,
 }
 
 impl Provider {
@@ -227,29 +230,37 @@ fn parse_provider(item: &Value, env: Env) -> Result<Provider, String> {
     // An `apiKeyEnv` unset at runtime leaves the leg uncredentialed (per-request 503), never a
     // startup error: optional legs must not stop the gateway.
     let apikey = apikey.or_else(|| key_env.and_then(|e| read_str(env(&e))));
+    let baseurl = read_str(f.baseurl).map(|b| b.trim_end_matches('/').to_string());
+    let sidecar_url = crate::healthcheck::sidecar_url(env);
+    let sidecar = baseurl
+        .as_deref()
+        .is_some_and(|b| crate::healthcheck::same_origin(b, &sidecar_url));
     Ok(Provider {
         name: f.name.trim().to_string(),
         kind: f.kind,
         credential: f.credential,
         apikey,
-        baseurl: read_str(f.baseurl).map(|b| b.trim_end_matches('/').to_string()),
+        baseurl,
         models: Vec::new(),
         native_messages: f.local_leg == Some(LocalLeg::NativeMessages),
         credentialed,
         effort_kwargs: EffortKwargs::new(),
         native_effort: NativeEffort::new(),
         max_output_tokens: MaxOutputTokens::new(),
+        sidecar,
     })
 }
 
-/// Every level an `effortKwargs` row names is in the closed `EFFORT_LEVELS` set.
+/// Every level an `effortKwargs` row names is in the closed `effort::ALL` set (the levels
+/// `derive_effort_level` emits).
 pub(crate) fn check_effort_levels(
     model: &str,
     levels: &HashMap<String, Map<String, Value>>,
 ) -> Result<(), String> {
-    match levels.keys().find(|l| !EFFORT_LEVELS.contains(&l.as_str())) {
+    match levels.keys().find(|l| Effort::parse(l).is_none()) {
         Some(l) => Err(format!(
-            "effortKwargs[{model:?}] level {l:?} is not one of {EFFORT_LEVELS:?}"
+            "effortKwargs[{model:?}] level {l:?} is not one of {:?}",
+            effort::NAMES
         )),
         None => Ok(()),
     }

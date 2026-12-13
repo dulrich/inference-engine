@@ -80,11 +80,11 @@ pub struct Exposure {
 pub const MODEL_KEY_PROVIDER: &str = "claude-local";
 /// The closed `effortDelivery` vocabulary; the first is the default when the key is absent.
 pub const EFFORT_DELIVERIES: [&str; 2] = ["chat_template_kwargs", "output_config"];
-/// The levels an `output_config` map must carry (complete, so a derived level never falls
-/// through to the backend's own budget mapping).
-const NATIVE_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "disabled"];
-/// The `reasoning_effort` words the native backend (Strata `qwen4_dialect.py` `EFFORT`) accepts.
-const NATIVE_WORDS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// The levels an `output_config` map must carry: every level (complete, so a derived level never
+/// falls through to the backend's own budget mapping).
+const NATIVE_LEVELS: [&str; 6] = crate::effort::NAMES;
+/// The native backend's `reasoning_effort` words (Strata `qwen4_dialect.py` `EFFORT`).
+const NATIVE_WORDS: &[&str] = crate::effort::REQUESTABLE;
 
 impl Entry {
     /// `effortDelivery: "output_config"`.

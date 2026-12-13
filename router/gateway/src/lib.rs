@@ -5,6 +5,7 @@ pub mod auth;
 pub mod catalog;
 pub mod clients;
 pub mod config;
+pub mod effort;
 pub mod env;
 pub mod federation;
 pub mod generation;

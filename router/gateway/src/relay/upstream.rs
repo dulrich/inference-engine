@@ -308,7 +308,8 @@ fn delivered_on(c: &Candidate, level: &str) -> Option<String> {
         (Leg::Peer, _) | (_, Credential::UpstreamGateway) => None,
         (Leg::Anthropic, Credential::ProviderKey)
             if c.provider.baseurl.as_deref().is_some_and(loopback_baseurl)
-                && matches!(level, "xhigh" | "max") =>
+                && crate::effort::Effort::parse_requestable(level)
+                    .is_some_and(crate::effort::Effort::falls_back_to_high) =>
         {
             Some("high".into())
         }
@@ -355,12 +356,7 @@ pub(crate) fn prepare(
         out["output_config"]["effort"] = Value::String(level.to_string());
         // A client `thinking: disabled` would win the derivation downstream (0007/0009 on a
         // peer's or chained router's local leg): the label's level is authoritative, so drop it.
-        let disabled = out
-            .get("thinking")
-            .and_then(|t| t.get("type"))
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.trim().eq_ignore_ascii_case("disabled"));
-        if disabled {
+        if crate::effort::thinking_disabled(&out) {
             if let Some(o) = out.as_object_mut() {
                 o.remove("thinking");
             }

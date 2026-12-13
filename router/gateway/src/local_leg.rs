@@ -5,6 +5,7 @@
 //! (`ctx.route` tells them apart). Chat-completions ingress to the same provider never calls it.
 
 use crate::config::{EffortKwargs, MaxOutputTokens, Provider};
+use crate::effort::{self, Effort};
 use crate::relay::{ByteStream, Route};
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -356,35 +357,33 @@ fn norm(v: Option<&Value>) -> Option<String> {
 /// (each of the five levels onto itself), else an `enabled` numeric `budget_tokens`
 /// (`< 2048` low, `< 8192` medium, else high), else none.
 pub fn derive_effort_level(body: &Value) -> Option<&'static str> {
-    let thinking = body.get("thinking").filter(|t| t.is_object());
-    let ttype = norm(thinking.and_then(|t| t.get("type")));
-    if ttype.as_deref() == Some("disabled") {
-        return Some("disabled");
+    derive(body).map(Effort::name)
+}
+
+fn derive(body: &Value) -> Option<Effort> {
+    if effort::thinking_disabled(body) {
+        return Some(Effort::Disabled);
     }
+    let thinking = body.get("thinking").filter(|t| t.is_object());
     let effort = norm(
         body.get("output_config")
             .filter(|o| o.is_object())
             .and_then(|o| o.get("effort")),
     );
-    if let Some(e) = effort {
-        if let Some(l) = ["low", "medium", "high", "xhigh", "max"]
-            .into_iter()
-            .find(|l| *l == e)
-        {
-            return Some(l);
-        }
+    if let Some(l) = effort.as_deref().and_then(Effort::parse_requestable) {
+        return Some(l);
     }
-    if ttype.as_deref() == Some("enabled") {
+    if norm(thinking.and_then(|t| t.get("type"))).as_deref() == Some("enabled") {
         if let Some(b) = thinking
             .and_then(|t| t.get("budget_tokens"))
             .and_then(Value::as_f64)
         {
             return Some(if b < 2048.0 {
-                "low"
+                Effort::Low
             } else if b < 8192.0 {
-                "medium"
+                Effort::Medium
             } else {
-                "high"
+                Effort::High
             });
         }
     }
@@ -413,17 +412,7 @@ pub fn apply_effort_kwargs(body: &mut Value, effort_kwargs: &EffortKwargs, model
     let Some(levels) = effort_kwargs.get(model) else {
         return;
     };
-    let Some(level) = derive_effort_level(body) else {
-        return;
-    };
-    let row = levels.get(level).or_else(|| {
-        if matches!(level, "xhigh" | "max") {
-            levels.get("high")
-        } else {
-            None
-        }
-    });
-    let Some(row) = row else {
+    let Some((_, row)) = derive(body).and_then(|l| effort::row_for(levels, l)) else {
         return;
     };
     let merged = merge_kwargs(row, body.get("chat_template_kwargs"));
@@ -439,14 +428,7 @@ pub fn apply_label_effort(
     level: &str,
 ) -> Option<&'static str> {
     let levels = effort_kwargs.get(model)?;
-    let level: &'static str = ["low", "medium", "high", "xhigh", "max"]
-        .into_iter()
-        .find(|l| *l == level)?;
-    let (used, row) = match levels.get(level) {
-        Some(r) => (level, r),
-        None if matches!(level, "xhigh" | "max") => ("high", levels.get("high")?),
-        None => return None,
-    };
+    let (used, row) = effort::row_for(levels, Effort::parse_requestable(level)?)?;
     // Row wins: the caller's kwargs are the base, the row merged over them.
     let caller = body
         .get("chat_template_kwargs")
@@ -454,7 +436,7 @@ pub fn apply_label_effort(
         .cloned()
         .unwrap_or_default();
     body["chat_template_kwargs"] = merge_kwargs(&caller, Some(&Value::Object(row.clone())));
-    Some(used)
+    Some(used.name())
 }
 
 /// `effortDelivery: "output_config"`: the level (`forced`, else derived) row is delivered as
@@ -472,19 +454,10 @@ pub fn apply_native_effort(
     forced: Option<&str>,
 ) -> Option<&'static str> {
     let level = match forced {
-        Some(l) => ["low", "medium", "high", "xhigh", "max"]
-            .into_iter()
-            .find(|x| *x == l),
-        None => derive_effort_level(body),
+        Some(l) => Effort::parse_requestable(l),
+        None => derive(body),
     };
-    let row = level.and_then(|l| {
-        let levels = effort_kwargs.get(model)?;
-        match levels.get(l) {
-            Some(r) => Some((l, r)),
-            None if matches!(l, "xhigh" | "max") => Some(("high", levels.get("high")?)),
-            None => None,
-        }
-    });
+    let row = level.and_then(|l| effort::row_for(effort_kwargs.get(model)?, l));
     strip_output_config_effort(body);
     let Some((used, row)) = row else {
         if let Some(Value::Object(t)) = body.get_mut("thinking") {
@@ -493,7 +466,7 @@ pub fn apply_native_effort(
         return None;
     };
     if let Some(word) = row.get("reasoning_effort").and_then(Value::as_str) {
-        if norm(body.get("thinking").and_then(|t| t.get("type"))).as_deref() == Some("disabled") {
+        if effort::thinking_disabled(body) {
             body.as_object_mut()?.remove("thinking");
         }
         match body.get_mut("output_config") {
@@ -505,7 +478,7 @@ pub fn apply_native_effort(
     } else if row.get("enable_thinking") == Some(&Value::Bool(false)) {
         body["thinking"] = json!({"type": "disabled"});
     }
-    Some(used)
+    Some(used.name())
 }
 
 /// Removes `output_config.effort` from the relayed body, after the level was derived and the

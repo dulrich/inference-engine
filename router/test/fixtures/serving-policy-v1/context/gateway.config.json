@@ -6,7 +6,7 @@
     {"name": "claude-local", "type": "openai_chat_completions", "localLeg": "native-messages", "apikey": "local-dummy", "baseurl": "http://127.0.0.1:9/v1"},
     {"name": "anthropic", "type": "anthropic", "credential": "caller-oauth-passthrough", "baseurl": "https://api.anthropic.com"},
     {"name": "openrouter", "type": "openai_chat_completions", "apiKeyEnv": "OPENROUTER_API_KEY", "baseurl": "https://openrouter.ai/api/v1"},
-    {"name": "codex-x", "type": "anthropic", "apiKeyEnv": "CODEX_SIDECAR_KEY", "baseurl": "http://127.0.0.1:9/codex-x"}
+    {"name": "codex-x", "type": "anthropic", "apiKeyEnv": "CODEX_SIDECAR_KEY", "baseurl": "http://127.0.0.1:4877/codex-x"}
   ],
   "peers": [
     {"name": "node-b", "baseurl": "http://127.0.0.2:4813", "outboundKeyEnv": "PEER_KEY_A", "inboundKeyEnv": "PEER_KEY_B"}

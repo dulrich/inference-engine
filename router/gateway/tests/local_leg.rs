@@ -78,6 +78,7 @@ fn ctx(route: Route, streaming: bool) -> LocalLegContext {
             effort_kwargs: six_rows(),
             native_effort: NativeEffort::new(),
             max_output_tokens: MaxOutputTokens::from([(M.into(), 32000)]),
+            sidecar: false,
         }),
         model: M.into(),
         route,

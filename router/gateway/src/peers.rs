@@ -190,15 +190,20 @@ pub struct PeerModel {
 }
 
 impl PeerModel {
-    /// `requested` names this id: the whole id, its bare part, or the prefixed form with a
-    /// case-folded provider prefix (the classifier's comparison, `catalog::names`).
+    /// `requested` names this id (`advertised_names`).
     fn matches(&self, requested: &str) -> bool {
-        self.id == requested.trim()
-            || self
-                .id
-                .split_once('/')
-                .is_some_and(|(p, bare)| crate::catalog::names(p, bare, requested))
+        advertised_names(&self.id, requested)
     }
+}
+
+/// `requested` names the peer-advertised id `advertised`: the whole id, its bare part, or the
+/// prefixed form with a case-folded provider prefix (the classifier's comparison,
+/// `catalog::names`). The one peer-id matcher: advertisements and node-view targets.
+fn advertised_names(advertised: &str, requested: &str) -> bool {
+    advertised == requested.trim()
+        || advertised
+            .split_once('/')
+            .is_some_and(|(p, bare)| crate::catalog::names(p, bare, requested))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -273,6 +278,7 @@ impl Peers {
                     effort_kwargs: EffortKwargs::new(),
                     native_effort: NativeEffort::new(),
                     max_output_tokens: MaxOutputTokens::new(),
+                    sidecar: false,
                 })
             })
             .collect();
@@ -447,13 +453,10 @@ impl Peers {
     pub fn ineligible(&self, i: usize, id: &str) -> Option<String> {
         let views = self.views();
         let v = views.get(i).filter(|v| v.state == "ok")?.view.as_ref()?;
-        let t = v["targets"].as_array()?.iter().find(|t| {
-            let tid = t["id"].as_str().unwrap_or_default();
-            tid == id.trim()
-                || tid
-                    .split_once('/')
-                    .is_some_and(|(p, bare)| crate::catalog::names(p, bare, id))
-        })?;
+        let t = v["targets"]
+            .as_array()?
+            .iter()
+            .find(|t| advertised_names(t["id"].as_str().unwrap_or_default(), id))?;
         (t["eligible"] == Value::Bool(false))
             .then(|| t["reason"].as_str().unwrap_or("disabled").to_string())
     }

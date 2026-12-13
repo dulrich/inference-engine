@@ -20,7 +20,41 @@
     }
   },
   "enablement": {},
-  "labels": {},
+  "labels": {
+    "bge-m3-fleet": {
+      "name": "BGE-M3",
+      "group": "bge-m3",
+      "effort": null,
+      "targets": [
+        {
+          "node": "du-host-c",
+          "id": "bge-m3"
+        }
+      ]
+    },
+    "bge-m3-workstation": {
+      "name": "BGE-M3 · workstation",
+      "group": "bge-m3",
+      "effort": null,
+      "targets": [
+        {
+          "node": "host-a",
+          "id": "bge-m3"
+        }
+      ]
+    },
+    "qwen4-high": {
+      "name": "Qwen4 35B A3B · high",
+      "group": "qwen4-35b-a3b",
+      "effort": "high",
+      "targets": [
+        {
+          "node": "host-a",
+          "id": "qwen4-35b-a3b-iq2xxs-strata-mtp-c256k-kvi8"
+        }
+      ]
+    }
+  },
   "picker": {
     "cc": [
       "claude-local/qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4",

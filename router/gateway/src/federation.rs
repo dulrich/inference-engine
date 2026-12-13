@@ -3,26 +3,32 @@
 
 use crate::app::AppState;
 use crate::auth::Caller;
-use crate::catalog::{Classified, Local};
+use crate::catalog::{names, Catalog, Classified, Local};
 use crate::peers::{CAP_CODE, SCOPE_CODE};
+use crate::policy::{Label, LOCAL_PRINCIPAL};
 use crate::relay::admit::Admitted;
 use crate::relay::reply::{json_response, refuse, typed_error};
 use crate::relay::tap::{relay_stream, Guard};
 use crate::relay::upstream::{
     attempt, failure, into_upstream, prepare, relay_headers, send_once, UpstreamResponse,
 };
-use crate::relay::Route;
+use crate::relay::{fallthrough, relay_one, serve_local, Ask, Route, Served, Yielded};
 use crate::routing::{self, Attempt, Candidate, Leg, Target};
+use crate::status;
 use crate::telemetry::OutcomeKind;
+use crate::utility::UtilityKind;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use serde_json::Value;
-use std::time::{Duration, Instant};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
-/// Where a request is served: here, or relayed to the peers that advertise it.
+/// Where a request is served: here (with the peers a local connect failure falls to), relayed
+/// to the peers that advertise it, or nowhere right now (the typed 503 and its reason).
 pub(crate) enum Federated {
-    Local,
+    Local { fallback: Vec<(usize, String)> },
     Peers(Vec<(usize, String)>),
+    Unavailable(String),
 }
 
 /// A provider a peer key may reach: this node's own local llama provider (native-messages
@@ -57,22 +63,178 @@ fn in_peer_scope(st: &AppState, peer: usize, route: Route, cls: &Classified) -> 
     !ok.is_empty() && ok.iter().all(|c| peer_may_use(st, peer, &c.provider))
 }
 
-/// The federation decision (plan `inference-federation`), keyed on declaration membership
-/// only: a peer-key request is scope-checked and never relayed; a declared id never leaves
-/// the node (even one that refuses locally); `/v1/systemone` and a hop-marked request are
-/// never relayed; otherwise the peers advertising the id, config order.
+// ---------------------------------------------------------------- eligibility + permission
+
+/// The typed 503 for a declared, callable target that is unavailable now.
+pub(crate) fn unavailable(guard: &mut Guard, requested: &str, reason: &str) -> Response {
+    let msg = format!(
+        "Model \"{}\" is not available right now ({reason}).",
+        requested.trim()
+    );
+    let mut b = typed_error(&msg, "api_error", Some(UNAVAILABLE_CODE));
+    b["error"]["reason"] = json!(reason);
+    refuse(guard, 503, UNAVAILABLE_CODE, &b)
+}
+
+/// The typed 503 code (`error.reason` is one of the closed `status::Reason` names).
+pub const UNAVAILABLE_CODE: &str = "target_unavailable";
+/// The typed 404 for a tombstoned label.
+pub const TOMBSTONED_CODE: &str = "label_tombstoned";
+/// The typed 403 for an id or label outside the principal's `allow` row.
+pub const POLICY_SCOPE_CODE: &str = "policy_scope";
+
+/// The effective state of the local target a candidate names (`None` when no status target
+/// matches it: Unknown, tried).
+fn candidate_state(
+    st: &AppState,
+    cat: &Catalog,
+    targets: &[status::Target],
+    c: &Candidate,
+    kind: Option<UtilityKind>,
+) -> Option<status::Effective> {
+    let t = targets.iter().find(|t| {
+        t.provider == c.provider.name && t.kind == kind && names(&t.provider, &t.bare, &c.model)
+    })?;
+    let obs = st.observer.latest();
+    Some(status::effective(
+        st.settings.node_name.as_deref(),
+        t,
+        cat.policy.as_deref(),
+        obs.as_deref(),
+        SystemTime::now(),
+    ))
+}
+
+/// Local eligibility of a classified id: every callable local target known ineligible →
+/// `Some(first reason)`; a known-ineligible target among eligible ones is turned into a failed
+/// plan (`target_unavailable`, 503) so it is skipped. Unknown (`eligible: null`) is tried.
+fn local_unavailable(
+    st: &AppState,
+    cat: &Catalog,
+    route: Route,
+    cls: &mut Classified,
+) -> Option<String> {
+    let ts = status::targets(cat, &st.observer.plan);
+    let off = |c: &Candidate, kind| {
+        candidate_state(st, cat, &ts, c, kind)
+            .filter(|e| e.eligible == Some(false))
+            .map(|e| e.reason.name().to_string())
+    };
+    match &mut cls.local {
+        Local::Utility(c) => off(c, route.utility_kind()),
+        Local::Targets(t) | Local::CountTokens { targets: t, .. } => {
+            let (mut callable, mut out, mut first) = (0, 0, None);
+            for target in t.iter_mut() {
+                let Ok(c) = &target.plan else { continue };
+                callable += 1;
+                if let Some(reason) = off(c, None) {
+                    out += 1;
+                    let msg = format!(
+                        "Target {}/{} is not available right now ({reason}).",
+                        c.provider.name, c.model
+                    );
+                    target.plan = Err(attempt(&c.provider, UNAVAILABLE_CODE, 503, msg));
+                    first.get_or_insert(reason);
+                }
+            }
+            if let Local::CountTokens { targets, candidate } = &mut cls.local {
+                if let Some(c) = targets.iter().find_map(|t| t.plan.as_ref().ok()) {
+                    *candidate = Ok(c.clone());
+                }
+            }
+            (callable > 0 && out == callable).then(|| first.unwrap_or_default())
+        }
+        Local::Systemone(_) | Local::Refused(_) => None,
+    }
+}
+
+/// The advisory peer rule: drop only the peers whose fresh node view says the id is
+/// ineligible; stale, Unknown, `status-unsupported` and pending peers are tried. Returns the
+/// kept peers (config order) and the last skipped peer's reason.
+fn advisory(st: &AppState, peers: Vec<(usize, String)>) -> (Vec<(usize, String)>, Option<String>) {
+    let mut reason = None;
+    let kept = peers
+        .into_iter()
+        .filter(|(i, id)| match st.peers.ineligible(*i, id) {
+            Some(r) => {
+                reason = Some(r);
+                false
+            }
+            None => true,
+        })
+        .collect();
+    (kept, reason)
+}
+
+/// The policy principal of a caller: `local` or the client's name; a peer key has none.
+fn principal(st: &AppState, caller: Caller) -> Option<&str> {
+    match caller {
+        Caller::Local => Some(LOCAL_PRINCIPAL),
+        Caller::Client(i) => Some(st.settings.clients[i].name.as_str()),
+        Caller::Peer(_) => None,
+    }
+}
+
+/// `a` and `b` name the same id: equal, or one is the other's `provider/` form.
+fn same_id(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    let bare = |x: &str| x.split_once('/').map(|(_, r)| r.to_string());
+    a == b || bare(a).as_deref() == Some(b) || bare(b).as_deref() == Some(a)
+}
+
+/// The policy's `allow.<thisNode>.<principal>` row admits `id` (an id or a label); no policy,
+/// no node name, no slice or no row = allowed. It only narrows inside the `clients[]` ceiling.
+pub(crate) fn policy_allows(st: &AppState, cat: &Catalog, principal: &str, id: &str) -> bool {
+    let (Some(p), Some(node)) = (cat.policy.as_deref(), st.settings.node_name.as_deref()) else {
+        return true;
+    };
+    match p.allow.get(node).and_then(|s| s.get(principal)) {
+        None => true,
+        Some(list) => list.iter().any(|x| same_id(x, id)),
+    }
+}
+
+/// The caller's principal and whether its `allow` row admits `id`.
+pub(crate) fn caller_allows(st: &AppState, cat: &Catalog, caller: Caller, id: &str) -> bool {
+    principal(st, caller).is_none_or(|p| policy_allows(st, cat, p, id))
+}
+
+fn policy_refusal(guard: &mut Guard, requested: &str) -> Response {
+    let msg = format!(
+        "Model \"{}\" is not allowed for this caller by the serving policy.",
+        requested.trim()
+    );
+    let b = typed_error(&msg, "permission_error", Some(POLICY_SCOPE_CODE));
+    refuse(guard, 403, POLICY_SCOPE_CODE, &b)
+}
+
+/// The federation decision. Declaration membership still decides whether an id is this node's;
+/// eligibility (plan `inference-console-serving-views` WP-3) decides whether it is served here
+/// now. A peer-key request is scope-checked and never relayed (its own typed 503 when the
+/// local target is ineligible). A declared id is served here when eligible (a local connect
+/// failure falls to the peers that also advertise it), else by those peers under the advisory
+/// rule, else the typed 503 with the local reason. An undeclared id goes to its advertising
+/// peers (advisory rule), else the typed 503 `host-unreachable` when the last-known index has
+/// it, else the route's unknown-id answer. `/v1/systemone` and a hop-marked request are never
+/// relayed.
 #[allow(clippy::result_large_err)]
 pub(crate) fn federate(
     st: &AppState,
+    cat: &Catalog,
     adm: &Admitted,
     guard: &mut Guard,
     route: Route,
     requested: &str,
-    cls: &Classified,
+    cls: &mut Classified,
 ) -> Result<Federated, Response> {
     if let Caller::Peer(i) = adm.caller {
         if in_peer_scope(st, i, route, cls) {
-            return Ok(Federated::Local);
+            if let Some(reason) = local_unavailable(st, cat, route, cls) {
+                return Ok(Federated::Unavailable(reason));
+            }
+            return Ok(Federated::Local {
+                fallback: Vec::new(),
+            });
         }
         let msg = if route == Route::Systemone {
             "/v1/systemone is not served to peers.".to_string()
@@ -86,16 +248,38 @@ pub(crate) fn federate(
         let b = typed_error(&msg, "permission_error", Some(SCOPE_CODE));
         return Err(refuse(guard, 403, "peer_scope", &b));
     }
-    let decided = if route == Route::Systemone
-        || adm.marked
-        || st.peers.is_empty()
-        || cls.declaration.declared()
-    {
-        Federated::Local
+    let kind = route.utility_kind();
+    let relays = !(route == Route::Systemone || adm.marked || st.peers.is_empty());
+    let declared = cls.declaration.declared();
+    let local = || Federated::Local {
+        fallback: Vec::new(),
+    };
+    let decided = if route == Route::Systemone {
+        local()
+    } else if declared {
+        let off = local_unavailable(st, cat, route, cls);
+        let peers = if relays {
+            advisory(st, st.peers.advertisers(requested, kind)).0
+        } else {
+            Vec::new()
+        };
+        match off {
+            None => Federated::Local { fallback: peers },
+            Some(reason) if peers.is_empty() => Federated::Unavailable(reason),
+            Some(_) => Federated::Peers(peers),
+        }
+    } else if !relays {
+        local()
     } else {
-        match st.peers.advertisers(requested, route.utility_kind()) {
-            v if v.is_empty() => Federated::Local,
-            v => Federated::Peers(v),
+        match st.peers.advertisers(requested, kind) {
+            v if v.is_empty() && st.peers.known(requested, kind) => {
+                Federated::Unavailable(status::Reason::HostUnreachable.name().into())
+            }
+            v if v.is_empty() => local(),
+            v => match advisory(st, v) {
+                (kept, Some(reason)) if kept.is_empty() => Federated::Unavailable(reason),
+                (kept, _) => Federated::Peers(kept),
+            },
         }
     };
     if let Caller::Client(i) = adm.caller {
@@ -109,6 +293,10 @@ pub(crate) fn federate(
             let b = typed_error(&msg, "permission_error", Some("client_scope"));
             return Err(refuse(guard, 403, "client_scope", &b));
         }
+    }
+    let routable = declared || !matches!(decided, Federated::Local { .. });
+    if routable && !caller_allows(st, cat, adm.caller, requested) {
+        return Err(policy_refusal(guard, requested));
     }
     Ok(decided)
 }
@@ -124,8 +312,12 @@ fn in_client_scope(
     decided: &Federated,
 ) -> bool {
     use crate::config::Credential;
-    if let Federated::Peers(v) = decided {
-        return v.iter().all(|(_, id)| client.permits_id(id));
+    match decided {
+        Federated::Peers(v) => return v.iter().all(|(_, id)| client.permits_id(id)),
+        Federated::Unavailable(_) if !cls.declaration.declared() => {
+            return client.permits_id(requested)
+        }
+        _ => {}
     }
     let providers: Vec<&crate::config::Provider> = match &cls.local {
         Local::Targets(t) | Local::CountTokens { targets: t, .. } => {
@@ -155,9 +347,11 @@ fn in_client_scope(
 }
 
 /// The peer relay: peers in order, the next one only on a failure before a connection was
-/// established or on that peer's explicit cap refusal, all inside the pre-connect budget.
+/// established, on that peer's explicit cap refusal, or on its typed 503 `target_unavailable`
+/// (the last such 503 is returned when no peer answers), all inside the pre-connect budget.
 /// The leg is `Leg::Peer` (upstream-gateway header rules + the hop mark), the body's `model`
-/// the id as the peer advertises it.
+/// the id as the peer advertises it. With `ask.yield_ok`, running out of peers without an
+/// answer yields to the caller's next candidate (a label's next ref).
 pub(crate) async fn relay_peer(
     st: &AppState,
     mut guard: Guard,
@@ -165,12 +359,14 @@ pub(crate) async fn relay_peer(
     inbound: &HeaderMap,
     body: &Value,
     peers: Vec<(usize, String)>,
-) -> Response {
+    ask: Ask<'_>,
+) -> Served {
     let started = Instant::now();
     let budget = st.peers.timing.preconnect_budget;
     let connect = Duration::from_millis(st.settings.upstream_connect_timeout_ms);
     let mut targets: Vec<Target> = Vec::new();
     let mut attempts: Vec<Attempt> = Vec::new();
+    let mut last_unavailable: Option<(StatusCode, HeaderMap, bytes::Bytes, String)> = None;
     for (n, (i, id)) in peers.into_iter().enumerate() {
         let p = st.peers.provider(i).clone();
         if n > 0 && started.elapsed() + connect > budget {
@@ -198,7 +394,7 @@ pub(crate) async fn relay_peer(
             explicit: false,
             plan: Ok(c.clone()),
         });
-        let prepared = match prepare(st, &c, route, inbound, body) {
+        let prepared = match prepare(st, &c, route, inbound, body, ask.effort) {
             Ok(x) => x,
             Err(a) => {
                 attempts.push(a);
@@ -206,6 +402,9 @@ pub(crate) async fn relay_peer(
             }
         };
         guard.resolved_peer(&p.name, &c.model, route, n);
+        if ask.label {
+            guard.effort_delivered(prepared.delivered.as_deref());
+        }
         let resp = match send_once(st, &prepared).await {
             Ok(r) => r,
             Err(e) if e.is_connect() => {
@@ -221,16 +420,15 @@ pub(crate) async fn relay_peer(
                     p.name
                 );
                 guard.finish(kind, 502, Some((stage.into(), msg.clone())));
-                return json_response(502, &typed_error(&msg, "api_error", None));
+                return Ok(json_response(502, &typed_error(&msg, "api_error", None)));
             }
         };
         if resp.status() == StatusCode::SERVICE_UNAVAILABLE {
             let (status, headers) = (resp.status(), relay_headers(resp.headers()));
             let raw = resp.bytes().await.unwrap_or_default();
-            let cap = serde_json::from_slice::<Value>(&raw)
-                .ok()
-                .is_some_and(|v| v["error"]["code"] == CAP_CODE);
-            if cap {
+            let v = serde_json::from_slice::<Value>(&raw).ok();
+            let code = v.as_ref().map(|v| v["error"]["code"].clone());
+            if code.as_ref().is_some_and(|c| c == CAP_CODE) {
                 let msg = format!(
                     "Peer {} refused: its peer concurrency cap is reached.",
                     p.name
@@ -238,19 +436,248 @@ pub(crate) async fn relay_peer(
                 attempts.push(attempt(&p, "peer_cap", 503, msg));
                 continue;
             }
+            if let Some(reason) = crate::relay::unavailable_reason(&raw) {
+                // The peer enforces its own targets: a fall-through to the next candidate.
+                let msg = format!("Peer {} answered target_unavailable ({reason}).", p.name);
+                attempts.push(attempt(&p, "peer_unavailable", 503, msg));
+                last_unavailable = Some((status, headers, raw, reason));
+                continue;
+            }
             let up = UpstreamResponse {
                 status,
                 headers,
                 body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
             };
-            return relay_stream(st, route, up, guard, None, None);
+            return Ok(relay_stream(st, route, up, guard, None, None));
         }
-        return relay_stream(st, route, into_upstream(resp), guard, None, None);
+        return Ok(relay_stream(
+            st,
+            route,
+            into_upstream(resp),
+            guard,
+            None,
+            None,
+        ));
+    }
+    if ask.yield_ok {
+        let reason = last_unavailable.map(|(.., r)| r).filter(|r| !r.is_empty());
+        return Err(Yielded { guard, reason });
+    }
+    if let Some((status, headers, raw, _)) = last_unavailable {
+        let up = UpstreamResponse {
+            status,
+            headers,
+            body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
+        };
+        return Ok(relay_stream(st, route, up, guard, None, None));
     }
     let (status, payload) = routing::envelope(&targets, &attempts);
     let last = attempts
         .last()
         .map(|a| (a.stage.to_string(), a.message.clone()));
     guard.finish(OutcomeKind::UpstreamError, status, last);
-    json_response(status, &payload)
+    Ok(json_response(status, &payload))
+}
+
+// ---------------------------------------------------------------- labels
+
+/// The label `requested` names, on a route that resolves labels (`/v1/messages`,
+/// `/v1/messages/count_tokens`, `/v1/embeddings`, `/v1/rerank`), for a local or client caller.
+/// A peer key, `/v1/chat/completions` and `/v1/systemone` never resolve labels (the route's
+/// unknown-id answer). An id this node declares is never a label (the validator refuses the
+/// collision).
+pub(crate) fn label_for<'a>(
+    cat: &'a Catalog,
+    route: Route,
+    adm: &Admitted,
+    requested: &str,
+) -> Option<(&'a str, &'a Label)> {
+    if matches!(adm.caller, Caller::Peer(_))
+        || matches!(route, Route::ChatCompletions | Route::Systemone)
+    {
+        return None;
+    }
+    cat.policy
+        .as_deref()?
+        .labels
+        .get_key_value(requested.trim())
+        .map(|(k, l)| (k.as_str(), l))
+}
+
+/// One resolved label ref, in the label's order.
+enum Step {
+    Local(Local),
+    Peer(usize, String),
+    Chain(Arc<crate::config::Provider>, String),
+}
+
+/// The chained provider that carries `id` to `node`: the one whose name is the id's provider
+/// prefix, else the first chain to that node whose model list admits the id.
+fn chain_for(st: &AppState, node: &str, id: &str) -> Option<Arc<crate::config::Provider>> {
+    let to = st.chains.to_node(node);
+    let prefix = id.trim().split_once('/').map(|(p, _)| p.to_string());
+    to.iter()
+        .find(|p| {
+            prefix
+                .as_deref()
+                .is_some_and(|x| p.name.eq_ignore_ascii_case(x))
+        })
+        .or_else(|| {
+            to.iter()
+                .find(|p| p.models.is_empty() || p.models.iter().any(|m| names(&p.name, m, id)))
+        })
+        .cloned()
+}
+
+/// A named client's ceiling on a non-local ref: the id's scope, or the carrying provider's.
+fn ceiling_admits(client: &crate::clients::Client, id: &str, via: Option<&str>) -> bool {
+    client.permits_id(id) || via.is_some_and(|p| client.permits_provider(p))
+}
+
+/// Serve a label request: a tombstone is the typed 404; the principal's `allow` row must admit
+/// the label; then the ordered refs (this node → the local target, a configured peer → that
+/// peer, a chained destination node → that chained provider, the remote router enforcing; any
+/// other node is skipped), skipping refs that are known ineligible, refused here or outside a
+/// client's ceiling. The first remaining ref that answers wins (a connect failure or a typed
+/// 503 falls to the next); none → the typed 503 with the last reason. The relayed `model` is
+/// the ref's id and the label's effort is the requested level on every leg.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn serve_label(
+    st: &AppState,
+    cat: &Catalog,
+    adm: &Admitted,
+    mut guard: Guard,
+    route: Route,
+    headers: &HeaderMap,
+    body: &Value,
+    (label_id, label): (&str, &Label),
+) -> Response {
+    guard.label(label_id, label.effort.as_deref());
+    if label.tombstone {
+        let msg = format!("Label \"{label_id}\" is tombstoned; it no longer resolves.");
+        let b = typed_error(&msg, "not_found_error", Some(TOMBSTONED_CODE));
+        return refuse(&mut guard, 404, TOMBSTONED_CODE, &b);
+    }
+    if !caller_allows(st, cat, adm.caller, label_id) {
+        return policy_refusal(&mut guard, label_id);
+    }
+    let client = match adm.caller {
+        Caller::Client(i) => Some(&st.settings.clients[i]),
+        _ => None,
+    };
+    let me = st.settings.node_name.as_deref();
+    let mut steps: Vec<Step> = Vec::new();
+    let (mut reason, mut refusal, mut out_of_ceiling) = (None, None, false);
+    for r in &label.targets {
+        if Some(r.node.as_str()) == me {
+            let mut cls = cat.classify(route, &r.id);
+            if let Local::Refused(f) = &cls.local {
+                refusal.get_or_insert(f.clone());
+                continue;
+            }
+            let here = Federated::Local {
+                fallback: Vec::new(),
+            };
+            if client.is_some_and(|c| !in_client_scope(c, &r.id, &cls, &here)) {
+                out_of_ceiling = true;
+                continue;
+            }
+            if let Some(why) = local_unavailable(st, cat, route, &mut cls) {
+                reason = Some(why);
+                continue;
+            }
+            steps.push(Step::Local(cls.local));
+        } else if let Some(i) = st.peers.configs.iter().position(|p| p.name == r.node) {
+            if client.is_some_and(|c| !ceiling_admits(c, &r.id, None)) {
+                out_of_ceiling = true;
+                continue;
+            }
+            if st.peers.configs[i].outbound_key.is_none() {
+                reason = Some(status::Reason::HostUnreachable.name().into());
+                continue;
+            }
+            if let Some(why) = st.peers.ineligible(i, &r.id) {
+                reason = Some(why);
+                continue;
+            }
+            steps.push(Step::Peer(i, r.id.clone()));
+        } else if let Some(p) = chain_for(st, &r.node, &r.id) {
+            if client.is_some_and(|c| !ceiling_admits(c, &r.id, Some(&p.name))) {
+                out_of_ceiling = true;
+                continue;
+            }
+            steps.push(Step::Chain(p, r.id.clone()));
+        } else {
+            eprintln!(
+                "inference-router: label {label_id:?}: ref {}:{} is not reachable from this node (skipped)",
+                r.node, r.id
+            );
+            reason.get_or_insert_with(|| status::Reason::HostUnreachable.name().into());
+        }
+    }
+    if steps.is_empty() {
+        if let (None, Some(f)) = (&reason, &refusal) {
+            return refuse(&mut guard, f.status, f.stage, &f.body());
+        }
+        if reason.is_none() && out_of_ceiling {
+            let msg = format!("Label \"{label_id}\" is not in this client's scope.");
+            let b = typed_error(&msg, "permission_error", Some("client_scope"));
+            return refuse(&mut guard, 403, "client_scope", &b);
+        }
+        let why = reason.unwrap_or_else(|| status::Reason::HostUnreachable.name().into());
+        return unavailable(&mut guard, label_id, &why);
+    }
+    let n = steps.len();
+    for (k, step) in steps.into_iter().enumerate() {
+        let ask = Ask {
+            effort: label.effort.as_deref(),
+            label: true,
+            yield_ok: k + 1 < n,
+        };
+        let served = match step {
+            Step::Local(local) => serve_local(st, guard, route, headers, body, local, ask).await,
+            Step::Peer(i, id) => {
+                relay_peer(st, guard, route, headers, body, vec![(i, id)], ask).await
+            }
+            Step::Chain(p, id) => {
+                if route.utility_kind().is_some() {
+                    // Same route at the destination router (peer key, hop mark), never the
+                    // Messages relay's URL builder.
+                    let c = Candidate {
+                        provider: p,
+                        model: id,
+                        leg: Leg::Peer,
+                    };
+                    relay_one(st, guard, &c, route, headers, body, ask).await
+                } else if route == Route::CountTokens {
+                    let c = Candidate {
+                        provider: p,
+                        model: id,
+                        leg: Leg::Anthropic,
+                    };
+                    relay_one(st, guard, &c, route, headers, body, ask).await
+                } else {
+                    let t = Target {
+                        provider: p.clone(),
+                        explicit: false,
+                        plan: Ok(Candidate {
+                            provider: p,
+                            model: id,
+                            leg: Leg::Anthropic,
+                        }),
+                    };
+                    fallthrough(st, guard, route, headers, body, vec![t], ask).await
+                }
+            }
+        };
+        match served {
+            Ok(r) => return r,
+            Err(y) => {
+                guard = y.guard;
+                reason = y.reason.or(reason);
+            }
+        }
+    }
+    let why = reason.unwrap_or_else(|| status::Reason::RuntimeUnreachable.name().into());
+    unavailable(&mut guard, label_id, &why)
 }

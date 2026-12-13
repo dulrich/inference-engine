@@ -24,6 +24,8 @@ pub struct AppState {
     pub peers: Arc<crate::peers::Peers>,
     /// This node's observer (`crate::observe`): plan, latest observation, publish fence.
     pub observer: Arc<crate::observe::Observer>,
+    /// Chained `upstream-gateway` providers and their learned destination nodes (label refs).
+    pub chains: Arc<crate::peers::Chains>,
     pub seams: Seams,
 }
 
@@ -101,9 +103,11 @@ pub fn state_with_seams(
         &settings.providers,
         settings.observe.clone(),
     ));
+    let chains = Arc::new(crate::peers::Chains::new(&settings.providers));
     Ok(Arc::new(AppState {
         client: client(&settings, &seams)?,
         observer,
+        chains,
         settings,
         catalog,
         telemetry,
@@ -118,6 +122,9 @@ pub fn state_with_seams(
 fn spawn_background(state: &Arc<AppState>) {
     state.catalog.spawn_reloader(catalog::POLL_INTERVAL);
     state.peers.spawn_poller(state.client.clone());
+    state
+        .chains
+        .spawn_poller(state.client.clone(), state.seams.peer_timing);
     crate::status::spawn_loop(state);
 }
 

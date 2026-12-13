@@ -698,3 +698,40 @@ fn two_writers_share_rotation_and_retention() {
     assert!(!a.is_retrying() && !b.is_retrying());
     assert_eq!(lines(&d2.0).last().unwrap()["reqId"], "req-39");
 }
+
+#[tokio::test]
+async fn label_and_policy_fields_are_additive() {
+    let (d, s, t) = setup();
+    // A raw-id request with no policy: none of the four fields.
+    let mut r = start(&t, &body(), false);
+    resolve(r.as_mut(), 0);
+    r.finalize(&outcome(OutcomeKind::Completed, 200, None));
+    // A label request under a policy: label, requested effort, delivered translation, revision.
+    let mut r = start(&t, &body(), false);
+    r.policy_revision("polrev1");
+    r.label("qwen-xhigh", Some("xhigh"));
+    resolve(r.as_mut(), 0);
+    r.effort_delivered(Some("high"));
+    r.finalize(&outcome(OutcomeKind::Completed, 200, None));
+    // A null-effort label on a leg that cannot report its translation.
+    let mut r = start(&t, &body(), false);
+    r.label("bge", None);
+    r.effort_delivered(None);
+    r.finalize(&outcome(OutcomeKind::Completed, 200, None));
+    s.flush();
+    let recs: Vec<Value> = lines(&d.0)
+        .into_iter()
+        .filter(|v| v["kind"] == "request")
+        .collect();
+    assert_eq!(recs.len(), 3);
+    for k in ["label", "effort", "effortDelivered", "policyRevision"] {
+        assert!(recs[0].get(k).is_none(), "{k} on a raw-id record");
+    }
+    assert_eq!(recs[1]["label"], "qwen-xhigh");
+    assert_eq!(recs[1]["effort"], "xhigh");
+    assert_eq!(recs[1]["effortDelivered"], "high");
+    assert_eq!(recs[1]["policyRevision"], "polrev1");
+    assert_eq!(recs[2]["label"], "bge");
+    assert_eq!(recs[2]["effort"], Value::Null);
+    assert_eq!(recs[2]["effortDelivered"], Value::Null);
+}

@@ -81,6 +81,12 @@ pub trait RequestTelemetry: Send + 'static {
     fn finalize(self: Box<Self>, outcome: &Outcome);
     /// The named client the request authenticated as (`client`; absent for every other caller).
     fn client(&mut self, _name: &str) {}
+    /// The live serving-policy revision (`policyRevision`, additive).
+    fn policy_revision(&mut self, _revision: &str) {}
+    /// A label request: the label id and its requested effort (`label`, `effort`).
+    fn label(&mut self, _label: &str, _effort: Option<&str>) {}
+    /// The effort level the backend translation actually sends (`effortDelivered`).
+    fn effort_delivered(&mut self, _delivered: Option<&str>) {}
 }
 
 pub trait Telemetry: Send + Sync + 'static {

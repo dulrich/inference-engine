@@ -238,6 +238,8 @@ pub struct Spec {
     pub config: Value,
     pub catalog: String,
     pub utility: Option<String>,
+    /// A serving policy (`serving-policy-v1`) loaded with the pair as one triple.
+    pub policy: Option<String>,
     pub env: Vec<(String, String)>,
     pub seams: app::Seams,
     pub timing: Option<peers::Timing>,
@@ -253,6 +255,7 @@ impl Spec {
             config,
             catalog,
             utility: None,
+            policy: None,
             env: vec![("AUTH_STATIC_API_KEYS".into(), KEY.into())],
             seams: app::Seams::default(),
             timing: None,
@@ -300,11 +303,18 @@ pub async fn start(mut spec: Spec) -> Node {
     if let Some(t) = spec.timing {
         spec.seams.peer_timing = t;
     }
+    let ppath = spec.policy.as_ref().map(|p| {
+        let path = dir.join("serving-policy.json");
+        std::fs::write(&path, p).unwrap();
+        path
+    });
     let holder = Arc::new(
-        catalog::Holder::load_with_utility(
+        catalog::Holder::load_triple(
             settings.providers.clone(),
+            inference_router::policy::NodeContext::from_settings(&settings),
             dir.join("catalog.json"),
             upath,
+            ppath,
         )
         .unwrap(),
     );

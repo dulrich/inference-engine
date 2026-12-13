@@ -194,13 +194,25 @@ if [ -n "$FEDERATION" ]; then resolve_peer_key; fi
 # entries, wildcards or preset rewriting). The expected set is computed at run time from the node's own
 # catalog and utility file (see "The node's own declarations" above), so a catalog edit never needs a
 # test edit. Peer-served ids (an entry whose `node` names another node) are tolerated and counted.
+# Policy-aware (serving-policy-v1): consumer label rows (`label: true`) are counted apart, never as
+# declared ids, and when the node's policy carries an `allow.<node>.local` row the declared ids outside
+# it are policy-hidden (not counted missing). The policy file is $SMOKE_POLICY_FILE, else the unit's
+# GATEWAY_POLICY_PATH, else the repo default when /health reports a policyRevision; none = no policy.
 
-# models_diff <catalog.json> <utility.json> <listed local ids, newline separated>: prints "extra:" (listed,
-# not declared) and "missing:" (declared, not listed) lines, each direction capped to 10 ids; prints
-# nothing when the sets are equal. Pure: reads only its three inputs.
+# models_diff <catalog.json> <utility.json> <listed local ids, newline separated> [<allowed ids>]: prints
+# "extra:" (listed, not declared) and "missing:" (declared, not listed) lines, each direction capped to 10
+# ids; prints nothing when the sets are equal. With a 4th argument (the policy's allow row for `local`,
+# newline separated, bare or provider/ids), declared ids outside it are policy-hidden, never missing.
+# Pure: reads only its inputs.
 models_diff() {
 	local declared extra missing
 	declared=$(jq -r '.providers | to_entries[] | .key as $p | .value.models[]? | "\($p)/\(.id)"' "$1" "$2" | sort -u) || return 2
+	if [ "$#" -ge 4 ]; then
+		declared=$(printf '%s\n' "$declared" | while IFS= read -r d; do
+			[ -n "$d" ] || continue
+			if printf '%s\n' "$4" | grep -qxF -e "$d" -e "${d#*/}"; then printf '%s\n' "$d"; fi
+		done)
+	fi
 	extra=$(comm -13 <(printf '%s\n' "$declared") <(printf '%s\n' "$3" | sort -u))
 	missing=$(comm -23 <(printf '%s\n' "$declared") <(printf '%s\n' "$3" | sort -u))
 	[ -z "$extra" ] || printf 'listed-not-declared (%s): %s\n' "$(printf '%s\n' "$extra" | wc -l)" "$(printf '%s\n' "$extra" | head -n 10 | tr '\n' ' ')"
@@ -219,14 +231,30 @@ codex_missing_personas() {
 
 note "checking GET /v1/models ..."
 models_json=$(curl -s --max-time 10 -H "x-gateway-key: $GATEWAY_KEY" "$BASE_URL/v1/models") || models_json=""
-# Local ids: no `node`, or this node's own name; peer-served: a `node` naming another node.
-model_ids=$(echo "$models_json" | jq -r --arg n "$NODE_NAME" '.data[]? | select(.node == null or .node == $n) | .id // empty' 2>/dev/null)
+# Local ids: no `node`, or this node's own name; peer-served: a `node` naming another node; labels apart.
+model_ids=$(echo "$models_json" | jq -r --arg n "$NODE_NAME" '.data[]? | select(.label != true) | select(.node == null or .node == $n) | .id // empty' 2>/dev/null)
+label_count=$(echo "$models_json" | jq -r '[.data[]? | select(.label == true)] | length' 2>/dev/null || echo 0)
+smoke_policy_file="${SMOKE_POLICY_FILE:-$(smoke_unit_env GATEWAY_POLICY_PATH)}"
+if [ -z "$smoke_policy_file" ] && curl -s --max-time 5 "$BASE_URL/health" | jq -e '.policyRevision != null' >/dev/null 2>&1; then
+	smoke_policy_file="$SMOKE_DIR/catalog/serving-policy.json"
+fi
+policy_allow=""
+policy_has_row=0
+if [ -n "$smoke_policy_file" ] && [ -n "$NODE_NAME" ] &&
+	jq -e --arg n "$NODE_NAME" '.allow[$n].local != null' "$smoke_policy_file" >/dev/null 2>&1; then
+	policy_has_row=1
+	policy_allow=$(jq -r --arg n "$NODE_NAME" '.allow[$n].local[]' "$smoke_policy_file")
+fi
 peer_served=$(echo "$models_json" | jq -r --arg n "$NODE_NAME" '.data[]? | select(.node != null and .node != $n) | .id // empty' 2>/dev/null)
 peer_served_count=$(printf '%s' "$peer_served" | grep -c . || true)
 if [ -z "$model_ids" ]; then
 	bad "/v1/models returned no local ids (not well-formed JSON with a non-empty .data[].id list). Response: $(echo "$models_json" | head -c 300)"
 else
-	models_delta=$(models_diff "$SMOKE_CATALOG_FILE" "$SMOKE_UTILITY_FILE" "$model_ids")
+	if [ "$policy_has_row" -eq 1 ]; then
+		models_delta=$(models_diff "$SMOKE_CATALOG_FILE" "$SMOKE_UTILITY_FILE" "$model_ids" "$policy_allow")
+	else
+		models_delta=$(models_diff "$SMOKE_CATALOG_FILE" "$SMOKE_UTILITY_FILE" "$model_ids")
+	fi
 	# Personas under test: $CODEX_TEST_PERSONAS (space separated), else every codex-* provider in the node's catalog.
 	codex_personas="${CODEX_TEST_PERSONAS:-$(jq -r '.providers | keys[] | select(startswith("codex-"))' "$SMOKE_CATALOG_FILE" | tr '\n' ' ')}"
 	codex_absent=$(codex_missing_personas "$model_ids" "$codex_personas")
@@ -237,7 +265,7 @@ else
 	elif [ -n "${codex_absent// /}" ]; then
 		bad "/v1/models lists no ids for codex persona(s): $codex_absent"
 	else
-		pass "/v1/models lists exactly the $(printf '%s\n' "$model_ids" | wc -l) locally declared ids (node ${NODE_NAME:-<unnamed>}); every codex persona under test (${codex_personas:-none}) has listed ids; $peer_served_count peer-served ids tolerated"
+		pass "/v1/models lists exactly the $(printf '%s\n' "$model_ids" | wc -l) locally declared ids (node ${NODE_NAME:-<unnamed>}); every codex persona under test (${codex_personas:-none}) has listed ids; $peer_served_count peer-served ids tolerated; $label_count consumer labels listed"
 	fi
 fi
 

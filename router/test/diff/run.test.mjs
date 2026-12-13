@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { isLongCase, maxScriptDelayMs, LONG_CASE_MS } from './run.mjs';
+import { isLongCase, isLaneCase, isPolicyCase, policyConfig, POLICY_NODE, maxScriptDelayMs, LONG_CASE_MS } from './run.mjs';
 import { cases } from './cases.mjs';
 
 test('maxScriptDelayMs finds the largest nested head/chunk delay', () => {
@@ -21,4 +21,15 @@ test('isLongCase flags exactly the cases that hold a connection open >= LONG_CAS
     'slow-headers-16s-stream',
     'sse-midstream-silence-16s-relay-untouched',
   ]);
+});
+
+test('policy cases get their own lane and a named node; other configs are untouched', () => {
+  expect(isPolicyCase({ policy: {} })).toBe(true);
+  expect(isPolicyCase({})).toBe(false);
+  expect(isLaneCase({ policy: { allow: {} } })).toBe(true);
+  for (const c of cases.filter((x) => !isPolicyCase(x))) expect(isLaneCase(c)).toBe(isLongCase(c));
+  const text = '{"providers":[]}\n';
+  expect(policyConfig(text, undefined)).toBe(text);
+  expect(JSON.parse(policyConfig(text, {})).nodeName).toBe(POLICY_NODE);
+  expect(cases.filter(isPolicyCase).length).toBeGreaterThan(0);
 });

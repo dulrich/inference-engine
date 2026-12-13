@@ -5,7 +5,7 @@
 
 use crate::app::AppState;
 use crate::catalog::Local;
-use crate::federation::{federate, relay_peer, Federated};
+use crate::federation::{federate, relay_peer, unavailable, Federated};
 use crate::local_leg;
 use crate::routing::{self, Attempt, Candidate, Ingress, Target};
 use crate::telemetry::OutcomeKind;
@@ -81,6 +81,45 @@ impl Route {
 
 pub(crate) type St = State<Arc<AppState>>;
 
+/// Per-request serving options (plan `inference-console-serving-views` WP-3): a label's
+/// authoritative effort, and whether a leg that never reached a backend (no connection, or a
+/// typed 503 `target_unavailable`) yields to the next candidate instead of answering.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Ask<'a> {
+    pub effort: Option<&'a str>,
+    pub label: bool,
+    pub yield_ok: bool,
+}
+
+/// A leg that yielded (only when `Ask::yield_ok`): the telemetry guard back, and the reason a
+/// typed 503 named, if one did.
+pub(crate) struct Yielded {
+    pub guard: Guard,
+    pub reason: Option<String>,
+}
+
+pub(crate) type Served = Result<Response, Yielded>;
+
+/// A yielded leg with nothing left to try: the typed 503 with its reason.
+pub(crate) fn settle(s: Served, requested: &str) -> Response {
+    s.unwrap_or_else(|mut y| {
+        let reason = y.reason.unwrap_or_else(|| "runtime-unreachable".into());
+        unavailable(&mut y.guard, requested, &reason)
+    })
+}
+
+/// `reason` of a typed 503 `target_unavailable` body, `Some("")` when the code matches without
+/// a reason; `None` for any other body.
+pub(crate) fn unavailable_reason(raw: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(raw).ok()?;
+    (v["error"]["code"] == "target_unavailable").then(|| {
+        v["error"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    })
+}
+
 /// The shared send step: record the resolution, send (with the connect-only retry), and on
 /// failure classify it once into (telemetry kind, stage, message).
 async fn dispatch(
@@ -89,42 +128,78 @@ async fn dispatch(
     c: &Candidate,
     attempt_no: usize,
     prepared: &Prepared,
+    ask: Ask<'_>,
 ) -> Result<reqwest::Response, (OutcomeKind, &'static str, String)> {
     guard.resolved(c, &prepared.url, attempt_no);
+    if ask.label {
+        guard.effort_delivered(prepared.delivered.as_deref());
+    }
     send(st, prepared).await.map_err(|f| {
         let (kind, stage) = f.classify();
         (kind, stage, f.message)
     })
 }
 
-/// Single-target relay (count_tokens, systemone): prepare, send, relay status + body verbatim.
-async fn relay_one(
+/// Single-target relay (count_tokens, systemone, utility): prepare, send, relay status + body
+/// verbatim. With `ask.yield_ok`, a connect failure or a typed 503 `target_unavailable` yields.
+pub(crate) async fn relay_one(
     st: &AppState,
     mut guard: Guard,
     c: &Candidate,
     route: Route,
     inbound: &HeaderMap,
     body: &Value,
-) -> Response {
-    let prepared = match prepare(st, c, route, inbound, body) {
+    ask: Ask<'_>,
+) -> Served {
+    let prepared = match prepare(st, c, route, inbound, body, ask.effort) {
         Ok(p) => p,
         Err(a) => {
             let status = a.status.unwrap_or(400);
-            return refuse(&mut guard, status, a.stage, &error_body(&a.message));
+            return Ok(refuse(&mut guard, status, a.stage, &error_body(&a.message)));
         }
     };
-    match dispatch(st, &mut guard, c, 0, &prepared).await {
-        Ok(resp) => relay_stream(
+    match dispatch(st, &mut guard, c, 0, &prepared, ask).await {
+        Ok(resp) if ask.yield_ok && resp.status().as_u16() == 503 => {
+            let (status, headers) = (resp.status(), upstream::relay_headers(resp.headers()));
+            let raw = resp.bytes().await.unwrap_or_default();
+            if let Some(reason) = unavailable_reason(&raw) {
+                return Err(Yielded {
+                    guard,
+                    reason: Some(reason).filter(|r| !r.is_empty()),
+                });
+            }
+            let up = UpstreamResponse {
+                status,
+                headers,
+                body: Box::pin(futures_util::stream::once(async move { Ok(raw) })),
+            };
+            Ok(relay_stream(
+                st,
+                route,
+                up,
+                guard,
+                prepared.local.as_ref(),
+                None,
+            ))
+        }
+        Ok(resp) => Ok(relay_stream(
             st,
             route,
             into_upstream(resp),
             guard,
             prepared.local.as_ref(),
             None,
-        ),
+        )),
+        Err((_, "upstream_connect", _)) if ask.yield_ok => Err(Yielded {
+            guard,
+            reason: None,
+        }),
         Err((kind, stage, message)) => {
             guard.finish(kind, 502, Some((stage.into(), message.clone())));
-            json_response(502, &typed_error(&message, "api_error", None))
+            Ok(json_response(
+                502,
+                &typed_error(&message, "api_error", None),
+            ))
         }
     }
 }
@@ -189,12 +264,38 @@ async fn inference(
     if let crate::auth::Caller::Client(i) = adm.caller {
         guard.client(&st.settings.clients[i].name);
     }
+    if let Some(p) = &cat.policy {
+        guard.policy_revision(&p.revision);
+    }
     let requested = requested_model(&body);
-    let cls = cat.classify(route, &requested);
-    let r = match federate(st, &adm, &mut guard, route, &requested, &cls) {
+    if let Some(label) = crate::federation::label_for(&cat, route, &adm, &requested) {
+        let r = crate::federation::serve_label(st, &cat, &adm, guard, route, headers, &body, label)
+            .await;
+        return hold(r, adm.permit);
+    }
+    let mut cls = cat.classify(route, &requested);
+    let none = Ask::default();
+    let r = match federate(st, &cat, &adm, &mut guard, route, &requested, &mut cls) {
         Err(r) => r,
-        Ok(Federated::Peers(v)) => relay_peer(st, guard, route, headers, &body, v).await,
-        Ok(Federated::Local) => serve_local(st, guard, route, headers, &body, cls.local).await,
+        Ok(Federated::Peers(v)) => settle(
+            relay_peer(st, guard, route, headers, &body, v, none).await,
+            &requested,
+        ),
+        Ok(Federated::Unavailable(reason)) => unavailable(&mut guard, &requested, &reason),
+        Ok(Federated::Local { fallback }) => {
+            // A local connect failure on an id a peer also advertises falls to the peer.
+            let ask = Ask {
+                yield_ok: !fallback.is_empty(),
+                ..none
+            };
+            match serve_local(st, guard, route, headers, &body, cls.local, ask).await {
+                Ok(r) => r,
+                Err(y) => settle(
+                    relay_peer(st, y.guard, route, headers, &body, fallback, none).await,
+                    &requested,
+                ),
+            }
+        }
     };
     hold(r, adm.permit)
 }
@@ -209,22 +310,23 @@ fn strip_client_credential(h: &HeaderMap) -> HeaderMap {
 }
 
 /// Serve the classifier's local result on this node.
-async fn serve_local(
+pub(crate) async fn serve_local(
     st: &AppState,
     mut guard: Guard,
     route: Route,
     headers: &HeaderMap,
     body: &Value,
     local: Local,
-) -> Response {
+    ask: Ask<'_>,
+) -> Served {
     match local {
-        Local::Refused(r) => refuse(&mut guard, r.status, r.stage, &r.body()),
-        Local::Targets(t) => fallthrough(st, guard, route, headers, body, t).await,
+        Local::Refused(r) => Ok(refuse(&mut guard, r.status, r.stage, &r.body())),
+        Local::Targets(t) => fallthrough(st, guard, route, headers, body, t, ask).await,
         Local::CountTokens { candidate, .. } => match candidate {
-            Ok(c) => relay_one(st, guard, &c, route, headers, body).await,
-            Err(r) => refuse(&mut guard, r.status, r.stage, &r.body()),
+            Ok(c) => relay_one(st, guard, &c, route, headers, body, ask).await,
+            Err(r) => Ok(refuse(&mut guard, r.status, r.stage, &r.body())),
         },
-        Local::Utility(c) => relay_one(st, guard, &c, route, headers, body).await,
+        Local::Utility(c) => relay_one(st, guard, &c, route, headers, body, ask).await,
         Local::Systemone(c) => {
             if c.provider.baseurl.is_none() || c.provider.apikey.is_none() {
                 let msg = format!(
@@ -232,9 +334,9 @@ async fn serve_local(
                     c.provider.name
                 );
                 let b = typed_error(&msg, "api_error", Some("provider_not_configured"));
-                return refuse(&mut guard, 503, "provider_config", &b);
+                return Ok(refuse(&mut guard, 503, "provider_config", &b));
             }
-            relay_one(st, guard, &c, route, headers, body).await
+            relay_one(st, guard, &c, route, headers, body, ask).await
         }
     }
 }
@@ -252,21 +354,23 @@ pub async fn chat_completions(
     inference(&st, src, &headers, &raw, Route::ChatCompletions).await
 }
 
-async fn fallthrough(
+pub(crate) async fn fallthrough(
     st: &AppState,
     mut guard: Guard,
     route: Route,
     inbound: &HeaderMap,
     body: &Value,
     targets: Vec<Target>,
-) -> Response {
+    ask: Ask<'_>,
+) -> Served {
     let ingress = route.ingress();
     let mut attempts: Vec<Attempt> = Vec::new();
     let mut upstream_called = false;
+    let mut responded = false;
     for (i, t) in targets.iter().enumerate() {
         let last = i + 1 == targets.len();
         let planned = match &t.plan {
-            Ok(c) => prepare(st, c, route, inbound, body).map(|p| (c, p)),
+            Ok(c) => prepare(st, c, route, inbound, body, ask.effort).map(|p| (c, p)),
             Err(a) => Err(a.clone()),
         };
         let (c, prepared) = match planned {
@@ -277,13 +381,14 @@ async fn fallthrough(
             }
         };
         upstream_called = true;
-        let resp = match dispatch(st, &mut guard, c, i, &prepared).await {
+        let resp = match dispatch(st, &mut guard, c, i, &prepared, ask).await {
             Ok(r) => r,
             Err((_, stage, message)) => {
                 attempts.push(attempt(&c.provider, stage, 502, message));
                 continue;
             }
         };
+        responded = true;
         let local_messages = prepared
             .local
             .as_ref()
@@ -300,7 +405,7 @@ async fn fallthrough(
                 }
             };
             if let Some(o) = local_leg::overflow_from_body(&raw) {
-                return overflow_reply(&mut guard, o);
+                return Ok(overflow_reply(&mut guard, o));
             }
             let body: ByteStream = Box::pin(futures_util::stream::once(async move {
                 Ok::<_, io::Error>(raw)
@@ -310,17 +415,24 @@ async fn fallthrough(
                 headers,
                 body,
             };
-            return relay_stream(st, route, up, guard, prepared.local.as_ref(), Some(c));
+            return Ok(relay_stream(
+                st,
+                route,
+                up,
+                guard,
+                prepared.local.as_ref(),
+                Some(c),
+            ));
         }
         if resp.status().is_success() {
-            return relay_stream(
+            return Ok(relay_stream(
                 st,
                 route,
                 into_upstream(resp),
                 guard,
                 prepared.local.as_ref(),
                 Some(c),
-            );
+            ));
         }
         let status = resp.status();
         let content_type = resp.headers().get("content-type").cloned();
@@ -340,8 +452,16 @@ async fn fallthrough(
         if local_messages {
             if let Some(o) = local_leg::overflow_from_body(&raw) {
                 if last {
-                    return overflow_reply(&mut guard, o);
+                    return Ok(overflow_reply(&mut guard, o));
                 }
+            }
+        }
+        if last && ask.yield_ok && status.as_u16() == 503 {
+            if let Some(reason) = unavailable_reason(&raw) {
+                return Err(Yielded {
+                    guard,
+                    reason: Some(reason).filter(|r| !r.is_empty()),
+                });
             }
         }
         if last && ingress == Ingress::Messages && !raw.is_empty() {
@@ -361,7 +481,7 @@ async fn fallthrough(
             if let Some(ct) = content_type {
                 r.headers_mut().insert("content-type", ct);
             }
-            return r;
+            return Ok(r);
         }
         attempts.push(Attempt {
             provider: c.provider.clone(),
@@ -371,12 +491,23 @@ async fn fallthrough(
             details: Some(details(&raw)),
         });
     }
+    if ask.yield_ok && !responded && attempts.iter().any(|a| a.stage == "upstream_connect") {
+        return Err(Yielded {
+            guard,
+            reason: None,
+        });
+    }
     if let Some(a) = attempts
         .last()
         .filter(|a| !upstream_called && a.stage == NO_CALLER_CRED_STAGE)
     {
         let (status, msg) = (a.status.unwrap_or(401), a.message.clone());
-        return refuse(&mut guard, status, NO_CALLER_CRED_STAGE, &error_body(&msg));
+        return Ok(refuse(
+            &mut guard,
+            status,
+            NO_CALLER_CRED_STAGE,
+            &error_body(&msg),
+        ));
     }
     let (status, payload) = routing::envelope(&targets, &attempts);
     let last = attempts
@@ -388,7 +519,7 @@ async fn fallthrough(
         OutcomeKind::Refused
     };
     guard.finish(kind, status, last);
-    json_response(status, &payload)
+    Ok(json_response(status, &payload))
 }
 
 pub async fn count_tokens(State(st): St, src: Source, headers: HeaderMap, raw: Bytes) -> Response {

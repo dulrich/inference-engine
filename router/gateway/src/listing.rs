@@ -23,6 +23,8 @@ struct ListEntry {
     node: Option<String>,
     /// Every node serving the id, with its own limit, when more than one does (`nodes`).
     nodes: Vec<(String, Option<u64>)>,
+    /// A consumer label row (`label: true`, `effort`): `Some(effort)`.
+    label: Option<Option<String>>,
 }
 
 impl ListEntry {
@@ -35,6 +37,10 @@ impl ListEntry {
         }
         if let Some(n) = &self.node {
             v["node"] = json!(n);
+        }
+        if let Some(e) = &self.label {
+            v["label"] = json!(true);
+            v["effort"] = json!(e);
         }
         if self.nodes.len() > 1 {
             v["nodes"] = Value::Array(
@@ -77,8 +83,10 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
     let passthrough = |p: &crate::config::Provider| {
         p.credential == crate::config::Credential::CallerOauthPassthrough
     };
+    // The serving policy's `allow` row narrows a local or client caller's list (never a peer's).
+    let allowed = |id: &str| peer_view || crate::federation::caller_allows(&st, &cat, caller, id);
     let hidden = |p: &crate::config::Provider, id: &str| {
-        client.is_some_and(|c| passthrough(p) || !c.permits_id(id))
+        client.is_some_and(|c| passthrough(p) || !c.permits_id(id)) || !allowed(id)
     };
     let node = st.settings.node_name.clone();
     let mut list: Vec<ListEntry> = Vec::new();
@@ -103,6 +111,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
                 kind: None,
                 node: node.clone(),
                 nodes: Vec::new(),
+                label: None,
             };
             push(&mut list, e);
         }
@@ -120,6 +129,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
             kind: Some(e.kind),
             node: node.clone(),
             nodes: Vec::new(),
+            label: None,
         };
         push(&mut list, entry);
     }
@@ -128,7 +138,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         for (i, models) in st.peers.advertised() {
             let name = st.peers.configs[i].name.clone();
             for m in models {
-                if client.is_some_and(|c| !c.permits_id(&m.id)) {
+                if client.is_some_and(|c| !c.permits_id(&m.id)) || !allowed(&m.id) {
                     continue;
                 }
                 let kind = m.kind;
@@ -152,8 +162,36 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
                     kind,
                     node: Some(name.clone()),
                     nodes: vec![(name.clone(), m.max_input_tokens)],
+                    label: None,
                 });
             }
+        }
+    }
+    // Consumer labels (additive, after every raw id): the non-tombstoned labels the caller's
+    // `allow` row admits; a named client sees a label only when one of its refs is in its
+    // ceiling. Never listed to a peer key (peer advertisement stays declaration-based).
+    if let (false, Some(pol)) = (peer_view, cat.policy.as_deref()) {
+        for (id, l) in pol.labels.iter().filter(|(_, l)| !l.tombstone) {
+            if !allowed(id) || list.iter().any(|e| &e.id == id) {
+                continue;
+            }
+            if client.is_some_and(|c| !l.targets.iter().any(|r| ref_in_ceiling(&cat, c, &r.id))) {
+                continue;
+            }
+            let kind = l
+                .targets
+                .iter()
+                .find_map(|r| cat.utility.lookup(&r.id).map(|(_, e)| e.kind));
+            list.push(ListEntry {
+                id: id.clone(),
+                display: l.name.clone(),
+                owner: "label".into(),
+                limit: None,
+                kind,
+                node: None,
+                nodes: Vec::new(),
+                label: Some(l.effort.clone()),
+            });
         }
     }
     let body = if anthropic {
@@ -167,6 +205,24 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         json!({"object": "list", "data": list.iter().map(|e| e.extra(json!({"id": e.id, "object": "model", "created": 0, "owned_by": e.owner}))).collect::<Vec<_>>()})
     };
     json_response(200, &body)
+}
+
+/// A label ref's id is in a client's ceiling: its own scope, or a declaring local provider's
+/// (never a caller-OAuth passthrough provider).
+fn ref_in_ceiling(cat: &crate::catalog::Catalog, c: &crate::clients::Client, id: &str) -> bool {
+    use crate::config::Credential;
+    c.permits_id(id)
+        || cat.providers.iter().any(|p| {
+            p.credential != Credential::CallerOauthPassthrough
+                && p.models
+                    .iter()
+                    .any(|m| crate::catalog::names(&p.name, m, id))
+                && c.permits_provider(&p.name)
+        })
+        || cat
+            .utility
+            .lookup(id)
+            .is_some_and(|(p, _)| c.permits_provider(&p.name))
 }
 
 /// Unauthenticated liveness, plus the live catalog revision, the last reload rejection, and

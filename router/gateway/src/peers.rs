@@ -421,6 +421,40 @@ impl Peers {
             .collect()
     }
 
+    /// The last-known declaration index (plan `inference-console-serving-views` WP-3, audit B2):
+    /// some peer's last successful listing named `requested` with `kind`, fresh or not. Kept
+    /// apart from `advertised` (which drops a stale peer's ids) so an id whose peer stopped
+    /// answering is a 503 `host-unreachable`, never an unknown id. In memory only: a restart
+    /// forgets it until the next successful poll.
+    pub fn known(&self, requested: &str, kind: Option<UtilityKind>) -> bool {
+        if requested.trim().is_empty() {
+            return false;
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.iter().any(|s| {
+            s.models
+                .iter()
+                .any(|m| m.kind == kind && m.matches(requested))
+        })
+    }
+
+    /// The advisory verdict of peer `i`'s node view on `id`: `Some(reason)` only when the view is
+    /// fresh and says the target is ineligible (`eligible: false`); a stale, Unknown, pending or
+    /// `status-unsupported` view, or no matching target, is `None` (the peer is tried).
+    pub fn ineligible(&self, i: usize, id: &str) -> Option<String> {
+        let views = self.views();
+        let v = views.get(i).filter(|v| v.state == "ok")?.view.as_ref()?;
+        let t = v["targets"].as_array()?.iter().find(|t| {
+            let tid = t["id"].as_str().unwrap_or_default();
+            tid == id.trim()
+                || tid
+                    .split_once('/')
+                    .is_some_and(|(p, bare)| crate::catalog::names(p, bare, id))
+        })?;
+        (t["eligible"] == Value::Bool(false))
+            .then(|| t["reason"].as_str().unwrap_or("disabled").to_string())
+    }
+
     /// `/health` `peers`: name, state, age of the last success, advertised id count. No key
     /// or address values.
     pub fn health(&self) -> Value {
@@ -540,6 +574,107 @@ impl Peers {
             loop {
                 me.poll_all(&client).await;
                 tokio::time::sleep(me.timing.poll_interval).await;
+            }
+        });
+    }
+}
+
+/// The chained `upstream-gateway` providers and the node each one reaches, learned at runtime
+/// from the destination router's `GET /v1/serving/node` top-level `node` (fetched with that
+/// provider's own key, periodically, never per request). The static config carries no `node`
+/// field (`FileProvider` is `deny_unknown_fields`; a field would break rollback). Fail-open: an
+/// unknown destination makes a label ref through that chain unresolvable (skipped), never fatal.
+pub struct Chains {
+    pub providers: Vec<Arc<Provider>>,
+    nodes: Mutex<Vec<Option<String>>>,
+}
+
+/// The destination-identity path a chain fetch reads (router→router, not an observation path).
+pub const CHAIN_NODE_PATH: &str = NODE_VIEW_PATH;
+
+impl Chains {
+    pub fn new(providers: &[Arc<Provider>]) -> Chains {
+        let providers: Vec<Arc<Provider>> = providers
+            .iter()
+            .filter(|p| p.credential == Credential::UpstreamGateway)
+            .cloned()
+            .collect();
+        let nodes = Mutex::new(vec![None; providers.len()]);
+        Chains { providers, nodes }
+    }
+
+    /// Store one fetch result (`None` keeps the last known destination; tests seed through it).
+    pub fn record(&self, i: usize, node: Option<String>) {
+        if let Some(n) = node {
+            let mut st = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+            st[i] = Some(n);
+        }
+    }
+
+    /// The node chained provider `i` reaches, if learned.
+    pub fn destination(&self, i: usize) -> Option<String> {
+        self.nodes.lock().unwrap_or_else(|e| e.into_inner())[i].clone()
+    }
+
+    /// The chained providers whose destination is `node`, config order.
+    pub fn to_node(&self, node: &str) -> Vec<Arc<Provider>> {
+        let st = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        self.providers
+            .iter()
+            .zip(st.iter())
+            .filter(|(_, n)| n.as_deref() == Some(node))
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    async fn fetch(client: &reqwest::Client, p: &Provider, deadline: Duration) -> Option<String> {
+        let (base, key) = (p.baseurl.as_deref()?, p.apikey.as_deref()?);
+        let base = base.trim_end_matches('/');
+        let base = base.strip_suffix("/v1").unwrap_or(base);
+        let url = format!("{base}{CHAIN_NODE_PATH}");
+        let exchange = async {
+            let r = client
+                .get(&url)
+                .header(crate::auth::HEADER, key)
+                .send()
+                .await
+                .ok()?;
+            if !r.status().is_success() {
+                return None;
+            }
+            let v: Value = serde_json::from_slice(&r.bytes().await.ok()?).ok()?;
+            v.get("node")?.as_str().map(str::to_string)
+        };
+        tokio::time::timeout(deadline, exchange)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// One fetch round over every chained provider; an unresolved one is one stderr line.
+    pub async fn poll_all(&self, client: &reqwest::Client, deadline: Duration) {
+        for (i, p) in self.providers.iter().enumerate() {
+            let got = Self::fetch(client, p, deadline).await;
+            if got.is_none() && self.destination(i).is_none() {
+                eprintln!(
+                    "inference-router: chained provider {}: destination node unknown ({CHAIN_NODE_PATH} unanswered); label refs through it are skipped",
+                    p.name
+                );
+            }
+            self.record(i, got);
+        }
+    }
+
+    /// The background fetcher (the peer poll cadence); a no-op without chained providers.
+    pub fn spawn_poller(self: &Arc<Self>, client: reqwest::Client, timing: Timing) {
+        if self.providers.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            loop {
+                me.poll_all(&client, timing.poll_deadline).await;
+                tokio::time::sleep(timing.poll_interval).await;
             }
         });
     }

@@ -295,6 +295,26 @@ pub(crate) struct Prepared {
     headers: HeaderMap,
     body: Bytes,
     pub local: Option<LocalLegContext>,
+    /// A label request's delivered effort (`effortDelivered`): the level the backend
+    /// translation sends, `None` when the leg cannot report it (peer, chain, no row).
+    pub delivered: Option<String>,
+}
+
+/// The level a leg delivers for a label's requested `level`: an Anthropic-protocol leg passes
+/// `output_config.effort` through, except the codex sidecar folds `xhigh`/`max` to `high`; a
+/// peer or a chained router reports nothing (the remote router translates).
+fn delivered_on(c: &Candidate, level: &str) -> Option<String> {
+    match (c.leg, c.provider.credential) {
+        (Leg::Peer, _) | (_, Credential::UpstreamGateway) => None,
+        (Leg::Anthropic, Credential::ProviderKey)
+            if c.provider.baseurl.as_deref().is_some_and(loopback_baseurl)
+                && matches!(level, "xhigh" | "max") =>
+        {
+            Some("high".into())
+        }
+        (Leg::Anthropic, _) => Some(level.to_string()),
+        _ => None,
+    }
 }
 
 #[allow(clippy::result_large_err)]
@@ -304,6 +324,7 @@ pub(crate) fn prepare(
     route: Route,
     inbound: &HeaderMap,
     body: &Value,
+    effort: Option<&str>,
 ) -> Result<Prepared, Attempt> {
     let url = upstream_url(c, route).ok_or_else(|| {
         config_error(
@@ -320,10 +341,34 @@ pub(crate) fn prepare(
         route,
         streaming: is_streaming(body),
     });
+    let chat = matches!(route, Route::Messages | Route::CountTokens);
+    let mut delivered = None;
     if let Some(ctx) = &local {
-        out = local_leg::transform_body(out, ctx);
+        let (b, d) = local_leg::transform_body_with(out, ctx, effort.filter(|_| chat));
+        out = b;
+        delivered = d.map(str::to_string);
+    } else if let (Some(level), true) = (effort, chat) {
+        // A label's effort is the authoritative requested level on every non-local leg.
+        if !out.get("output_config").is_some_and(Value::is_object) {
+            out["output_config"] = Value::Object(serde_json::Map::new());
+        }
+        out["output_config"]["effort"] = Value::String(level.to_string());
+        // A client `thinking: disabled` would win the derivation downstream (0007/0009 on a
+        // peer's or chained router's local leg): the label's level is authoritative, so drop it.
+        let disabled = out
+            .get("thinking")
+            .and_then(|t| t.get("type"))
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("disabled"));
+        if disabled {
+            if let Some(o) = out.as_object_mut() {
+                o.remove("thinking");
+            }
+        }
+        delivered = delivered_on(c, level);
     }
     Ok(Prepared {
+        delivered,
         url,
         headers,
         // serde_json `arbitrary_precision` keeps number text (B2): only rewritten fields change.

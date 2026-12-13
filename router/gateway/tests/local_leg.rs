@@ -793,3 +793,36 @@ async fn hosted_leg_with_an_overflow_like_body_stays_verbatim() {
         assert_eq!((s, body.as_str()), (status, CAPTURED));
     }
 }
+
+#[test]
+fn a_label_effort_overrides_the_derivation_and_falls_back_to_high() {
+    use inference_router::local_leg::apply_label_effort;
+    let mut rows: EffortKwargs = EffortKwargs::new();
+    let row = |v: Value| v.as_object().unwrap().clone();
+    rows.insert(
+        "m".into(),
+        [
+            (
+                "low".to_string(),
+                row(json!({"lvl": "l", "nest": {"a": 1}})),
+            ),
+            ("high".to_string(), row(json!({"lvl": "h"}))),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let mut b = json!({"thinking": {"type": "disabled"},
+                       "chat_template_kwargs": {"lvl": "caller", "nest": {"b": 2}, "keep": true}});
+    assert_eq!(apply_label_effort(&mut b, &rows, "m", "low"), Some("low"));
+    assert_eq!(
+        b["chat_template_kwargs"],
+        json!({"lvl": "l", "nest": {"a": 1, "b": 2}, "keep": true})
+    );
+    let mut b = json!({});
+    assert_eq!(apply_label_effort(&mut b, &rows, "m", "max"), Some("high"));
+    assert_eq!(b["chat_template_kwargs"]["lvl"], "h");
+    let mut b = json!({});
+    assert_eq!(apply_label_effort(&mut b, &rows, "m", "medium"), None);
+    assert_eq!(apply_label_effort(&mut b, &rows, "other", "low"), None);
+    assert!(b.get("chat_template_kwargs").is_none());
+}

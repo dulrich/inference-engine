@@ -458,4 +458,84 @@ export const cases = [
       const rec = await one(ctx, 'anthropic');
       assert.ok(rec.bodyLength > 20 * 1024 * 1024);
     } },
+
+  // ---- serving policy (plan inference-console-serving-views WP-3; each case runs in its own policy lane) ----
+  { id: 'label-local-effort-authoritative', tags: ['changed'], script: { 'claude-local': OK('qwen38-27b-iq3s') },
+    policy: {
+      models: { 'qwen-g': { rrdiff: ['qwen38-27b-iq3s'] } },
+      labels: { 'qwen-xhigh': { name: 'Qwen · xhigh', group: 'qwen-g', effort: 'xhigh', targets: [{ node: 'rrdiff', id: 'qwen38-27b-iq3s' }] } },
+    },
+    async run(ctx) {
+      const r = await ctx.req('/v1/messages', { body: MSG('qwen-xhigh', { thinking: { type: 'disabled' }, output_config: { effort: 'low' }, chat_template_kwargs: { reasoning_effort: 'caller', keep: 1 } }) });
+      assert.equal(r.status, 200, r.text.slice(0, 300));
+      const sent = JSON.parse((await one(ctx, 'claude-local')).body);
+      assert.equal(sent.model, 'qwen38-27b-iq3s');
+      assert.deepEqual(sent.chat_template_kwargs, { reasoning_effort: 'xhigh', keep: 1 }, 'the label row wins over the derivation and the caller kwargs');
+      assert.equal(sent.output_config, undefined);
+      const recs = await ctx.records((x) => x.label === 'qwen-xhigh');
+      const rec = recs.find((x) => x.label === 'qwen-xhigh');
+      assert.ok(rec, 'no label telemetry record');
+      assert.equal(rec.effort, 'xhigh');
+      assert.equal(rec.effortDelivered, 'xhigh');
+      assert.equal(typeof rec.policyRevision, 'string');
+      assert.equal(rec.modelResolved, 'qwen38-27b-iq3s');
+    } },
+  { id: 'label-models-listed-additively', tags: ['changed'], script: {},
+    policy: {
+      models: { 'qwen-g': { rrdiff: ['qwen38-27b-iq3s'] } },
+      labels: {
+        'qwen-low': { name: 'Qwen · low', group: 'qwen-g', effort: 'low', targets: [{ node: 'rrdiff', id: 'qwen38-27b-iq3s' }] },
+        'qwen-gone': { name: 'Gone', group: 'qwen-g', effort: 'low', targets: [], tombstone: true },
+      },
+    },
+    async run(ctx) {
+      const j = JSON.parse((await ctx.req('/v1/models', { method: 'GET' })).text);
+      const row = j.data.find((m) => m.id === 'qwen-low');
+      assert.ok(row, 'label not listed');
+      assert.equal(row.label, true);
+      assert.equal(row.effort, 'low');
+      assert.ok(!j.data.some((m) => m.id === 'qwen-gone'), 'a tombstoned label is listed');
+      assert.ok(j.data.some((m) => m.id === LOCAL && m.label === undefined), 'raw ids changed shape');
+      const t = await ctx.req('/v1/messages', { body: MSG('qwen-gone') });
+      assert.equal(t.status, 404, t.text);
+      assert.equal(JSON.parse(t.text).error.code, 'label_tombstoned');
+      await none(ctx);
+    } },
+  { id: 'label-on-chat-completions-is-unknown-id', tags: ['changed'], script: {},
+    policy: {
+      models: { 'qwen-g': { rrdiff: ['qwen38-27b-iq3s'] } },
+      labels: { 'qwen-low': { name: 'Qwen · low', group: 'qwen-g', effort: 'low', targets: [{ node: 'rrdiff', id: 'qwen38-27b-iq3s' }] } },
+    },
+    async run(ctx) {
+      const a = await ctx.req('/v1/chat/completions', { body: { model: 'qwen-low', messages: [] } });
+      const b = await ctx.req('/v1/chat/completions', { body: { model: 'zz-never-seen', messages: [] } });
+      assert.equal(a.status, b.status);
+      assert.equal(a.text.replaceAll('qwen-low', 'zz-never-seen'), b.text);
+      await none(ctx);
+    } },
+  { id: 'disabled-target-typed-503', tags: ['changed'], script: { 'claude-local': OK('qwen38-27b-iq3s') },
+    policy: { models: { 'qwen-g': { rrdiff: ['qwen38-27b-iq3s'] } }, enablement: { rrdiff: { 'qwen-g': false } } },
+    async run(ctx) {
+      const r = await ctx.req('/v1/messages', { body: MSG(LOCAL) });
+      assert.equal(r.status, 503, r.text);
+      const e = JSON.parse(r.text).error;
+      assert.equal(e.code, 'target_unavailable');
+      assert.equal(e.reason, 'disabled');
+      await none(ctx);
+      // A never-declared id keeps its unknown-id answer.
+      const u = await ctx.req('/v1/messages', { body: MSG('zz-never-seen') });
+      assert.notEqual(u.status, 503, u.text);
+    } },
+  { id: 'allow-row-narrows-local-principal', tags: ['changed'], script: { anthropic: OK('claude-opus-5-5') },
+    policy: { allow: { rrdiff: { local: ['claude-opus-5-5'] } } },
+    async run(ctx) {
+      const r = await ctx.req('/v1/messages', { body: MSG(LOCAL) });
+      assert.equal(r.status, 403, r.text);
+      assert.equal(JSON.parse(r.text).error.code, 'policy_scope');
+      await none(ctx);
+      const ok = await ctx.req('/v1/messages', { body: MSG('claude-opus-5-5') });
+      assert.equal(ok.status, 200, ok.text);
+      const ids = JSON.parse((await ctx.req('/v1/models', { method: 'GET' })).text).data.map((m) => m.id);
+      assert.deepEqual(ids, ['anthropic/claude-opus-5-5']);
+    } },
 ];

@@ -1,0 +1,13 @@
+{
+  "bad-label-grammar.json": "an id must match",
+  "codex-suffix-effort.json": "codex effort-suffix id",
+  "cross-group-ref.json": "is not a member of group",
+  "foreign-principal.json": "is neither \"local\" nor a clients[] name",
+  "label-collides-with-catalog-id.json": "collides with a catalog or utility id",
+  "label-in-openwebui-picker.json": "openwebui takes raw ids only",
+  "member-not-declared.json": "is not declared on this node",
+  "undeliverable-effort.json": "is not deliverable",
+  "unknown-field-in-label.json": "unknown field `alias`",
+  "utility-label-with-effort.json": "a utility label's effort must be null",
+  "wrong-schema.json": "is not \"serving-policy-v1\""
+}

@@ -1,0 +1,1 @@
+{"schema": "model-utility-v1", "providers": {"claude-local": {"models": [{"id": "emb", "kind": "embedding"}]}}}

@@ -1,7 +1,7 @@
 //! The serving policy (`serving-policy-v1`, plan `inference-console-serving-views` WP-1): the
 //! shared fixtures, the triple reload, `/health`, `check-catalog`/`--check-config`, fleet mode,
 //! the ratchet and the rollback invariant. Behaviour runs on fixtures built here or in
-//! `console/fixtures/serving/policy-v1/`; shipped files are asserted loadable, never their contents
+//! `router/test/fixtures/serving-policy-v1/`; shipped files are asserted loadable, never their contents
 //! (root gate 6).
 
 mod common;
@@ -19,7 +19,7 @@ fn repo() -> PathBuf {
 }
 
 fn fixtures() -> PathBuf {
-    repo().join("console/fixtures/serving/policy-v1")
+    repo().join("router/test/fixtures/serving-policy-v1")
 }
 
 fn ctx_files() -> (PathBuf, PathBuf, PathBuf) {

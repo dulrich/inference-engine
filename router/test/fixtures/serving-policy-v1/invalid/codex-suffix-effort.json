@@ -1,0 +1,1 @@
+{"schema": "serving-policy-v1", "models": {"sol": {"node-a": ["codex-x/gpt-sol-high"]}}, "labels": {"sol-low": {"name": "x", "group": "sol", "effort": "low", "targets": [{"node": "node-a", "id": "codex-x/gpt-sol-high"}]}}}

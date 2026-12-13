@@ -1,0 +1,1 @@
+{"schema": "serving-policy-v1", "models": {"qwen": {"node-a": ["qwen-b"]}}, "labels": {"qwen-a": {"name": "x", "group": "qwen", "effort": "high", "targets": [{"node": "node-a", "id": "qwen-b"}]}}}

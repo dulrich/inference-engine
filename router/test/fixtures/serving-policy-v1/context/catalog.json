@@ -1,0 +1,13 @@
+{
+  "schema": "model-catalog-v1",
+  "providers": {
+    "claude-local": {"models": [
+      {"id": "qwen-a", "modelKey": "qwen-a", "consumers": [], "effortKwargs": {"low": {"enable_thinking": false}, "high": {"enable_thinking": true}}},
+      {"id": "qwen-b", "modelKey": "qwen-b", "consumers": [], "effortKwargs": {"high": {"enable_thinking": true}}},
+      {"id": "plain", "modelKey": "plain", "consumers": []}
+    ]},
+    "anthropic": {"models": [{"id": "claude-x"}]},
+    "openrouter": {"models": [{"id": "vendor/model"}]},
+    "codex-x": {"models": [{"id": "gpt-sol"}, {"id": "gpt-sol-high"}]}
+  }
+}

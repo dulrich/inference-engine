@@ -1,0 +1,17 @@
+{
+  "host": "127.0.0.1",
+  "port": 0,
+  "nodeName": "node-a",
+  "providers": [
+    {"name": "claude-local", "type": "openai_chat_completions", "localLeg": "native-messages", "apikey": "local-dummy", "baseurl": "http://127.0.0.1:9/v1"},
+    {"name": "anthropic", "type": "anthropic", "credential": "caller-oauth-passthrough", "baseurl": "https://api.anthropic.com"},
+    {"name": "openrouter", "type": "openai_chat_completions", "apiKeyEnv": "OPENROUTER_API_KEY", "baseurl": "https://openrouter.ai/api/v1"},
+    {"name": "codex-x", "type": "anthropic", "apiKeyEnv": "CODEX_SIDECAR_KEY", "baseurl": "http://127.0.0.1:9/codex-x"}
+  ],
+  "peers": [
+    {"name": "node-b", "baseurl": "http://127.0.0.2:4813", "outboundKeyEnv": "PEER_KEY_A", "inboundKeyEnv": "PEER_KEY_B"}
+  ],
+  "clients": [
+    {"name": "webui", "keyEnv": "CLIENT_KEY_WEBUI", "listeners": ["loopback"], "allowProviders": ["claude-local"]}
+  ]
+}

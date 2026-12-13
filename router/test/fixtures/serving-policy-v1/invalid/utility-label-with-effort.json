@@ -1,0 +1,1 @@
+{"schema": "serving-policy-v1", "models": {"embed": {"node-a": ["emb"]}}, "labels": {"embed-high": {"name": "x", "group": "embed", "effort": "high", "targets": [{"node": "node-a", "id": "emb"}]}}}

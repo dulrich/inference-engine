@@ -1,0 +1,18 @@
+{
+  "schema": "serving-policy-v1",
+  "models": {
+    "qwen": {"node-a": ["qwen-a", "claude-local/qwen-b"], "node-b": ["qwen-a"]},
+    "sol": {"node-a": ["codex-x/gpt-sol"]},
+    "embed": {"node-a": ["emb"]}
+  },
+  "enablement": {"node-a": {"qwen": true, "plain": false}, "node-b": {"qwen": false}},
+  "labels": {
+    "qwen-high": {"name": "Qwen high", "group": "qwen", "effort": "high", "targets": [{"node": "node-a", "id": "qwen-a"}, {"node": "node-b", "id": "qwen-a"}]},
+    "qwen-max": {"name": "Qwen max", "group": "qwen", "effort": "max", "targets": [{"node": "node-a", "id": "claude-local/qwen-b"}]},
+    "qwen-low": {"name": "Qwen low", "group": "qwen", "effort": "low", "targets": [{"node": "node-a", "id": "qwen-a"}]},
+    "sol-medium": {"name": "Sol medium", "group": "sol", "effort": "medium", "targets": [{"node": "node-a", "id": "codex-x/gpt-sol"}]},
+    "embed": {"name": "Embeddings", "group": "embed", "effort": null, "targets": [{"node": "node-a", "id": "emb"}]}
+  },
+  "picker": {"cc": ["qwen-high", "sol-medium", "anthropic/claude-x"], "openwebui": ["claude-local/qwen-a"]},
+  "allow": {"node-a": {"local": ["qwen-high", "claude-x"], "webui": ["qwen-a"]}, "node-b": {"someone-else": ["qwen-a"]}}
+}

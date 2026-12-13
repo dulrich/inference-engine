@@ -340,6 +340,8 @@ pub struct SessionKey {
     pub key: String,
     pub weak: bool,
     pub scope: Scope,
+    /// `"image_generation": true` in the `metadata.user_id` JSON (`imagegen::opt_in_of`).
+    pub opt_in: bool,
 }
 
 /// The session key: one thread per (session_id,
@@ -361,6 +363,7 @@ pub fn session_key_of(
         .and_then(Value::as_str)
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    let opt_in = crate::imagegen::opt_in_of(parsed.as_ref());
     let scope = if is_subagent_request(req) {
         Scope::Subagent
     } else {
@@ -372,6 +375,7 @@ pub fn session_key_of(
                 key: sid,
                 weak: false,
                 scope,
+                opt_in,
             };
         }
         let agent = headers
@@ -384,6 +388,7 @@ pub fn session_key_of(
                 key: format!("{sid}:{agent}"),
                 weak: false,
                 scope,
+                opt_in,
             };
         }
         let disc = sha256_hex(&format!(
@@ -394,6 +399,7 @@ pub fn session_key_of(
             key: format!("{sid}:{}", &disc[..16]),
             weak: false,
             scope,
+            opt_in,
         };
     }
     let hash = sha256_hex(&format!("{system_text}\0{first_user_text}"));
@@ -401,6 +407,7 @@ pub fn session_key_of(
         key: hash[..32].to_string(),
         weak: true,
         scope,
+        opt_in,
     }
 }
 

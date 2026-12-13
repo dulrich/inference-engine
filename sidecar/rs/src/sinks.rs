@@ -547,6 +547,50 @@ pub fn tool_use(w: &mut World, id: u64, block: &Value) {
     }
 }
 
+/// A whole content block with no deltas (the inline image): in `content[]` when buffered,
+/// else `content_block_start` (carrying the block) + `content_block_stop` at the next index,
+/// closing any open text block first.
+pub fn block(w: &mut World, id: u64, block: &Value) {
+    let Some(s) = w.sinks.get_mut(&id) else {
+        return;
+    };
+    match &mut s.kind {
+        Kind::Buffer { text, blocks } => {
+            flush_text(text, blocks);
+            blocks.push(block.clone());
+        }
+        Kind::Sse { .. } => {
+            if s.done {
+                return;
+            }
+            close_text(w, id);
+            let idx = match w.sinks.get(&id).map(|s| &s.kind) {
+                Some(Kind::Sse { index, .. }) => *index,
+                _ => return,
+            };
+            write(
+                w,
+                id,
+                "content_block_start",
+                json!({ "type": "content_block_start", "index": idx, "content_block": block }),
+            );
+            write(
+                w,
+                id,
+                "content_block_stop",
+                json!({ "type": "content_block_stop", "index": idx }),
+            );
+            if let Some(Kind::Sse {
+                index, any_block, ..
+            }) = w.sinks.get_mut(&id).map(|s| &mut s.kind)
+            {
+                *index += 1;
+                *any_block = true;
+            }
+        }
+    }
+}
+
 pub fn finish(w: &mut World, id: u64, stop_reason: &Value, usage: &Usage) {
     let Some(s) = w.sinks.get_mut(&id) else {
         return;

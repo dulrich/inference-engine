@@ -97,7 +97,14 @@ pub fn admit(
     if let Some(why) = image_problem(&norm.req, norm.all_msgs()) {
         return Err(err(400, "invalid_request_error", &why));
     }
-    let ident = resolve_identity(&norm)?;
+    let mut ident = resolve_identity(&norm)?;
+    crate::request::apply_image_policy(
+        &mut ident,
+        w.cfg.image_generation,
+        w.cfg.image_peer,
+        norm.headers
+            .contains_key(crate::imagegen::PEER_ORIGIN_HEADER),
+    );
     if ident.weak {
         w.log(
             "weak-session-key",

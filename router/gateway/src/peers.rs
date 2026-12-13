@@ -31,7 +31,9 @@ pub const PRECONNECT_BUDGET: Duration = Duration::from_secs(9);
 pub const HOP_HEADER: &str = "x-inference-hop";
 /// The peer-origin mark this router sets (never forwards from inbound) toward a loopback
 /// provider-key Anthropic provider (the co-located codex-sidecar) when the request reached it
-/// over a peer link: the sidecar then never declares image generation for it.
+/// over a peer link: the sidecar then declares image generation for it only when
+/// `SIDECAR_IMAGE_PEER=inline` and the request opts in (`"image_generation": true` in its
+/// `metadata.user_id`), returning the image inline rather than as a tower-local path.
 pub const PEER_ORIGIN_HEADER: &str = "x-inference-peer-origin";
 /// The node-view path a peer poll fetches beside `/v1/models` (`crate::status`).
 pub const NODE_VIEW_PATH: &str = "/v1/serving/node";

@@ -156,9 +156,17 @@ fn sessions_key_on_metadata_user_id_and_fall_back_to_a_warned_hash() {
         SessionKey {
             key: "abc-123".into(),
             weak: false,
-            scope: Scope::Parent
+            scope: Scope::Parent,
+            opt_in: false
         }
     );
+    let opted = |v: serde_json::Value| json!({"metadata": {"user_id": json!({"session_id": "abc", "image_generation": v}).to_string()}});
+    let k = session_key_of(&req(opted(json!(true))), "sys", "hi", None);
+    assert!(k.opt_in);
+    assert_eq!(k.key, "abc", "the opt-in alone never changes the key");
+    for v in [json!("true"), json!(1), json!(false)] {
+        assert!(!session_key_of(&req(opted(v)), "sys", "hi", None).opt_in);
+    }
     let a = session_key_of(&req(json!({})), "sys", "hi", None);
     let b = session_key_of(&req(json!({})), "sys", "hi", None);
     let c = session_key_of(&req(json!({})), "sys", "different", None);

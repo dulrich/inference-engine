@@ -223,5 +223,11 @@ printf 'image generation: setting %s (SIDECAR_IMAGE_GENERATION env here: %s); th
   "$(printf '%s' "$image_gen" | jq -r '.setting // "unreported"' 2>/dev/null || printf 'unreported')" \
   "${SIDECAR_IMAGE_GENERATION:-unset}" \
   "$(printf '%s' "$features" | jq -r '.image_generation // "unreported"' 2>/dev/null || printf 'unreported')"
+# SIDECAR_IMAGE_PEER as the installed generation parsed it (the row's peerSetting).
+printf 'image peer: setting %s (SIDECAR_IMAGE_PEER env here: %s); this thread: opt-in %s, policy %s\n' \
+  "$(printf '%s' "$image_gen" | jq -r '.peerSetting // "unreported"' 2>/dev/null || printf 'unreported')" \
+  "${SIDECAR_IMAGE_PEER:-unset}" \
+  "$(printf '%s' "$image_gen" | jq -r 'if has("optIn") then .optIn else "unreported" end' 2>/dev/null || printf 'unreported')" \
+  "$(printf '%s' "$image_gen" | jq -r '.policy // "unreported"' 2>/dev/null || printf 'unreported')"
 
 exit "$rc"

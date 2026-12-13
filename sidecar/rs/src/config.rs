@@ -111,6 +111,8 @@ pub struct Config {
     pub retire_deadline_ms: u64,
     /// `SIDECAR_IMAGE_GENERATION` (off|parent|all, default off).
     pub image_generation: crate::imagegen::Setting,
+    /// `SIDECAR_IMAGE_PEER` (off|inline, default off): inline delivery for opted-in requests.
+    pub image_peer: crate::imagegen::PeerSetting,
     /// `SIDECAR_CODEX_HOME`: each persona's CODEX_HOME, `{persona}` substituted
     /// (default `$HOME/.{persona}`); only its `generated_images/` is ever touched.
     pub codex_home: String,
@@ -152,6 +154,7 @@ impl fmt::Debug for Config {
             .field("outbox_path", &self.outbox_path)
             .field("context_window_tokens", &self.context_window_tokens)
             .field("image_generation", &self.image_generation)
+            .field("image_peer", &self.image_peer)
             .field("app_server_cmd", &self.app_server_cmd)
             .finish_non_exhaustive()
     }
@@ -232,6 +235,7 @@ pub fn read_config(env: &HashMap<String, String>) -> Result<Config, String> {
         activation: or("SIDECAR_ACTIVATION", NO_ACTIVATION.to_string()),
         retire_deadline_ms: int(env, "SIDECAR_RETIRE_DEADLINE_MS", 1_800_000)?,
         image_generation: crate::imagegen::Setting::parse(get("SIDECAR_IMAGE_GENERATION"))?,
+        image_peer: crate::imagegen::PeerSetting::parse(get("SIDECAR_IMAGE_PEER"))?,
         codex_home: or("SIDECAR_CODEX_HOME", join(&home, &[".{persona}"])),
         image_max_bytes: int(env, "SIDECAR_IMAGE_MAX_BYTES", 16 * 1024 * 1024)?,
         image_max_per_thread: int(env, "SIDECAR_IMAGE_MAX_PER_THREAD", 8)?,

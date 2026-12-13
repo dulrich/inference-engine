@@ -108,6 +108,8 @@ pub struct Session {
     pub displaced: bool,
     /// The thread's verified `image_generation` reading: `imageGeneration` is in band only here.
     pub image_gen: bool,
+    /// The thread's effective image policy, fixed at `thread/start` (`inline` delivers blocks).
+    pub image_policy: crate::imagegen::Policy,
     /// Images saved for this thread (the per-thread count cap).
     pub images: usize,
 }
@@ -170,6 +172,7 @@ impl Session {
             closed: false,
             displaced: false,
             image_gen: false,
+            image_policy: crate::imagegen::Policy::Off,
             images: 0,
         }
     }
@@ -267,6 +270,25 @@ pub fn emit_text(w: &mut World, sid: u64, t: &str) {
         let js = w.joiners.get(&j).map(|j| j.sink);
         if let Some(js) = js.filter(|js| Some(*js) != sink) {
             sinks::text_delta(w, js, t);
+        }
+    }
+}
+
+/// A non-text content block (the inline image) to the owner's sink and every joiner attached
+/// right now; never into `turn_text`, so a late joiner or a replayed outcome never sees it.
+pub fn emit_block(w: &mut World, sid: u64, block: &Value) {
+    let Some(s) = w.sessions.get(&sid) else {
+        return;
+    };
+    let sink = s.sink;
+    let owner = s.owner_id();
+    if let Some(sk) = sink {
+        sinks::block(w, sk, block);
+    }
+    for j in joiners_of(w, sid, owner) {
+        let js = w.joiners.get(&j).map(|j| j.sink);
+        if let Some(js) = js.filter(|js| Some(*js) != sink) {
+            sinks::block(w, js, block);
         }
     }
 }

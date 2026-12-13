@@ -50,17 +50,119 @@ impl Setting {
         }
     }
 
-    /// The per-thread declared value: setting × scope × peer mark.
-    pub fn declares(self, scope: Scope, peer_marked: bool) -> bool {
-        if peer_marked {
-            return false;
-        }
+    /// Whether the setting declares generation for a thread of `scope`, before the peer mark
+    /// and the opt-in (see [`policy`]).
+    pub fn declares_scope(self, scope: Scope) -> bool {
         match self {
             Self::Off => false,
             Self::Parent => scope == Scope::Parent,
             Self::All => true,
         }
     }
+}
+
+/// `SIDECAR_IMAGE_PEER`: whether an opted-in request may get the image inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeerSetting {
+    #[default]
+    Off,
+    Inline,
+}
+
+impl PeerSetting {
+    pub fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(str::trim).unwrap_or("") {
+            "" | "off" => Ok(Self::Off),
+            "inline" => Ok(Self::Inline),
+            other => Err(format!(
+                "SIDECAR_IMAGE_PEER: expected off|inline, got {other:?}"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Inline => "inline",
+        }
+    }
+}
+
+/// A request's effective image policy, fixed at `thread/start` and part of the session
+/// identity (see [`key_marker`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Policy {
+    /// No generation declared.
+    #[default]
+    Off,
+    /// Generation declared; the client gets the sandbox path text.
+    Path,
+    /// Generation declared; the client gets the image as a content block.
+    Inline,
+}
+
+impl Policy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Path => "path",
+            Self::Inline => "inline",
+        }
+    }
+
+    pub fn declares(self) -> bool {
+        self != Self::Off
+    }
+}
+
+/// The pinned matrix: `inline` needs the scope declared, `SIDECAR_IMAGE_PEER=inline` and
+/// the opt-in (peer-marked or not); otherwise a peer-marked request is `off` and any other
+/// declared request is `path`.
+pub fn policy(
+    base: Setting,
+    peer: PeerSetting,
+    scope: Scope,
+    peer_marked: bool,
+    opt_in: bool,
+) -> Policy {
+    if !base.declares_scope(scope) {
+        Policy::Off
+    } else if peer == PeerSetting::Inline && opt_in {
+        Policy::Inline
+    } else if peer_marked {
+        Policy::Off
+    } else {
+        Policy::Path
+    }
+}
+
+/// The session-key suffix that keeps threads of different policies apart. Empty with
+/// `SIDECAR_IMAGE_PEER=off` (keys byte-identical to before the setting existed, inline is
+/// unreachable) and for `path` and scope-undeclared `off`; `#image=inline` for an inline
+/// thread and `#image=off` for a peer-marked `off` whose scope the base setting declares
+/// (so it never meets a local `path` thread under the same `session_id`). Appended after
+/// any `:agent` part, so subagent rekeying (same suffix) never crosses policies.
+pub fn key_marker(base: Setting, peer: PeerSetting, scope: Scope, p: Policy) -> &'static str {
+    if peer == PeerSetting::Off {
+        return "";
+    }
+    match p {
+        Policy::Inline => "#image=inline",
+        Policy::Off if base.declares_scope(scope) => "#image=off",
+        _ => "",
+    }
+}
+
+/// The opt-in: `"image_generation": true` (a JSON boolean, nothing else) in the parsed
+/// `metadata.user_id` object.
+pub fn opt_in_of(user_id: Option<&Value>) -> bool {
+    user_id.and_then(|u| u.get("image_generation")) == Some(&Value::Bool(true))
+}
+
+/// The inline content block. The base64 lives only in this value and the sinks' wire
+/// bytes, never in turn text, logs, outbox rows or the replayed outcome.
+pub fn image_block(b64: &str) -> Value {
+    json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64 } })
 }
 
 /// An opaque id fit to be a path component: `[A-Za-z0-9_-]{1,128}`.
@@ -270,6 +372,7 @@ pub fn on_completed(w: &mut World, sid: u64, item: Item) {
     };
     let pi = s.persona;
     let on = s.image_gen;
+    let inline = s.image_policy == Policy::Inline;
     let count = s.images;
     let persona = w.personas[pi].name.clone();
     let tid = s.thread_id.as_ref().map(|t| t.as_str().to_string());
@@ -367,6 +470,25 @@ pub fn on_completed(w: &mut World, sid: u64, item: Item) {
         cleanup(w);
         return;
     };
+    if inline {
+        if let Some(s) = w.sessions.get_mut(&sid) {
+            s.images += 1;
+        }
+        w.log(
+            "image-generated",
+            json!({ "persona": persona, "threadId": tid, "itemId": iid, "bytes": png.len(),
+                    "delivery": "inline", "width": wd, "height": ht }),
+        );
+        session::emit_block(w, sid, &image_block(result));
+        let rp = item.revised_prompt.clone().unwrap_or_default();
+        session::emit_text(
+            w,
+            sid,
+            &format!("[generated image ({wd}x{ht}); revised prompt: {rp}]"),
+        );
+        cleanup(w);
+        return;
+    }
     let root = Path::new(&w.cfg.state_dir).join("generated");
     let (t, i) = (
         tid.clone().unwrap_or_default(),
@@ -414,11 +536,67 @@ mod tests {
         assert_eq!(Setting::parse(None), Ok(Setting::Off));
         assert_eq!(Setting::parse(Some("parent")), Ok(Setting::Parent));
         assert!(Setting::parse(Some("yes")).is_err());
-        assert!(!Setting::Off.declares(Scope::Parent, false));
-        assert!(Setting::Parent.declares(Scope::Parent, false));
-        assert!(!Setting::Parent.declares(Scope::Subagent, false));
-        assert!(Setting::All.declares(Scope::Subagent, false));
-        assert!(!Setting::All.declares(Scope::Parent, true));
+        assert!(!Setting::Off.declares_scope(Scope::Parent));
+        assert!(Setting::Parent.declares_scope(Scope::Parent));
+        assert!(!Setting::Parent.declares_scope(Scope::Subagent));
+        assert!(Setting::All.declares_scope(Scope::Subagent));
+        assert_eq!(PeerSetting::parse(None), Ok(PeerSetting::Off));
+        assert_eq!(PeerSetting::parse(Some("inline")), Ok(PeerSetting::Inline));
+        assert!(PeerSetting::parse(Some("on")).is_err());
+    }
+
+    /// base × peer setting × peer mark × opt-in × scope, against the pinned matrix.
+    #[test]
+    fn policy_matrix() {
+        use Policy as P;
+        for base in [Setting::Off, Setting::Parent, Setting::All] {
+            for peer in [PeerSetting::Off, PeerSetting::Inline] {
+                for scope in [Scope::Parent, Scope::Subagent] {
+                    for marked in [false, true] {
+                        for opt in [false, true] {
+                            let got = policy(base, peer, scope, marked, opt);
+                            let want = if !base.declares_scope(scope) {
+                                P::Off
+                            } else if peer == PeerSetting::Inline && opt {
+                                P::Inline
+                            } else if marked {
+                                P::Off
+                            } else {
+                                P::Path
+                            };
+                            assert_eq!(got, want, "{base:?} {peer:?} {scope:?} {marked} {opt}");
+                            if peer == PeerSetting::Off {
+                                assert_ne!(got, P::Inline, "inline unreachable with peer off");
+                                assert_eq!(key_marker(base, peer, scope, got), "");
+                                // today's behaviour: peer mark → off, else the base setting
+                                let today = !marked && base.declares_scope(scope);
+                                assert_eq!(got.declares(), today);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (a, i) = (Setting::All, PeerSetting::Inline);
+        assert_eq!(key_marker(a, i, Scope::Parent, P::Path), "");
+        assert_eq!(key_marker(a, i, Scope::Parent, P::Off), "#image=off");
+        assert_eq!(key_marker(a, i, Scope::Parent, P::Inline), "#image=inline");
+        assert_eq!(key_marker(Setting::Off, i, Scope::Parent, P::Off), "");
+    }
+
+    #[test]
+    fn opt_in_only_boolean_true() {
+        assert!(opt_in_of(Some(&json!({ "image_generation": true }))));
+        for v in [
+            json!({ "image_generation": "true" }),
+            json!({ "image_generation": 1 }),
+            json!({ "image_generation": false }),
+            json!({}),
+            json!("x"),
+        ] {
+            assert!(!opt_in_of(Some(&v)), "{v}");
+        }
+        assert!(!opt_in_of(None));
     }
 
     #[test]

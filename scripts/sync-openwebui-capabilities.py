@@ -92,13 +92,12 @@ performs the sync; running `--apply` twice in a row must show an empty diff on t
 (the desired state is a pure function of Open WebUI's offered ids plus the in-repo declarations).
 
 Fail-closed: a missing, unparseable or unknown-schema declaration (catalog, serving policy OR
-arming policy), an
-entry carrying a consumer token outside the closed vocabulary, or a
-router id no entry declares, all stop the run before any mutating call.
+arming policy) or a
+router id no entry declares stop the run before any mutating call.
 
 Module map (`scripts/openwebui_sync/`, one synchronization domain, four seams):
 
-  * `declarations.py` -- the repo-owned inputs above (catalog visibility + effort ladder, policy) and
+  * `declarations.py` -- the repo-owned inputs above (catalog effort ladder, policy) and
                          their fail-closed loaders and default paths.
   * `planner.py`      -- pure decisions: the managed-field contract, the create/update/toggle
                          matrix, arming merges, derived ids, the retirement partition. No I/O.
@@ -138,7 +137,6 @@ from openwebui_sync.client import (  # noqa: E402  (re-exported: stable public n
     toggle_is_active,
 )
 from openwebui_sync.declarations import (  # noqa: E402
-    CONSUMER_VOCABULARY,
     EFFORT_LEVEL_ORDER,
     OPENWEBUI_CONSUMER,
     POLICY_LIST_FIELDS,
@@ -146,13 +144,9 @@ from openwebui_sync.declarations import (  # noqa: E402
     CATALOG_SCHEMA,
     default_catalog_path,
     default_policy_path,
-    desired_is_active,
-    effort_levels_for,
-    gateway_id_for,
     load_catalog,
     load_effort_levels,
     load_policy,
-    load_visibility,
 )
 from openwebui_sync.errors import SyncError  # noqa: E402
 from openwebui_sync import sources  # noqa: E402
@@ -180,7 +174,6 @@ __all__ = [
     "DERIVED_ID_MARKER",
     "DERIVED_NAME_SEPARATOR",
     "CATALOG_SCHEMA",
-    "CONSUMER_VOCABULARY",
     "EFFORT_LEVEL_ORDER",
     "OPENWEBUI_CONSUMER",
     "POLICY_LIST_FIELDS",
@@ -195,20 +188,16 @@ __all__ = [
     "default_policy_path",
     "derived_row_id",
     "derived_row_name",
-    "desired_is_active",
-    "effort_levels_for",
     "fetch_openwebui_row",
     "fetch_openwebui_rows",
     "fetch_offered_ids",
     "fetch_saved_defaults",
     "parse_served_config",
     "sources",
-    "gateway_id_for",
     "is_retirement_candidate",
     "load_catalog",
     "load_effort_levels",
     "load_policy",
-    "load_visibility",
     "main",
     "merge_arming",
     "parse_args",
@@ -358,19 +347,17 @@ def main(argv: List[str]) -> int:
     except SyncError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    router_models = joined.router_models
-    visibility_models = joined.visibility
-    effort_levels = declarations.effort_levels
+    router_models = joined.rows
     managed_ids = joined.managed_ids
 
     if args.only:
         wanted = set(args.only)
-        router_models = [m for m in router_models if m["id"] in wanted]
-        missing = wanted - {m["id"] for m in router_models}
+        router_models = [m for m in router_models if m.row_id in wanted]
+        missing = wanted - {m.row_id for m in router_models}
         for mid in sorted(missing):
             print(f"warning: --only {mid} not found in Open WebUI's offered ids", file=sys.stderr)
 
-    router_models = sorted(router_models, key=lambda m: m["id"])
+    router_models = sorted(router_models, key=lambda m: m.row_id)
     if not args.quiet:
         print_header(args, repo_root, policy_path, len(router_models))
 
@@ -379,8 +366,6 @@ def main(argv: List[str]) -> int:
     for entry in router_models:
         model_counts, model_failures = runner.sync_model(
             entry,
-            visibility_models=visibility_models,
-            effort_levels=effort_levels,
             existing_rows=existing_rows,
             policy=policy,
             apply=args.apply,

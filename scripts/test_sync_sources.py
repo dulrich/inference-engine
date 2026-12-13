@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for the two-source join (plan open-webui-to-host-c WP-2): `openwebui_sync/served_config.py` (the stdlib line
 parser of a node's served config), `openwebui_sync/sources.py` (classification by in-repo declarations, the join, and
-declaration-authorized retention) and `client.fetch_offered_ids`. Fixtures only: the real `llama/config.yaml` and
-`llama/nodes/du-host-c.config.yaml` are READ (never written), and Open WebUI is the in-memory `_FakeOpenWebUI`. No call reaches
-Open WebUI, the router or the llama tier.
+declaration-authorized retention) and `client.fetch_offered_ids`. Fixtures only: every declaration and served config is built by the test (the one live read is a
+shape-only parse of the real served configs), and Open WebUI is the in-memory `_FakeOpenWebUI`. No call reaches Open WebUI, the
+router or the llama tier.
 
 Run all split modules: python3 -m unittest discover -s scripts -p 'test_sync_*.py' -v
 This module alone: cd scripts && python3 -m unittest test_sync_sources -v
@@ -36,8 +36,6 @@ sys.modules[_spec.name] = sync
 _spec.loader.exec_module(sync)  # type: ignore[union-attr]
 
 REPO = Path(__file__).resolve().parent.parent
-TOWER_CONFIG = REPO / "llama" / "config.yaml"
-BLUEBOX_CONFIG = REPO / "llama" / "nodes" / "du-host-c.config.yaml"
 
 LFM3 = PREFIX + "lfm3-1.7b-qadq4-kvf16"
 QWEN4 = PREFIX + "qwen4-35b-a3b-iq2xxs-kvq8"
@@ -51,51 +49,50 @@ UTILITY = [
 QWEN4_EFFORT = {"low": {"reasoning_effort": "low"}, "high": {"reasoning_effort": "medium"}}
 
 
-def _production_nodes(lfm3_consumers=("router", "openwebui")):
-    """Both nodes' declarations as they stand after WP-1 (own copies of the catalog/utility shapes), with the REAL served
-    configs' text, so the joined facts are the ones production would join."""
+TOWER_CONFIG_MODELS = {
+    "Qwen4-35B-A3B-UD-IQ2_XXS": (
+        "Fixture Qwen4 35B",
+        _metadata(context_length=131072, vision=True, sampling={"temperature": 0.7, "top_k": 20}, quant="IQ2_XXS"),
+    ),
+    "Qwen4-35B-A3B-UD-IQ2_XXS-coder": ("Fixture Qwen4 coder", _metadata(context_length=262144, sampling={"temperature": 0.2})),
+}
+BLUEBOX_CONFIG_MODELS = {
+    "LFM3-1.7B-QAD-Q4_0": (
+        "Fixture LFM3 1.7B",
+        _metadata(context_length=65536, sampling={"temperature": 0.1, "top_k": 50, "repetition_penalty": 1.1}, quant="Q4_0"),
+    ),
+}
+
+
+def _production_nodes(lfm3_visible=True):
+    """Both nodes' declarations in the production shape, every fact stated here: the chat ids, a utility set and served configs
+    built by `_node_files`. Visibility is policy input (`openwebui=`), not a catalog tag."""
     tower = _node_files(
         chat=[
-            _chat_entry("qwen4-35b-a3b-iq2xxs-kvq8", "Qwen4-35B-A3B-UD-IQ2_XXS", ["openwebui"], QWEN4_EFFORT),
-            _chat_entry("qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4", "Qwen4-35B-A3B-UD-IQ2_XXS-coder", ["cc"], QWEN4_EFFORT),
+            _chat_entry("qwen4-35b-a3b-iq2xxs-kvq8", "Qwen4-35B-A3B-UD-IQ2_XXS", QWEN4_EFFORT),
+            _chat_entry("qwen4-35b-a3b-iq2xxs-mtp-c256k-kvq4", "Qwen4-35B-A3B-UD-IQ2_XXS-coder", QWEN4_EFFORT),
         ],
         utility=UTILITY,
+        config=TOWER_CONFIG_MODELS,
+        openwebui=["qwen4-35b-a3b-iq2xxs-kvq8"],
     )
-    tower["config"] = TOWER_CONFIG.read_text(encoding="utf-8")
     host-c = _node_files(
-        chat=[_chat_entry("lfm3-1.7b-qadq4-kvf16", "LFM3-1.7B-QAD-Q4_0", list(lfm3_consumers))],
+        chat=[_chat_entry("lfm3-1.7b-qadq4-kvf16", "LFM3-1.7B-QAD-Q4_0")],
         utility=UTILITY,
+        config=BLUEBOX_CONFIG_MODELS,
+        openwebui=["lfm3-1.7b-qadq4-kvf16"] if lfm3_visible else [],
     )
-    host-c["config"] = BLUEBOX_CONFIG.read_text(encoding="utf-8")
     return tower, host-c
 
 
 class ServedConfigParserTest(unittest.TestCase):
-    """The stdlib line parser on the real served-config shapes (read-only) and on malformed fixtures."""
+    """The stdlib line parser: a shape-only parse of the real configs, and malformed fixtures."""
 
-    def test_every_key_of_both_real_configs_parses_without_error(self):
-        for path in (TOWER_CONFIG, BLUEBOX_CONFIG):
-            config = sync.sources.load_served_config(path)
-            self.assertTrue(config.models, path)
-            for key, model in config.models.items():
-                self.assertIsNone(model.error, f"{path}: {key}: {model.error}")
-                sync_name, meta = config.metadata_for(key)
-                self.assertIsInstance(sync_name, str)
-                self.assertNotIn("sources", meta, "provenance is skipped, never parsed into facts")
-
-    def test_the_real_lfm3_and_qwen4_facts(self):
-        name, lfm3 = sync.sources.load_served_config(BLUEBOX_CONFIG).metadata_for("LFM3-1.7B-QAD-Q4_0")
-        self.assertEqual(name, "LiquidAI LFM3 1.7B (QAD-Q4_0, f16 KV)")
-        self.assertEqual(lfm3["context_length"], 65536)
-        self.assertEqual(lfm3["input_modalities"], ["text"])
-        self.assertEqual(lfm3["sampling"], {"temperature": 0.1, "top_k": 50, "repetition_penalty": 1.1})
-        self.assertEqual(lfm3["serving"]["reasoning_mode"], "off")
-        _, qwen4 = sync.sources.load_served_config(TOWER_CONFIG).metadata_for("Qwen4-35B-A3B-UD-IQ2_XXS")
-        self.assertEqual(qwen4["input_modalities"], ["text", "image"])
-        self.assertEqual(qwen4["context_length"], 131072)
-        self.assertIs(qwen4["tool_calling"], True)
-        self.assertEqual(qwen4["sampling"]["top_k"], 20)
-        self.assertEqual(qwen4["max_output"]["answer_tokens"], 32000)
+    def test_both_real_served_configs_parse_to_a_non_empty_mapping(self):
+        # Shape only: no model id or value of the live configs is named or pinned.
+        for node in sync.sources.NODES:
+            with self.subTest(node=node.node):
+                self.assertTrue(sync.sources.load_served_config(REPO / node.config).models)
 
     def test_a_malformed_block_is_recorded_on_its_key_and_raises_only_when_joined(self):
         text = "\n".join([
@@ -166,23 +163,37 @@ class JoinClassificationTest(unittest.TestCase):
     def test_production_shape_classifies_host-c_chat_tower_chat_and_utility(self):
         decls = self._decls(*_production_nodes())
         joined = sync.sources.join([LFM3, QWEN4, CODER, BGE_M3], decls)
-        by_id = {e["id"]: e for e in joined.router_models}
-        self.assertEqual(by_id[LFM3]["node"], "du-host-c")
-        self.assertEqual(by_id[QWEN4]["node"], "host-a")
-        self.assertIn("utility", by_id[BGE_M3])
-        self.assertNotIn("meta", by_id[BGE_M3], "a utility id is not joined")
-        self.assertEqual(joined.visibility[BGE_M3]["consumers"], [])
-        # Visibility is the serving policy's `picker.openwebui` (WP-4), never the raw catalog tags.
-        self.assertEqual(joined.visibility[LFM3]["consumers"], ["openwebui"])
-        self.assertEqual(joined.visibility[CODER]["consumers"], [])
+        by_id = {row.row_id: row for row in joined.rows}
+        self.assertEqual({row_id: row.kind for row_id, row in by_id.items()}, {LFM3: "chat", QWEN4: "chat", CODER: "chat", BGE_M3: "utility"})
+        self.assertEqual(by_id[LFM3].gateway_id, "lfm3-1.7b-qadq4-kvf16")
+        self.assertEqual(by_id[LFM3].name, "Fixture LFM3 1.7B")
+        self.assertEqual(by_id[LFM3].desired["context_length"], 65536)
+        self.assertEqual(by_id[LFM3].desired["sampling_params"], {"temperature": 0.1, "top_k": 50, "repetition_penalty": 1.1})
+        self.assertIn("Q4_0 quant", by_id[LFM3].desired["description"])
+        self.assertTrue(by_id[QWEN4].desired["vision"])
+        self.assertEqual(by_id[QWEN4].levels, ("none", "low", "medium"))
+        self.assertEqual(by_id[BGE_M3].levels, ())
+        self.assertIsNone(by_id[BGE_M3].gateway_id)
+        self.assertIn("embedding utility model", by_id[BGE_M3].desired["description"])
+        # Visibility is the serving policy's `picker.openwebui` (WP-4), never a catalog tag.
+        self.assertFalse(by_id[BGE_M3].active, "a utility id is held hidden")
+        self.assertTrue(by_id[LFM3].active)
+        self.assertFalse(by_id[CODER].active)
 
     def test_the_serving_policy_not_the_catalog_tag_decides_activity(self):
         tower, host-c = _production_nodes()
         root = _decl_tree(self, tower, host-c, serving_policy=_serving_policy([PREFIX + "qwen4-35b-a3b-iq2xxs-kvq8"]))
         decls = sync.sources.load_declarations(root)
-        joined = sync.sources.join([LFM3, QWEN4], decls)
-        self.assertEqual(joined.visibility[LFM3]["consumers"], [], "a catalog `openwebui` tag alone is not activity")
-        self.assertEqual(joined.visibility[QWEN4]["consumers"], ["openwebui"])
+        joined = {row.row_id: row for row in sync.sources.join([LFM3, QWEN4], decls).rows}
+        self.assertFalse(joined[LFM3].active, "the policy omits it, whatever the node's own visibility input says")
+        self.assertTrue(joined[QWEN4].active)
+
+    def test_a_malformed_catalog_consumers_tag_no_longer_fails_the_join(self):
+        # Intended change (WP-R11): the gateway's `check-catalog` owns the `consumers` vocabulary; this sync no longer checks it.
+        tower, host-c = _production_nodes()
+        tower["catalog"]["providers"]["claude-local"]["models"][0]["consumers"] = ["slack", 7]
+        joined = sync.sources.join([QWEN4], self._decls(tower, host-c))
+        self.assertEqual([row.row_id for row in joined.rows], [QWEN4])
 
     def test_a_missing_or_malformed_serving_policy_fails_closed(self):
         tower, host-c = _production_nodes()
@@ -195,7 +206,7 @@ class JoinClassificationTest(unittest.TestCase):
     def test_an_id_declared_by_both_catalogs_fails(self):
         tower, host-c = _production_nodes()
         tower["catalog"]["providers"]["claude-local"]["models"].append(
-            _chat_entry("lfm3-1.7b-qadq4-kvf16", "Qwen4-35B-A3B-UD-IQ2_XXS", ["openwebui"])
+            _chat_entry("lfm3-1.7b-qadq4-kvf16", "Qwen4-35B-A3B-UD-IQ2_XXS")
         )
         with self.assertRaises(sync.SyncError) as ctx:
             sync.sources.join([LFM3], self._decls(tower, host-c))
@@ -215,8 +226,9 @@ class JoinClassificationTest(unittest.TestCase):
 
     def test_a_joined_key_whose_metadata_cannot_be_read_fails(self):
         tower = _node_files(
-            chat=[_chat_entry("broken", "Broken-Key", ["openwebui"])],
+            chat=[_chat_entry("broken", "Broken-Key")],
             config={"Broken-Key": ("Broken", "      context_length: [unterminated\n")},
+            openwebui=["broken"],
         )
         with self.assertRaises(sync.SyncError) as ctx:
             sync.sources.join([PREFIX + "broken"], self._decls(tower, None))
@@ -227,7 +239,7 @@ class JoinClassificationTest(unittest.TestCase):
         joined = sync.sources.join([LFM3, BGE_M3], decls)
         self.assertIn(QWEN4, joined.managed_ids)
         self.assertIn(QWEN4 + "--effort-medium", joined.managed_ids)
-        self.assertNotIn(CODER, joined.managed_ids, "no `openwebui` consumer: the listing alone keeps it managed")
+        self.assertNotIn(CODER, joined.managed_ids, "not in `picker.openwebui`: the listing alone keeps it managed")
 
 
 class ProductionShapeRunTest(unittest.TestCase):
@@ -271,8 +283,8 @@ class ProductionShapeRunTest(unittest.TestCase):
         self.assertFalse(lfm3["meta"]["capabilities"]["vision"])
         self.assertEqual(lfm3["meta"]["llamaswap"]["context_length"], 65536)
         self.assertEqual(lfm3["params"], {"temperature": 0.1, "top_k": 50, "repetition_penalty": 1.1})
-        self.assertEqual(lfm3["name"], "LiquidAI LFM3 1.7B (QAD-Q4_0, f16 KV)")
-        self.assertIn("QAD-Q4_0 quant", lfm3["meta"]["description"])
+        self.assertEqual(lfm3["name"], "Fixture LFM3 1.7B")
+        self.assertIn("Q4_0 quant", lfm3["meta"]["description"])
         self.assertEqual(lfm3["meta"]["toolIds"], ["server:web_fetch", "server:web_search"])
 
         qwen4 = fake.rows[QWEN4]
@@ -285,7 +297,7 @@ class ProductionShapeRunTest(unittest.TestCase):
             derived = fake.rows[f"{QWEN4}--effort-{level}"]
             self.assertEqual(derived["base_model_id"], QWEN4)
             self.assertTrue(derived["is_active"])
-        self.assertFalse(fake.rows[CODER]["is_active"], "`cc` only: hidden in Open WebUI")
+        self.assertFalse(fake.rows[CODER]["is_active"], "not in `picker.openwebui`: hidden in Open WebUI")
 
         bge = fake.rows[BGE_M3]
         self.assertFalse(bge["is_active"], "utility ids are held hidden")
@@ -322,7 +334,7 @@ class ProductionShapeRunTest(unittest.TestCase):
         self.assertNotIn("RETIRE " + QWEN4, out)
         for row_id in (QWEN4, QWEN4 + "--effort-none", QWEN4 + "--effort-low", QWEN4 + "--effort-medium"):
             self.assertTrue(fake.rows[row_id]["is_active"], row_id)
-        # The coder row (no `openwebui` consumer) was already inactive; it is reported, never toggled.
+        # The coder row (not in `picker.openwebui`) was already inactive; it is reported, never toggled.
         self.assertIn(f"retired (already inactive) {CODER}", out)
         self.assertEqual(before[CODER], fake.rows[CODER]["is_active"])
         self.assertFalse(any(m == "POST" for m, _, _ in fake.calls[mark:]), "a peer outage writes nothing")

@@ -21,23 +21,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .declarations import (
-    OPENWEBUI_CONSUMER,
     REPO_ROOT,
     SERVING_POLICY_REL,
     VISIBILITY_PROVIDER,
-    CONSUMER_VOCABULARY,
     _catalog_entries,
     load_catalog,
     load_effort_levels,
     load_openwebui_picker,
 )
 from .errors import SyncError
-from .planner import DERIVED_ID_MARKER, derived_row_id
+from .planner import DERIVED_ID_MARKER, compute_desired, compute_utility_desired, derived_row_id
 from .served_config import ServedConfig, load_served_config
-from .types import EffortLevels, RouterEntry, VisibilityModels
+from .types import EffortLevels, JoinedRow, RouterEntry
 
 ROUTER_PREFIX = "claude-local/"
 UTILITY_SCHEMA = "model-utility-v1"
@@ -75,7 +73,7 @@ class ChatDecl:
     node: str
     gateway_id: str
     model_key: Optional[str]
-    consumers: List[str]
+    active: bool  # the serving policy lists `claude-local/<id>` in `picker.openwebui`
 
 
 @dataclass
@@ -91,25 +89,8 @@ class Declarations:
 
 @dataclass
 class JoinResult:
-    router_models: List[RouterEntry]
-    visibility: VisibilityModels
+    rows: List[JoinedRow]
     managed_ids: Set[str]
-
-
-# A catalog entry may also carry the gateway-only `router` tag (`router/catalog/AGENTS.md`); only `openwebui` drives this sync.
-CATALOG_CONSUMER_VOCABULARY = CONSUMER_VOCABULARY + ("router",)
-
-
-def _checked_catalog_consumers(path: Path, gateway_id: str, consumers: Any) -> List[str]:
-    if not isinstance(consumers, list):
-        raise SyncError(f"model catalog {path}: {gateway_id!r} has no `consumers` list")
-    unknown = [c for c in consumers if c not in CATALOG_CONSUMER_VOCABULARY]
-    if unknown:
-        raise SyncError(
-            f"model catalog {path}: {gateway_id!r} carries unknown consumer token(s) "
-            f"{', '.join(repr(u) for u in unknown)} -- the closed vocabulary is {', '.join(CATALOG_CONSUMER_VOCABULARY)}"
-        )
-    return list(consumers)
 
 
 def load_utility(path: Path) -> Dict[str, str]:
@@ -141,7 +122,7 @@ def load_utility(path: Path) -> Dict[str, str]:
 
 def load_declarations(repo_root: Path, nodes: Iterable[NodeSources] = NODES) -> Declarations:
     decls = Declarations()
-    # Activity comes from the policy (WP-4): a ChatDecl's `consumers` is the policy-derived visibility, never the catalog tag.
+    # Activity comes from the policy (WP-4), never the catalog's `consumers` tags (the gateway's `check-catalog` owns that vocabulary).
     active = set(load_openwebui_picker(repo_root / SERVING_POLICY_REL))
     for node in nodes:
         decls.paths[node.node] = node
@@ -152,10 +133,8 @@ def load_declarations(repo_root: Path, nodes: Iterable[NodeSources] = NODES) -> 
             if not isinstance(gateway_id, str):
                 raise SyncError(f"model catalog {catalog_path}: a {VISIBILITY_PROVIDER} entry has no string `id`")
             model_key = entry.get("modelKey")
-            _checked_catalog_consumers(catalog_path, gateway_id, entry.get("consumers", []))
-            consumers = [OPENWEBUI_CONSUMER] if ROUTER_PREFIX + gateway_id in active else []
             decls.chat.setdefault(gateway_id, []).append(
-                ChatDecl(node.node, gateway_id, model_key if isinstance(model_key, str) else None, consumers)
+                ChatDecl(node.node, gateway_id, model_key if isinstance(model_key, str) else None, ROUTER_PREFIX + gateway_id in active)
             )
         local_ids = {e.get("id") for e in _catalog_entries(catalog, VISIBILITY_PROVIDER)}
         for gateway_id, levels in load_effort_levels(catalog_path).items():
@@ -167,10 +146,6 @@ def load_declarations(repo_root: Path, nodes: Iterable[NodeSources] = NODES) -> 
     return decls
 
 
-def _visibility_entry(decl: ChatDecl) -> Dict[str, Any]:
-    return {"gateway_id": decl.gateway_id, "consumers": list(decl.consumers)}
-
-
 def _utility_description(gateway_id: str, kinds: Dict[str, str]) -> str:
     kind = "/".join(sorted(set(kinds.values())))
     nodes = ", ".join(sorted(kinds))
@@ -180,11 +155,25 @@ def _utility_description(gateway_id: str, kinds: Dict[str, str]) -> str:
     )
 
 
+def _chat_row(row_id: str, decl: ChatDecl, name: str, metadata: Dict[str, object], decls: Declarations) -> JoinedRow:
+    entry: RouterEntry = {"id": row_id, "name": name, "node": decl.node, "meta": {"llamaswap": dict(metadata)}}
+    kind = metadata.get("type")
+    return JoinedRow(
+        row_id=row_id,
+        name=name,
+        gateway_id=decl.gateway_id,
+        active=decl.active,
+        levels=tuple(decls.effort_levels.get(decl.gateway_id, [])),
+        desired=compute_desired(entry),
+        kind="chat",
+        non_model_type=kind if kind not in (None, "model") else None,
+    )
+
+
 def join(offered: Iterable[str], decls: Declarations) -> JoinResult:
     """Classify and join every offered router id. Raises SyncError (before any write) on the first undeclared, doubly declared
     or unreadable id; the caller runs this over the UNFILTERED listing."""
-    router_models: List[RouterEntry] = []
-    visibility: VisibilityModels = {}
+    rows: List[JoinedRow] = []
     errors: List[str] = []
     for row_id in sorted(set(offered)):
         gateway_id = row_id[len(ROUTER_PREFIX):]
@@ -194,14 +183,14 @@ def join(offered: Iterable[str], decls: Declarations) -> JoinResult:
             errors.append(f"{row_id!r} is declared both as a utility id and as a chat id ({', '.join(d.node for d in chat)})")
             continue
         if utility:
-            router_models.append(
-                {
-                    "id": row_id,
-                    "name": gateway_id,
-                    "utility": {"kind": "/".join(sorted(set(utility.values()))), "description": _utility_description(gateway_id, utility)},
-                }
+            entry: RouterEntry = {
+                "id": row_id,
+                "name": gateway_id,
+                "utility": {"kind": "/".join(sorted(set(utility.values()))), "description": _utility_description(gateway_id, utility)},
+            }
+            rows.append(
+                JoinedRow(row_id, gateway_id, None, False, (), compute_utility_desired(entry), "utility")
             )
-            visibility[row_id] = {"gateway_id": None, "consumers": []}
             continue
         if len(chat) != 1:
             where = "no node's catalog" if not chat else "more than one node's catalog (" + ", ".join(d.node for d in chat) + ")"
@@ -216,26 +205,23 @@ def join(offered: Iterable[str], decls: Declarations) -> JoinResult:
         except SyncError as exc:
             errors.append(f"{row_id!r} ({decl.node}, modelKey {decl.model_key!r}): {exc}")
             continue
-        router_models.append({"id": row_id, "name": name or gateway_id, "node": decl.node, "meta": {"llamaswap": dict(metadata)}})
-        visibility[row_id] = _visibility_entry(decl)
+        rows.append(_chat_row(row_id, decl, name or gateway_id, metadata, decls))
     if errors:
         raise SyncError("offered-id join failed (no write was made):\n  " + "\n  ".join(errors))
 
-    managed: Set[str] = set()
-    for entry in router_models:
-        managed.add(entry["id"])
-    # Declaration-authorized retention (cycle-2 M1): a chat id still declared with `openwebui` by exactly one node stays managed
+    managed: Set[str] = {row.row_id for row in rows}
+    # Declaration-authorized retention (cycle-2 M1): a chat id still active by exactly one node's declaration stays managed
     # even when the listing lacks it, so a peer missing from one listing never retires its rows.
     for gateway_id, chat in decls.chat.items():
-        if len(chat) == 1 and OPENWEBUI_CONSUMER in chat[0].consumers:
-            row_id = ROUTER_PREFIX + gateway_id
-            managed.add(row_id)
-            visibility.setdefault(row_id, _visibility_entry(chat[0]))
+        if len(chat) == 1 and chat[0].active:
+            managed.add(ROUTER_PREFIX + gateway_id)
     for row_id in list(managed):
-        gateway_id = (visibility.get(row_id) or {}).get("gateway_id")
-        for level in decls.effort_levels.get(gateway_id, []) if gateway_id else []:
-            managed.add(derived_row_id(row_id, level))
-    return JoinResult(router_models, visibility, managed)
+        gateway_id = row_id[len(ROUTER_PREFIX):]
+        chat = decls.chat.get(gateway_id, [])
+        if len(chat) == 1:
+            for level in decls.effort_levels.get(gateway_id, []):
+                managed.add(derived_row_id(row_id, level))
+    return JoinResult(rows, managed)
 
 
 def offered_router_ids(listing_ids: Iterable[str]) -> List[str]:

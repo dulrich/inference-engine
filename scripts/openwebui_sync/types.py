@@ -11,23 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from .errors import SyncError
+
 try:  # pragma: no cover - typing-only convenience
     from typing import TypedDict
 except ImportError:  # pragma: no cover - Python < 3.8
     TypedDict = dict  # type: ignore[assignment, misc]
 
-
-class VisibilityEntry(TypedDict, total=False):
-    """One llama model key's visibility, projected from the model catalog
-    (`declarations.load_visibility`): `gateway_id` is the `claude-local` entry's id, or None for an
-    `exposures` record."""
-
-    consumers: List[str]
-    gateway_id: Optional[str]
-
-
-# The catalog's visibility projection, keyed by `llama/config.yaml` model key.
-VisibilityModels = Dict[str, VisibilityEntry]
 
 # `scripts/openwebui-policy.json` after validation: exactly POLICY_LIST_FIELDS -> list of str.
 Policy = Dict[str, List[str]]
@@ -80,3 +70,26 @@ class RowOutcome:
 
     action: str
     failures: int = 0
+
+
+JOINED_KINDS = ("chat", "utility")
+
+
+@dataclass(frozen=True)
+class JoinedRow:
+    """One offered router id joined to its declarations (`sources.join`): everything `runner.sync_model` needs for its base row
+    and derived effort ladder. `gateway_id` is None for a utility row (held hidden, no ladder); `non_model_type` is the served
+    config's `meta.llamaswap.type` when it is not `model` (the row is then skipped, not synced)."""
+
+    row_id: str
+    name: str
+    gateway_id: Optional[str]
+    active: bool
+    levels: Tuple[str, ...]
+    desired: DesiredRow
+    kind: str
+    non_model_type: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in JOINED_KINDS:
+            raise SyncError(f"joined row {self.row_id!r} has unknown kind {self.kind!r}")

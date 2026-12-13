@@ -78,38 +78,11 @@ def _gateway(**tables):
     return dict(tables)
 
 
-def _vis_doc(models):
-    """`models` is {model key: (consumers, gateway_id)} -> the loader's visibility projection
-    under `models` (what `load_visibility` returns); `_catalog_doc` turns it into a catalog."""
-    return {
-        "models": {
-            key: {"gateway_id": gateway_id, "consumers": list(consumers)}
-            for key, (consumers, gateway_id) in models.items()
-        },
-    }
-
-
-def _catalog_doc(visibility=None, ladders=None):
-    """A `model-catalog-v1` document: every visibility key with a gateway id becomes a
-    `claude-local` entry (`id` = gateway id, `modelKey`, `consumers`, plus its ladder if any),
-    every null-gateway key an `exposures` record, and a ladder whose id no key claims rides on a
-    second provider (proving the loader walks every provider)."""
-    ladders = dict(ladders or {})
-    entries = []
-    exposures = {}
-    for key, entry in ((visibility or {}).get("models") or {}).items():
-        if entry["gateway_id"] is None:
-            exposures[key] = {"consumers": list(entry["consumers"])}
-            continue
-        row = {"id": entry["gateway_id"], "modelKey": key, "consumers": list(entry["consumers"])}
-        if entry["gateway_id"] in ladders:
-            row["effortKwargs"] = ladders.pop(entry["gateway_id"])
-        entries.append(row)
-    other = [{"id": gid, "effortKwargs": table} for gid, table in ladders.items()]
+def _catalog_doc(ladders=None):
+    """A `model-catalog-v1` document whose ladders ride on one provider's entries (the loader walks every provider)."""
     return {
         "schema": sync.CATALOG_SCHEMA,
-        "providers": {"claude-local": {"models": entries}, "other": {"models": other}},
-        "exposures": exposures,
+        "providers": {"other": {"models": [{"id": gid, "effortKwargs": table} for gid, table in dict(ladders or {}).items()]}},
     }
 
 
@@ -170,16 +143,20 @@ def _config_text(models):
     return "\n".join(lines) + "\n"
 
 
-def _chat_entry(gateway_id, model_key, consumers, effort=None):
-    entry = {"id": gateway_id, "modelKey": model_key, "consumers": list(consumers)}
+def _chat_entry(gateway_id, model_key, effort=None):
+    """A catalog `claude-local` entry. Visibility is never a catalog tag here: it is the serving policy's `picker.openwebui`
+    (`_node_files(openwebui=...)` / `_decl_tree`)."""
+    entry = {"id": gateway_id, "modelKey": model_key}
     if effort is not None:
         entry["effortKwargs"] = effort
     return entry
 
 
-def _node_files(chat=(), utility=(), config=None):
-    """One node's three declarations: catalog entries, utility entries ({id, kind}), served-config models."""
+def _node_files(chat=(), utility=(), config=None, openwebui=()):
+    """One node's three declarations: catalog entries, utility entries ({id, kind}), served-config models; `openwebui` lists
+    the gateway ids the serving policy shows in Open WebUI (policy input, carried to `_decl_tree`; not a file)."""
     return {
+        "openwebui": list(openwebui),
         "catalog": {"schema": "model-catalog-v1", "providers": {"claude-local": {"models": list(chat)}}},
         "utility": {"schema": "model-utility-v1", "providers": {"claude-local": {"models": list(utility)}}},
         "config": _config_text(config or {}),
@@ -190,14 +167,7 @@ def _decl_tree(case, tower=None, host-c=None, serving_policy=None):
     """Write a repo-root tree with both nodes' declarations at the production relative paths; return the root (cleaned up)."""
     root = Path(tempfile.mkdtemp(prefix="owui-sync-decl-"))
     case.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
-    layout = {
-        "host-a": ("router/catalog/catalog.json", "router/catalog/utility.json", "llama/config.yaml"),
-        "du-host-c": (
-            "router/nodes/du-host-c.catalog.json",
-            "router/nodes/du-host-c.utility.json",
-            "llama/nodes/du-host-c.config.yaml",
-        ),
-    }
+    layout = {node.node: (node.catalog, node.utility, node.config) for node in sync.sources.NODES}
     active = []
     for node, files in (("host-a", tower or _node_files()), ("du-host-c", host-c or _node_files())):
         catalog, utility, config = layout[node]
@@ -205,12 +175,9 @@ def _decl_tree(case, tower=None, host-c=None, serving_policy=None):
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
-        cat = files["catalog"]
-        for entry in (cat.get("providers", {}).get("claude-local", {}).get("models", []) if isinstance(cat, dict) else []):
-            if isinstance(entry, dict) and "openwebui" in (entry.get("consumers") or []):
-                active.append(PREFIX + str(entry.get("id")))
-    # The serving policy (WP-4): a fixture still states visibility as a catalog `openwebui` tag, and the tree carries that
-    # visibility the way the migration does, as `picker.openwebui`, unless the test wrote its own policy.
+        active.extend(PREFIX + gateway_id for gateway_id in files["openwebui"])
+    # The serving policy (WP-4) carries the visibility as `picker.openwebui`: the nodes' `openwebui` inputs, unless the test
+    # wrote its own policy.
     policy = serving_policy if serving_policy is not None else _serving_policy(active)
     if policy is not False:
         path = root / "router" / "catalog" / "serving-policy.json"

@@ -51,13 +51,15 @@ CONFIG = {
 }
 
 
-def _tower(a_consumers=("openwebui",), b_consumers=("openwebui",), effort=LOW, config=None):
+def _tower(a_visible=True, b_visible=True, effort=LOW, config=None):
+    """Visibility is policy input (`picker.openwebui`), stated per model here, not a catalog tag."""
     return _node_files(
         chat=[
-            _chat_entry("model-a", "Key-A", a_consumers, effort),
-            _chat_entry("model-b", "Key-B", b_consumers),
+            _chat_entry("model-a", "Key-A", effort),
+            _chat_entry("model-b", "Key-B"),
         ],
         config=config or CONFIG,
+        openwebui=[gid for gid, visible in (("model-a", a_visible), ("model-b", b_visible)) if visible],
     )
 
 
@@ -212,7 +214,7 @@ class RetirementAndDerivedRunTest(_MainHarness):
              "params": {"reasoning_effort": "low"}, "meta": {"llamaswap": {"context_length": 131072}}},
         ]
         fake = _FakeOpenWebUI(offered=self.OFFERED, rows=rows)
-        code, out = self._run(fake, _tower(a_consumers=()), extra=["--apply"])
+        code, out = self._run(fake, _tower(a_visible=False), extra=["--apply"])
         self.assertEqual(code, 0, out + self.stderr)
         self.assertFalse(fake.rows[A]["is_active"])
         self.assertFalse(fake.rows[A + "--effort-low"]["is_active"])
@@ -287,7 +289,7 @@ class CliSelectionTest(_MainHarness):
 
     def test_a_non_model_llamaswap_type_is_skipped_entirely(self):
         meta = dict(_metadata(), type="draft")
-        tower = _node_files(chat=[_chat_entry("draft-a", "Key-D", ["openwebui"])], config={"Key-D": ("Draft A", meta)})
+        tower = _node_files(chat=[_chat_entry("draft-a", "Key-D")], config={"Key-D": ("Draft A", meta)}, openwebui=["draft-a"])
         fake = _FakeOpenWebUI(offered=[PREFIX + "draft-a"])
         code, out = self._run(fake, tower, extra=["--apply"])
         self.assertEqual(code, 0, out + self.stderr)

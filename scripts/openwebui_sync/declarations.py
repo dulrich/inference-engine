@@ -1,4 +1,4 @@
-"""Repo-owned declaration inputs: the model catalog (visibility + effort ladder) and the
+"""Repo-owned declaration inputs: the model catalog (effort ladder) and the
 arming/retirement policy.
 
 Every loader here is FAIL-CLOSED by contract: a missing, unparseable or unknown-schema
@@ -15,29 +15,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from .errors import SyncError
-from .types import EffortLevels, Policy, VisibilityModels
+from .types import EffortLevels, Policy
 
 # `<repo>/scripts/` and `<repo>/`, resolved from this file: `.../scripts/openwebui_sync/x.py`.
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = SCRIPTS_DIR.parent
 
-# The model catalog (`router/catalog/catalog.json`, `plans/serving-control-redesign.md` WP-3)
-# carries the visibility this sync reads: every `claude-local` entry names its `llama/config.yaml`
-# `modelKey` (which is also `/v1/models` `id` and the Open WebUI row id) and its `consumers`, and
-# every llama key the gateway does not route sits in the top-level `exposures` map. The loader
-# projects both back into the `{model key: {gateway_id, consumers}}` shape the planner reads.
+# The model catalog (`router/catalog/catalog.json`, `plans/serving-control-redesign.md` WP-3): every `claude-local` entry
+# names its `llama/config.yaml` `modelKey` and may carry an `effortKwargs` ladder. Visibility is the serving policy's, below.
 CATALOG_SCHEMA = "model-catalog-v1"
 VISIBILITY_PROVIDER = "claude-local"
-
-
-# Closed vocabulary for llama-key visibility, canonical order. The catalog's own vocabulary also
-# carries the gateway-only `router` tag, which never belongs on a llama-key entry: "router-only"
-# is the COMPLEMENT — an entry with `[]` is reachable by id through the gateway and appears in
-# neither the Claude Code picker nor Open WebUI's active set.
-CONSUMER_VOCABULARY = ("cc", "openwebui")
 
 
 OPENWEBUI_CONSUMER = "openwebui"
@@ -139,57 +129,6 @@ def _catalog_entries(catalog: Dict[str, Any], provider: str) -> List[Dict[str, A
     return [e for e in models if isinstance(e, dict)] if isinstance(models, list) else []
 
 
-def _checked_consumers(path: Path, model_key: str, consumers: Any) -> List[str]:
-    if not isinstance(consumers, list):
-        raise SyncError(f"model catalog {path}: {model_key!r} has no `consumers` list")
-    # The gateway-only `router` tag is catalog vocabulary, not a llama-key visibility consumer.
-    consumers = [c for c in consumers if c != "router"]
-    unknown = [c for c in consumers if c not in CONSUMER_VOCABULARY]
-    if unknown:
-        raise SyncError(
-            f"model catalog {path}: {model_key!r} carries unknown consumer "
-            f"token(s) {', '.join(repr(u) for u in unknown)} -- the closed vocabulary is "
-            f"{', '.join(CONSUMER_VOCABULARY)}"
-        )
-    return list(consumers)
-
-
-def load_visibility(path: Path) -> VisibilityModels:
-    """Return `{model key: {gateway_id, consumers}}` projected from the catalog: every
-    `claude-local` entry carrying a `modelKey` (gateway_id = its id), then every `exposures`
-    record (gateway_id = None). Fail-closed on every malformed shape.
-
-    Raises SyncError for everything `load_catalog` refuses, plus: an exposure that is not a
-    mapping, a `consumers` value that is not a list, any consumer token outside
-    CONSUMER_VOCABULARY, and a model key declared twice. Treating any of these as "no
-    declaration" would silently deactivate every model, which is why none of them degrades to a
-    default.
-    """
-    catalog = load_catalog(path)
-    models: VisibilityModels = {}
-    for entry in _catalog_entries(catalog, VISIBILITY_PROVIDER):
-        model_key = entry.get("modelKey")
-        if model_key is None:
-            continue
-        if not isinstance(model_key, str) or model_key in models:
-            raise SyncError(f"model catalog {path}: bad or duplicate modelKey {model_key!r}")
-        gateway_id = entry.get("id")
-        models[model_key] = {
-            "gateway_id": gateway_id if isinstance(gateway_id, str) else None,
-            "consumers": _checked_consumers(path, model_key, entry.get("consumers")),
-        }
-    for model_key, record in catalog.get("exposures", {}).items():
-        if not isinstance(record, dict):
-            raise SyncError(f"model catalog {path}: exposure {model_key!r} is not a mapping")
-        if model_key in models:
-            raise SyncError(f"model catalog {path}: model key {model_key!r} declared twice")
-        models[model_key] = {
-            "gateway_id": None,
-            "consumers": _checked_consumers(path, model_key, record.get("consumers")),
-        }
-    return models
-
-
 def load_policy(path: Path) -> Policy:
     """Return the arming/retirement policy. Fail-closed on every malformed shape.
 
@@ -267,45 +206,3 @@ def load_effort_levels(path: Path) -> EffortLevels:
             ordered += [level for level in seen if level not in EFFORT_LEVEL_ORDER]
             levels[gateway_id] = ordered
     return levels
-
-
-def gateway_id_for(visibility_models: VisibilityModels, router_id: str) -> Optional[str]:
-    """The declared `gateway_id` for a model key, or None (including for an undeclared key).
-
-    Unlike `desired_is_active`, this never raises: it is called while enumerating the ladder for
-    the UNFILTERED router listing, where an undeclared key is reported (and failed) by the
-    per-model walk, not here.
-    """
-    entry = visibility_models.get(router_id)
-    if not isinstance(entry, dict):
-        return None
-    gateway_id = entry.get("gateway_id")
-    return gateway_id if isinstance(gateway_id, str) else None
-
-
-def effort_levels_for(
-    visibility_models: VisibilityModels,
-    effort_levels: EffortLevels,
-    router_id: str,
-) -> List[str]:
-    """The effort levels this model key gets derived rows for ([] when it has no ladder)."""
-    gateway_id = gateway_id_for(visibility_models, router_id)
-    if gateway_id is None:
-        return []
-    return list(effort_levels.get(gateway_id, []))
-
-
-def desired_is_active(visibility_models: VisibilityModels, router_id: str) -> bool:
-    """`is_active` this script drives the row to: `openwebui` in its declared consumers.
-
-    An undeclared router id is drift between the declaration and what the router serves, not a
-    default -- guessing here would either hide a model or expose one, so it raises.
-    """
-    entry = visibility_models.get(router_id)
-    if entry is None:
-        raise SyncError(
-            f"router model id {router_id!r} has no entry in the visibility declaration "
-            "(the model catalog's claude-local modelKeys + exposures) -- "
-            "the declaration must carry every served key (`bun run check:recipes` gates this)"
-        )
-    return OPENWEBUI_CONSUMER in entry["consumers"]

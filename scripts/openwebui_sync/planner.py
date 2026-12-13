@@ -15,10 +15,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from .declarations import effort_levels_for
 from .types import (
     DesiredRow,
-    EffortLevels,
     FieldDiff,
     OpenWebUIRow,
     OpenWebUIRows,
@@ -26,7 +24,6 @@ from .types import (
     RequestBody,
     RetirementPlan,
     RouterEntry,
-    VisibilityModels,
 )
 
 # The only `meta.llamaswap.sampling` keys this script ever writes into an Open WebUI model
@@ -326,28 +323,6 @@ def is_retirement_candidate(
     if DERIVED_ID_MARKER in row_id:
         return True
     return isinstance(row.get("meta"), dict) and "llamaswap" in row["meta"]
-
-
-def managed_row_ids(
-    router_models: Iterable[RouterEntry],
-    visibility_models: VisibilityModels,
-    effort_levels: EffortLevels,
-) -> Set[str]:
-    """Every Open WebUI id this sync manages: base keys plus every derivable effort id.
-
-    The caller MUST compute this against the UNFILTERED router listing and the full ladder,
-    before `--only` narrows the walk: computed after the filter, every other model's rows would
-    look like orphans, which is how an `--only` run could retire half the workspace.
-    """
-    managed: Set[str] = set()
-    for entry in router_models:
-        key = entry.get("id")
-        if not isinstance(key, str):
-            continue
-        managed.add(key)
-        for level in effort_levels_for(visibility_models, effort_levels, key):
-            managed.add(derived_row_id(key, level))
-    return managed
 
 
 def classify_unmatched_rows(

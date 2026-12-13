@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Unit tests for `openwebui_sync/declarations.py`: fail-closed loading of the model catalog
-(visibility + effort ladder) and the policy declaration. No network, no live Open WebUI or router calls
+(effort ladder) and the policy declaration. No network, no live Open WebUI or router calls
 anywhere in this suite -- fixtures only.
 
 Split from the monolithic `test_sync_openwebui_capabilities.py` (WP-R6a); see
@@ -26,7 +26,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sync_test_helpers import _catalog_doc, _gateway, _policy, _vis_doc, _write_json_once
+from sync_test_helpers import _catalog_doc, _gateway, _policy, _write_json_once
 
 MODULE_PATH = Path(__file__).resolve().parent / "sync-openwebui-capabilities.py"
 _spec = importlib.util.spec_from_file_location("sync_openwebui_capabilities", MODULE_PATH)
@@ -35,30 +35,15 @@ sys.modules[_spec.name] = sync
 _spec.loader.exec_module(sync)  # type: ignore[union-attr]
 
 
-def _visibility(**models):
-    """A catalog document over the given `key=consumers` pairs (all `exposures` records)."""
-    return _catalog_doc(
-        {"models": {k: {"gateway_id": None, "consumers": v} for k, v in models.items()}}
-    )
-
-
-def _write_visibility(doc):
+def _write_catalog(doc):
     handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
     json.dump(doc, handle)
     handle.close()
     return Path(handle.name)
 
 
-class VisibilityDeclarationTest(unittest.TestCase):
-    """`is_active` is owned by the sync and driven by the model catalog's visibility."""
-
-    def _doc(self, **models):
-        return _visibility(**models)
-
-    def _models(self, **models):
-        path = _write_visibility(self._doc(**models))
-        self.addCleanup(path.unlink)
-        return sync.load_visibility(path)
+class CatalogDeclarationTest(unittest.TestCase):
+    """The catalog loader is fail-closed; visibility is the serving policy's (`sources`), never read here."""
 
     def test_default_path_is_resolved_from_the_script_not_the_cwd(self):
         path = sync.default_catalog_path()
@@ -66,94 +51,26 @@ class VisibilityDeclarationTest(unittest.TestCase):
         self.assertEqual(path.parts[-3:], ("router", "catalog", "catalog.json"))
         self.assertEqual(path.parent.parent.parent, Path(sync.__file__).resolve().parent.parent)
 
-    def test_desired_is_active_follows_the_declared_consumers(self):
-        models = _vis_doc(
-            {
-                "visible": (["cc", "openwebui"], "gw-v"),
-                "owui_only": (["openwebui"], None),
-                "cc_only": (["cc"], "gw-c"),
-                "router_only": ([], None),
-            }
-        )["models"]
-        self.assertTrue(sync.desired_is_active(models, "visible"))
-        self.assertTrue(sync.desired_is_active(models, "owui_only"))
-        self.assertFalse(sync.desired_is_active(models, "cc_only"))
-        self.assertFalse(sync.desired_is_active(models, "router_only"))
-
-    def test_an_undeclared_router_id_is_an_error_not_a_default(self):
-        models = self._models(declared=["openwebui"])
-        with self.assertRaises(sync.SyncError) as ctx:
-            sync.desired_is_active(models, "some-new-key")
-        self.assertIn("no entry in the visibility declaration", str(ctx.exception))
-
-    def test_unknown_consumer_token_is_rejected(self):
-        doc = self._doc(model_a=["openwebui", "slack"])
-        path = _write_visibility(doc)
-        self.addCleanup(path.unlink)
-        with self.assertRaises(sync.SyncError) as ctx:
-            sync.load_visibility(path)
-        self.assertIn("unknown consumer token", str(ctx.exception))
-
     def test_missing_unparseable_and_wrong_schema_are_all_fail_closed(self):
         missing = Path(tempfile.gettempdir()) / "definitely-not-a-catalog-file-9e3f.json"
         with self.assertRaises(sync.SyncError):
-            sync.load_visibility(missing)
+            sync.load_catalog(missing)
 
         broken = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         broken.write("{not json")
         broken.close()
         self.addCleanup(lambda: Path(broken.name).unlink())
         with self.assertRaises(sync.SyncError) as ctx:
-            sync.load_visibility(Path(broken.name))
+            sync.load_catalog(Path(broken.name))
         self.assertIn("not valid JSON", str(ctx.exception))
 
-        doc = self._doc(model_a=["openwebui"])
+        doc = _catalog_doc()
         doc["schema"] = "model-catalog-v2"
-        path = _write_visibility(doc)
+        path = _write_catalog(doc)
         self.addCleanup(path.unlink)
         with self.assertRaises(sync.SyncError) as ctx:
-            sync.load_visibility(path)
+            sync.load_catalog(path)
         self.assertIn("expected", str(ctx.exception))
-
-    def test_a_conforming_declaration_loads(self):
-        path = _write_visibility(self._doc(model_a=["cc", "openwebui"], model_b=[]))
-        self.addCleanup(path.unlink)
-        models = sync.load_visibility(path)
-        self.assertEqual(sorted(models), ["model_a", "model_b"])
-        self.assertTrue(sync.desired_is_active(models, "model_a"))
-        self.assertFalse(sync.desired_is_active(models, "model_b"))
-
-    def test_claude_local_model_keys_and_exposures_project_into_one_map(self):
-        doc = _catalog_doc(
-            _vis_doc({"Key-A": (["cc", "openwebui"], "gw-a"), "Key-B": ([], None)})
-        )
-        doc["providers"]["claude-local"]["models"].append({"id": "no-key"})
-        path = _write_visibility(doc)
-        self.addCleanup(path.unlink)
-        self.assertEqual(
-            sync.load_visibility(path),
-            {
-                "Key-A": {"gateway_id": "gw-a", "consumers": ["cc", "openwebui"]},
-                "Key-B": {"gateway_id": None, "consumers": []},
-            },
-        )
-        doc["exposures"]["Key-A"] = {"consumers": []}
-        path = _write_visibility(doc)
-        self.addCleanup(path.unlink)
-        with self.assertRaises(sync.SyncError) as ctx:
-            sync.load_visibility(path)
-        self.assertIn("declared twice", str(ctx.exception))
-
-    def test_the_shipped_catalog_projects_well_formed_records(self):
-        # Structural only: the live catalog's contents (model count, who consumes what) are
-        # operator data that changes without a code change, so they are never pinned here.
-        models = sync.load_visibility(sync.default_catalog_path())
-        self.assertTrue(models)
-        for key, record in models.items():
-            with self.subTest(model=key):
-                self.assertEqual(sorted(record), ["consumers", "gateway_id"])
-                self.assertIsInstance(record["gateway_id"], (str, type(None)))
-                self.assertIsInstance(record["consumers"], list)
 
 
 class PolicyLoaderTest(unittest.TestCase):
@@ -231,16 +148,7 @@ class EffortLadderTest(unittest.TestCase):
         )
         levels = sync.load_effort_levels(path)
         self.assertIsNone(levels.get("gw-b"))
-
-        visibility = _vis_doc(
-            {"with-ladder": (["openwebui"], "gw-a"), "without": (["openwebui"], "gw-b")}
-        )["models"]
-        self.assertEqual(
-            sync.effort_levels_for(visibility, levels, "with-ladder"), ["none", "low"]
-        )
-        self.assertEqual(sync.effort_levels_for(visibility, levels, "without"), [])
-        # A key with `gateway_id: null` (embed/rerank) has no ladder either.
-        self.assertEqual(sync.effort_levels_for({"x": {"gateway_id": None}}, levels, "x"), [])
+        self.assertEqual(levels["gw-a"], ["none", "low"])
 
         ladderless = _write_json_once(
             self, {"schema": sync.CATALOG_SCHEMA, "providers": {"p": {"models": [{"id": "m"}]}}}
@@ -263,10 +171,6 @@ class EffortLadderTest(unittest.TestCase):
                 self.assertIsInstance(ladder, list)
                 self.assertEqual(ladder[:1], ["none"])
                 self.assertTrue(all(isinstance(level, str) for level in ladder))
-        visibility = sync.load_visibility(path)
-        for key in visibility:
-            with self.subTest(model=key):
-                self.assertIsInstance(sync.effort_levels_for(visibility, levels, key), list)
 
 
 if __name__ == "__main__":

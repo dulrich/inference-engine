@@ -11,18 +11,14 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 from . import client, planner
-from .declarations import desired_is_active, effort_levels_for
-from .errors import SyncError
 from .types import (
     DesiredRow,
-    EffortLevels,
+    JoinedRow,
     OpenWebUIRow,
     OpenWebUIRows,
     Policy,
     RetirementPlan,
-    RouterEntry,
     RowOutcome,
-    VisibilityModels,
 )
 
 ACTION_LABELS = {
@@ -103,10 +99,8 @@ def process_row(
 
 
 def sync_model(
-    entry: RouterEntry,
+    row: JoinedRow,
     *,
-    visibility_models: VisibilityModels,
-    effort_levels: EffortLevels,
     existing_rows: OpenWebUIRows,
     policy: Policy,
     apply: bool,
@@ -114,29 +108,23 @@ def sync_model(
     api_key: str,
     quiet: bool = False,
 ) -> Tuple[Dict[str, int], int]:
-    """Sync one router model: its base row plus its whole derived effort ladder.
+    """Sync one joined router model: its base row plus its whole derived effort ladder.
 
-    Returns ({action: count}, failures). A router entry that is not a servable model is skipped
-    with no call of any kind, and an id the visibility declaration does not carry is DRIFT: the
-    model is skipped entirely and the run ends non-zero rather than guessing a default.
+    Returns ({action: count}, failures). A row that is not a servable model is skipped with no call of any kind. Every fact
+    (visibility, ladder, desired row) was joined from the declarations by `sources.join`, which fails before any write on an
+    id it cannot join, so there is no drift case left to guess at here.
     """
     counts: Dict[str, int] = {}
-    router_id = entry["id"]
-    router_name = entry.get("name") or router_id
-    llamaswap = entry.get("meta", {}).get("llamaswap", {})
-    if llamaswap.get("type") not in (None, "model"):
+    router_id = row.row_id
+    router_name = row.name
+    if row.non_model_type is not None:
         if quiet:
             return counts, 0
-        print(f"[{router_id}] skip: meta.llamaswap.type={llamaswap.get('type')!r}, not a model")
+        print(f"[{router_id}] skip: meta.llamaswap.type={row.non_model_type!r}, not a model")
         return counts, 0
 
-    desired = planner.compute_utility_desired(entry) if "utility" in entry else planner.compute_desired(entry)
-    try:
-        wanted_active = desired_is_active(visibility_models, router_id)
-    except SyncError as exc:
-        print(f"[{router_id}] FAIL: {exc}")
-        print()
-        return counts, 1
+    desired = row.desired
+    wanted_active = row.active
 
     failures = 0
     outcome = process_row(
@@ -157,7 +145,7 @@ def sync_model(
     # Derived effort rows ride the base's desired visibility: a base the declaration hides takes
     # its whole effort ladder with it (a visible `· xhigh` row pointing at a hidden base is a
     # picker entry for a model the operator just turned off).
-    for level in effort_levels_for(visibility_models, effort_levels, router_id):
+    for level in row.levels:
         row_id = planner.derived_row_id(router_id, level)
         outcome = process_row(
             row_id,

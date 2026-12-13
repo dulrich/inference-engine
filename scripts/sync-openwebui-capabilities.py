@@ -29,12 +29,11 @@ WebUI's update route replaces `name`/`meta`/`params` wholesale rather than patch
                                         round-trips untouched)
 
 It also owns `is_active` for every router-served id (user decision 2026-09-14,
-`plans/bench-dashboard-serving-control.md` WP-3), driven by the visibility the model catalog
-`router/catalog/catalog.json` carries (`--catalog`, default resolved from this file's own
-location, never from the cwd; `plans/serving-control-redesign.md` WP-3): each `claude-local`
-entry's `modelKey` + `consumers`, and the top-level `exposures` records for the llama keys the
-gateway does not route. `is_active` is desired-true exactly when that model key's declared
-`consumers` include `openwebui`. The route is a TOGGLE, not a setter, so the script compares the desired
+`plans/bench-dashboard-serving-control.md` WP-3), driven by the serving policy
+`router/catalog/serving-policy.json` under `--repo-root` (plan `inference-console-serving-views`
+WP-4, which migrated the catalog's `cc`/`openwebui` tags out): `is_active` is desired-true exactly
+when the policy's `picker.openwebui` lists the row's raw `claude-local/<id>` router id. Labels are
+Claude Code only and never reach this sync. The route is a TOGGLE, not a setter, so the script compares the desired
 value against the one it already read off `/api/v1/models/base` and posts only on a difference;
 a row it had to create is RE-READ first, because a created row's default is not assumed. Every
 other Open WebUI setting stays admin-owned.
@@ -92,7 +91,8 @@ no observed value to transition from, so it never prints a fabricated transition
 performs the sync; running `--apply` twice in a row must show an empty diff on the second run
 (the desired state is a pure function of Open WebUI's offered ids plus the in-repo declarations).
 
-Fail-closed: a missing, unparseable or unknown-schema declaration (catalog OR policy), an
+Fail-closed: a missing, unparseable or unknown-schema declaration (catalog, serving policy OR
+arming policy), an
 entry carrying a consumer token outside the closed vocabulary, or a
 router id no entry declares, all stop the run before any mutating call.
 

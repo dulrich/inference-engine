@@ -1,5 +1,5 @@
 // Shared picker invariants: the rules that hold for ANY valid visibility choice, asserted as shape
-// over whatever a catalog lists — never which ids or how many (operator data; root gate 6). One
+// over whatever a catalog and serving policy list — never which ids or how many (operator data; root gate 6). One
 // copy, called by model-picker-lineup.test.mjs (router-shaped fixtures) and by
 // conditional/model-picker-real-catalog.test.mjs (the deployed config and catalog). Concrete
 // fixture-presence assertions stay in the lineup test; this module names no model id except the
@@ -8,26 +8,39 @@
 import assert from "node:assert/strict";
 
 // rows: parsed `model-picker-lineup.mjs` output; config: the static gateway config; catalog: the
-// model-catalog-v1 document; personas: the codex provider names whose suffix/family shape to check.
-export function assertPickerInvariants(rows, config, catalog, personas) {
+// model-catalog-v1 document; policy: the serving-policy-v1 document the rows were generated from;
+// personas: the codex provider names whose suffix/family shape to check.
+export function assertPickerInvariants(rows, config, catalog, policy, personas) {
   const models = rows.map((r) => r.model);
   assert.equal(new Set(models).size, models.length, "no duplicate picker rows");
   assert.equal(models.filter((m) => m.startsWith("anthropic/")).length, 0);
-  // Derive the expected set from the catalog itself: an explicit `cc` tag is a row on every
-  // non-anthropic provider the static config serves; an explicit tag list without `cc` never is.
-  // (An absent `consumers` — legal off claude-local — is covered by the fixture tests.)
+  // Derive the expected set from the serving policy itself (plan inference-console-serving-views WP-4):
+  // a `picker.cc` raw id is a row when a served non-anthropic provider's catalog lists it, a live
+  // label it lists is a row, and every other catalog id never is.
   const served = new Set((config.providers ?? []).map((p) => p.name).filter((n) => n !== "anthropic"));
+  const listed = new Set(policy?.picker?.cc ?? []);
   const expected = new Set();
   const excluded = new Set();
   for (const [name, provider] of Object.entries(catalog.providers)) {
     if (!served.has(name)) continue;
     for (const e of provider.models ?? []) {
-      if (!Array.isArray(e.consumers)) continue;
-      (e.consumers.includes("cc") ? expected : excluded).add(`${name}/${e.id}`);
+      const id = `${name}/${e.id}`;
+      (listed.has(id) ? expected : excluded).add(id);
+      // The catalog no longer carries picker tags: visibility lives in the policy only.
+      for (const tag of ["cc", "openwebui"]) assert.equal((e.consumers ?? []).includes(tag), false, `${id} still carries \`${tag}\` in the catalog`);
     }
   }
-  for (const m of expected) assert.ok(models.includes(m), `${m} is cc-tagged in the catalog but is not a picker row`);
-  for (const m of excluded) assert.equal(models.includes(m), false, `${m} is not cc-tagged but is a picker row`);
+  for (const [id, label] of Object.entries(policy?.labels ?? {})) {
+    if (listed.has(id) && label.tombstone !== true) expected.add(id);
+    else excluded.add(id);
+  }
+  for (const m of expected) assert.ok(models.includes(m), `${m} is in picker.cc but is not a picker row`);
+  for (const m of excluded) assert.equal(models.includes(m), false, `${m} is not a picker.cc row but is a picker row`);
+  for (const m of models) assert.ok(expected.has(m), `${m} is a picker row the policy does not list`);
+  // picker.openwebui is raw claude-local ids only (labels are cc-only).
+  for (const id of policy?.picker?.openwebui ?? []) {
+    assert.ok(id.startsWith("claude-local/") && !(policy?.labels ?? {})[id], `picker.openwebui ${id} is not a raw claude-local id`);
+  }
   for (const row of rows) {
     assert.ok(row.description.length < 90, `description too long: ${row.description}`);
     // A bare codex id (whichever are visible) takes its effort from the harness.

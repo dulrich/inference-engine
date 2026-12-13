@@ -186,7 +186,7 @@ def _node_files(chat=(), utility=(), config=None):
     }
 
 
-def _decl_tree(case, tower=None, host-c=None):
+def _decl_tree(case, tower=None, host-c=None, serving_policy=None):
     """Write a repo-root tree with both nodes' declarations at the production relative paths; return the root (cleaned up)."""
     root = Path(tempfile.mkdtemp(prefix="owui-sync-decl-"))
     case.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
@@ -198,13 +198,30 @@ def _decl_tree(case, tower=None, host-c=None):
             "llama/nodes/du-host-c.config.yaml",
         ),
     }
+    active = []
     for node, files in (("host-a", tower or _node_files()), ("du-host-c", host-c or _node_files())):
         catalog, utility, config = layout[node]
         for rel, content in ((catalog, files["catalog"]), (utility, files["utility"]), (config, files["config"])):
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+        cat = files["catalog"]
+        for entry in (cat.get("providers", {}).get("claude-local", {}).get("models", []) if isinstance(cat, dict) else []):
+            if isinstance(entry, dict) and "openwebui" in (entry.get("consumers") or []):
+                active.append(PREFIX + str(entry.get("id")))
+    # The serving policy (WP-4): a fixture still states visibility as a catalog `openwebui` tag, and the tree carries that
+    # visibility the way the migration does, as `picker.openwebui`, unless the test wrote its own policy.
+    policy = serving_policy if serving_policy is not None else _serving_policy(active)
+    if policy is not False:
+        path = root / "router" / "catalog" / "serving-policy.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(policy if isinstance(policy, str) else json.dumps(policy), encoding="utf-8")
     return root
+
+
+def _serving_policy(openwebui=()):
+    """A `serving-policy-v1` document whose `picker.openwebui` is `openwebui`."""
+    return {"schema": "serving-policy-v1", "picker": {"cc": [], "openwebui": list(openwebui)}}
 
 
 def _listing_entry(model_id):

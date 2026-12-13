@@ -7,11 +7,14 @@ FACT about an id comes from the repo, never from a listing field Open WebUI may 
     hidden (`consumers: []`), as the `bge-*` rows always were.
   * a node's catalog (`model-catalog-v1`, its `claude-local` entries) declares chat ids. The catalog that declares an id names
     its serving node; the entry's `modelKey` selects that node's served-config `metadata` (vision, context, sampling, the
-    description facts); its `consumers` carry the visibility (`openwebui` = active) and its `effortKwargs` the derived ladder.
+    description facts) and its `effortKwargs` the derived ladder.
+  * the serving policy (`router/catalog/serving-policy.json`) carries the visibility: an id its `picker.openwebui` lists
+    (`claude-local/<id>`) is active (plan `inference-console-serving-views` WP-4; the catalog's `consumers` tags migrated out
+    and are no longer read for activity).
   * an id declared by both catalogs, by neither, or as both utility and chat, fails the run before the first write.
 
 Row ids are the router ids (`claude-local/<id>`). Retirement is authorized by these declarations, not by the listing: every
-declared chat id carrying `openwebui` stays managed even when the listing lacks it (a peer temporarily down).
+declared chat id the policy lists in `picker.openwebui` stays managed even when the listing lacks it (a peer temporarily down).
 """
 
 from __future__ import annotations
@@ -23,11 +26,13 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from .declarations import (
     OPENWEBUI_CONSUMER,
     REPO_ROOT,
+    SERVING_POLICY_REL,
     VISIBILITY_PROVIDER,
     CONSUMER_VOCABULARY,
     _catalog_entries,
     load_catalog,
     load_effort_levels,
+    load_openwebui_picker,
 )
 from .errors import SyncError
 from .planner import DERIVED_ID_MARKER, derived_row_id
@@ -136,6 +141,8 @@ def load_utility(path: Path) -> Dict[str, str]:
 
 def load_declarations(repo_root: Path, nodes: Iterable[NodeSources] = NODES) -> Declarations:
     decls = Declarations()
+    # Activity comes from the policy (WP-4): a ChatDecl's `consumers` is the policy-derived visibility, never the catalog tag.
+    active = set(load_openwebui_picker(repo_root / SERVING_POLICY_REL))
     for node in nodes:
         decls.paths[node.node] = node
         catalog_path = repo_root / node.catalog
@@ -145,7 +152,8 @@ def load_declarations(repo_root: Path, nodes: Iterable[NodeSources] = NODES) -> 
             if not isinstance(gateway_id, str):
                 raise SyncError(f"model catalog {catalog_path}: a {VISIBILITY_PROVIDER} entry has no string `id`")
             model_key = entry.get("modelKey")
-            consumers = _checked_catalog_consumers(catalog_path, gateway_id, entry.get("consumers", []))
+            _checked_catalog_consumers(catalog_path, gateway_id, entry.get("consumers", []))
+            consumers = [OPENWEBUI_CONSUMER] if ROUTER_PREFIX + gateway_id in active else []
             decls.chat.setdefault(gateway_id, []).append(
                 ChatDecl(node.node, gateway_id, model_key if isinstance(model_key, str) else None, consumers)
             )

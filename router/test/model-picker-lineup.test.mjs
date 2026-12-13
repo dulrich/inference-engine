@@ -23,6 +23,11 @@ const FIXTURE_ARGS = ["--config", FIXTURE_CONFIG, "--catalog", FIXTURE_CATALOG];
 // for the invariants that hold for any valid visibility choice; the tombstone fixture above keeps
 // the retired OpenRouter ids on purpose, so the two cannot share one file.
 const ROUTER_CATALOG = path.join(HERE, "fixtures", "catalog.router.fixture.json");
+// Visibility is the serving policy's `picker` (plans/inference-console-serving-views.md WP-4): each
+// fixture catalog has a fixture policy migrated from its former `cc` tags. `run` adds the matching
+// one when a call names none, so no test ever reads the repo's own policy.
+const FIXTURE_POLICY = path.join(HERE, "fixtures", "serving-policy.fixture.json");
+const ROUTER_POLICY = path.join(HERE, "fixtures", "serving-policy.router.fixture.json");
 const DUMMY_KEY = "fixture-dummy-key-not-a-secret";
 
 function tempHome(t) {
@@ -39,6 +44,7 @@ let stderrSeq = 0;
 // execFileSync inherits the child's stderr unless it is given an fd, and returns only stdout — so
 // stderr goes to a scratch file the assertions can read (the warning cases are stderr-only).
 function run(args, expectedStatus = 0) {
+  if (!args.includes("--policy")) args = [...args, "--policy", args.includes(ROUTER_CATALOG) ? ROUTER_POLICY : FIXTURE_POLICY];
   const errFile = path.join(os.tmpdir(), `model-picker-stderr-${process.pid}-${(stderrSeq += 1)}`);
   const fd = fs.openSync(errFile, "w");
   let status = 0;
@@ -101,7 +107,8 @@ test("a router-shaped config renders exactly the catalog's Claude-Code-visible i
   const rows = JSON.parse(run(["--config", FIXTURE_CONFIG, "--catalog", ROUTER_CATALOG]).stdout);
   const config = JSON.parse(fs.readFileSync(FIXTURE_CONFIG, "utf8"));
   const catalog = JSON.parse(fs.readFileSync(ROUTER_CATALOG, "utf8"));
-  assertPickerInvariants(rows, config, catalog, ["codex-a", "codex-b"]);
+  const policy = JSON.parse(fs.readFileSync(ROUTER_POLICY, "utf8"));
+  assertPickerInvariants(rows, config, catalog, policy, ["codex-a", "codex-b"]);
   // Alias contract (append-only): visibility may hide an id, never remove it — the qwen38 effort
   // ids and the codex suffix ids stay RESOLVABLE in their provider's models[] (an id dropped from
   // there 400s at model_resolution). /v1/models on the live router is smoke-router.sh check 1's job.
@@ -137,34 +144,18 @@ test("a router-shaped config renders exactly the catalog's Claude-Code-visible i
   }
 });
 
-test("consumer tags still govern every provider EXCEPT claude-local, unchanged", () => {
+test("picker.cc governs every provider: a listed id is a row, an unlisted one never is", () => {
   const rows = JSON.parse(run([...FIXTURE_ARGS]).stdout);
   const models = new Set(rows.map((r) => r.model));
-  // Untagged provider: unchanged, every id renders (the pre-tag behaviour of every provider).
-  assert.ok(models.has("or-anthropic/z-ai/glm-5.3"));
-  assert.ok(models.has("codex-a/gpt-5.6-luna"));
-  // ["openwebui"] on every id of a provider: every id of that provider disappears.
+  const policy = JSON.parse(fs.readFileSync(FIXTURE_POLICY, "utf8"));
+  // Rows are exactly the listed ids (no labels in this fixture), whatever the catalog's `consumers` say.
+  assert.deepEqual([...models].sort(), [...policy.picker.cc].sort());
   assert.equal([...models].some((m) => m.startsWith("openrouter/")), false);
-  // ["cc","openwebui"]: a multi-consumer tag that includes cc keeps its rows.
-  assert.ok(models.has("codex-b/gpt-5.6-sol"));
-  assert.ok(models.has("codex-b/gpt-5.6-luna-high"));
+  // An openwebui-only id (picker.openwebui) is not a Claude Code row.
+  for (const id of policy.picker.openwebui) if (!policy.picker.cc.includes(id)) assert.equal(models.has(id), false);
 });
 
-// For claude-local an absent tag is NOT "every consumer". `some-future-model-9b` is the case that
-// proves it: it renders only because the fixture catalog declares it `cc` — see the
-// undeclared-id case below for the other half.
-test("claude-local rows come from declared catalog consumers: cc declared in, openwebui-only out", () => {
-  const rows = JSON.parse(run([...FIXTURE_ARGS]).stdout);
-  const models = new Set(rows.map((r) => r.model));
-  // Declared ["cc","openwebui"] and ["cc"]: rows.
-  assert.ok(models.has("claude-local/qwen38-27b-iq3s"));
-  assert.ok(models.has("claude-local/qwen38-27b-iq3s-low"));
-  assert.ok(models.has("claude-local/some-future-model-9b"));
-  // Declared ["openwebui"] only: not a row.
-  assert.equal(models.has("claude-local/nemotron-4b"), false);
-});
-
-test("a claude-local id with no declared consumers is not a row, and --check says so", (t) => {
+test("a claude-local id with no declared consumers/modelKey is drift, and --check says so", (t) => {
   const { dir } = tempHome(t);
   const catalog = JSON.parse(fs.readFileSync(FIXTURE_CATALOG, "utf8"));
   const low = catalog.providers["claude-local"].models.find((e) => e.id === "qwen38-27b-iq3s-low");
@@ -172,15 +163,64 @@ test("a claude-local id with no declared consumers is not a row, and --check say
   delete low.modelKey;
   const file = path.join(dir, "catalog.undeclared.json");
   fs.writeFileSync(file, `${JSON.stringify(catalog, null, 2)}\n`);
-
-  const rows = JSON.parse(run(["--config", FIXTURE_CONFIG, "--catalog", file]).stdout);
-  const models = new Set(rows.map((r) => r.model));
-  assert.equal(models.has("claude-local/qwen38-27b-iq3s-low"), false);
-  assert.equal(rows.length, 10);
-
-  // Drift, not a quiet omission: --check is the gate that says it.
   const res = run(["--config", FIXTURE_CONFIG, "--catalog", file, "--home", dir, "--check"], 1);
   assert.match(res.stderr, /qwen38-27b-iq3s-low.*no declared `consumers`/);
+});
+
+test("policy drift: a catalog cc/openwebui tag, an unknown picker.cc entry, a non-raw picker.openwebui entry", (t) => {
+  const { dir } = tempHome(t);
+  run([...FIXTURE_ARGS, "--home", dir, "--write"]);
+  run([...FIXTURE_ARGS, "--home", dir, "--check"]);
+  const catalog = JSON.parse(fs.readFileSync(FIXTURE_CATALOG, "utf8"));
+  catalog.providers["claude-local"].models[0].consumers = ["cc"];
+  const tagged = path.join(dir, "catalog.tagged.json");
+  fs.writeFileSync(tagged, `${JSON.stringify(catalog, null, 2)}\n`);
+  assert.match(
+    run(["--config", FIXTURE_CONFIG, "--catalog", tagged, "--home", dir, "--check"], 1).stderr,
+    /carries `cc` in `consumers` — picker visibility lives in/,
+  );
+  const base = JSON.parse(fs.readFileSync(FIXTURE_POLICY, "utf8"));
+  for (const [mutate, pattern] of [
+    [(p) => p.picker.cc.push("claude-local/no-such-model"), /picker\.cc entry "claude-local\/no-such-model".*names no catalog id/],
+    [(p) => p.picker.openwebui.push("codex-a/gpt-5.6-luna"), /picker\.openwebui entry "codex-a\/gpt-5\.6-luna".*not a raw claude-local/],
+  ]) {
+    const policy = structuredClone(base);
+    mutate(policy);
+    const file = path.join(dir, "policy.drift.json");
+    fs.writeFileSync(file, `${JSON.stringify(policy, null, 2)}\n`);
+    assert.match(run([...FIXTURE_ARGS, "--policy", file, "--home", dir, "--check"], 1).stderr, pattern);
+  }
+});
+
+test("a live label in picker.cc is a row titled by its name; a tombstoned one is not, and is drift", (t) => {
+  const { dir } = tempHome(t);
+  const policy = JSON.parse(fs.readFileSync(FIXTURE_POLICY, "utf8"));
+  policy.labels = {
+    "qwen-high": { name: "Qwen high", group: "qwen", effort: "high", targets: [{ node: "host-a", id: "qwen38-27b-iq3s" }] },
+    "qwen-old": { name: "Qwen old", group: "qwen", effort: "low", targets: [], tombstone: true },
+  };
+  policy.picker.cc.push("qwen-high");
+  const file = path.join(dir, "policy.labels.json");
+  fs.writeFileSync(file, `${JSON.stringify(policy, null, 2)}\n`);
+  const rows = JSON.parse(run([...FIXTURE_ARGS, "--policy", file]).stdout);
+  const last = rows.at(-1);
+  assert.deepEqual(last, { model: "qwen-high", label: "Qwen high", description: "Label -> qwen38-27b-iq3s; effort high (pinned)" });
+  assert.ok(last.description.length < 90);
+  policy.picker.cc.push("qwen-old");
+  fs.writeFileSync(file, `${JSON.stringify(policy, null, 2)}\n`);
+  assert.equal(JSON.parse(run([...FIXTURE_ARGS, "--policy", file]).stdout).some((r) => r.model === "qwen-old"), false);
+  run([...FIXTURE_ARGS, "--policy", file, "--home", dir, "--write"]);
+  assert.match(run([...FIXTURE_ARGS, "--policy", file, "--home", dir, "--check"], 1).stderr, /"qwen-old".*a tombstoned label/);
+});
+
+test("a missing or malformed serving policy is fail-closed, never an empty picker", (t) => {
+  const { dir } = tempHome(t);
+  assert.match(run([...FIXTURE_ARGS, "--policy", path.join(dir, "nope.json")], 2).stderr, /cannot read serving policy/);
+  const bad = path.join(dir, "policy.bad.json");
+  fs.writeFileSync(bad, JSON.stringify({ schema: "serving-policy-v0" }));
+  assert.match(run([...FIXTURE_ARGS, "--policy", bad], 2).stderr, /expected serving-policy-v1/);
+  fs.writeFileSync(bad, JSON.stringify({ schema: "serving-policy-v1", picker: { cc: "x" } }));
+  assert.match(run([...FIXTURE_ARGS, "--policy", bad], 2).stderr, /picker\.cc is not a list of strings/);
 });
 
 test("--check fails when the static config carries a retired per-model key", (t) => {
@@ -213,7 +253,7 @@ test("reverse drift: a catalog provider no static provider serves fails --check"
   const { dir } = tempHome(t);
   run([...FIXTURE_ARGS, "--home", dir, "--write"]);
   const catalog = JSON.parse(fs.readFileSync(FIXTURE_CATALOG, "utf8"));
-  catalog.providers["codex-gone"] = { models: [{ id: "gpt-x", consumers: ["cc"] }] };
+  catalog.providers["codex-gone"] = { models: [{ id: "gpt-x", consumers: [] }] };
   const file = path.join(dir, "catalog.orphan.json");
   fs.writeFileSync(file, `${JSON.stringify(catalog, null, 2)}\n`);
   // Not a row: rows follow the static providers only.

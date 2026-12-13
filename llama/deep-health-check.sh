@@ -31,7 +31,9 @@
 #
 # Scheduling: INSTALLED 2026-08-24 in the user crontab (see llama/README.md "Deep health check"):
 #
-#   19 * * * * mkdir -p $HOME/.local/state/inference-engine && /path/to/inference-engine/llama/deep-health-check.sh >>$HOME/.local/state/inference-engine/deep-health-check.log 2>&1
+#   */5 * * * * <cron-wrapper> -- flock -n -E 0 <lockfile> <stale-gate> --json-field $HOME/.local/state/inference-engine/deep-health-check.json:observed_at --max-age 55m -- sh -c '/path/to/inference-engine/llama/deep-health-check.sh >>$HOME/.local/state/inference-engine/deep-health-check.log 2>&1'
+#
+# A 5-minute tick that runs the check at most hourly (the artifact's age gates it); the fleet's exact line is in llama/AGENTS.md.
 #
 # Alerting: the log above is human-readable and nothing reads it. So every exit path — PASS,
 # FAIL, SKIP and FATAL — also writes a machine-readable, timestamped artifact (atomic rename) at
@@ -239,13 +241,13 @@ if probe_once >/dev/null; then
 fi
 
 # Retry once, and only once, before declaring failure. This is NOT flake-tolerance for its own
-# sake: the `chat` group in config.yaml is `exclusive: true`, which evicts every other group's
-# members (including bge-small, which lives in `retrieval`) the moment a chat request lands —
-# so a chat request racing this probe can legitimately kill an in-flight spawn. That is the
+# sake: config.yaml's `matrix:` moves residency to the permitted set holding the requested model
+# and stops every model outside it (including bge-small, beside a solo-set model) the moment such
+# a request lands — so a chat request racing this probe can legitimately kill an in-flight spawn. That is the
 # system working as designed, not a bug in either the router or this script. Do not "simplify"
 # this retry away; a future reader who removes it will turn a normal eviction race into a
 # false page.
-note "first attempt failed — retrying once (the chat group's exclusive:true eviction can legitimately kill one in-flight probe) ..."
+note "first attempt failed — retrying once (a matrix eviction can legitimately kill one in-flight probe) ..."
 sleep 5
 
 # Fresh snapshot before the retry too: what was resident can have changed during the 5s.

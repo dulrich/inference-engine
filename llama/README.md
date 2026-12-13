@@ -68,28 +68,13 @@ Bind-mounted **read-only** at `/app/config.yaml`; the Dockerfile does not `COPY`
 it (adding a model, changing a `ttl`) needs no image rebuild — only a container restart. See the
 file itself for the full annotated shape; the essentials:
 
-The live alias set, as of 2026-12-04 (refreshed from `config.yaml` itself — the retired
-`gemma-4-12b` row is gone; see the tombstone in that file's consumer-registry header):
+The served aliases, their matrix sets and each `ttl:` are the entries of `config.yaml` itself (`aliases:`, `ttl:`); which ids the Claude Code picker and Open WebUI offer is `router/catalog/serving-policy.json` `picker`. This file keeps no copy of either.
 
-| Alias | Matrix set(s) | Role | ttl | Notes |
-|---|---|---|---|---|
-| `bge-m3` | every `*_retrieval` set | embedding | the entry's `ttl:` | f16, 1024d, `--embeddings` |
-| `bge-reranker-v2` | every `*_retrieval` set | rerank | the entry's `ttl:` | Q8_0, `/rerank` only |
-| `bge-small` | every `*_retrieval` set | embedding | the entry's `ttl:` | f16, 384d; news-ingestion stores it as `bge-small-en-v1.5` |
-| `nemotron-4b` | `nemo_retrieval` | chat | 1800s | UD-Q4_K_XL, `-c 131072`, `--jinja`; small/fast option |
-| `ling-3-tiny-ud-q4-xl` | solo | chat | 1800s | Ling-3.0-tiny UD-Q4_K_XL, `-c 131072` (its real ceiling) |
-| `qwen4-35b-a3b-iq2xxs-kvq8` | `q4_retrieval` | chat + vision | 1800s | Vulkan; Qwen4-35B-A3B UD-IQ2_XXS, `-c 131072`, q8_0/q8_0 KV, `-fa on`, `--mmproj` on the GPU, `--image-min-tokens 1024`, per-layer token embedding on CPU (`-ot`, `-lm mmap`); thinks by default, the request turns it off; the Claude Code picker row |
-| `gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16` | `g12m_retrieval` | chat + vision | 1800s | **fork only (HIP)**; Gemma 4 12B QAT UD-Q4_K_XL, `-c 262144`, f16 KV, `-fa on`, MTP drafter, `--mmproj` (vision requests need `reasoning_effort: "none"`); re-served 2026-12-12, disabled by default in the router's serving policy, no consumer |
-| `inkling-2-mini-q2kxl-kvq8` | solo | chat | 1800s | **fork only (HIP)**; Inkling 2 Mini UD-Q2_K_XL, `-c 229376`, `-ub 2048`, q8_0/q8_0 KV, `-fa on` |
-| `minicpm5-2b-q6k-c32k-kvf16` | `cpm32_retrieval` | chat | 1800s | MiniCPM5-2B Q6_K, `-c 32768`, f16 KV |
-| `minicpm5-2b-q6k-c64k-kvq8` | `cpm64_retrieval` | chat | 1800s | same weights, `-c 65536`, q8_0 KV |
-| `minicpm5-2b-q6k-c128k-kvq4` | `cpm128_retrieval` | chat | 1800s | same weights, `-c 131072`, q4_0 KV |
+Retired 2026-12-05 (plan `model-store-cleanup`, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights deleted): `gemma-4-26b-a4b`, `qwen38-27b-iq3xxs`, `qwen38-27b-q3kxl`, `ling-3-tiny-ud-q6-xl`, `ling-3-tiny-q8`. They are no longer served.
 
-Retired 2026-12-05 (plan `model-store-cleanup`, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights deleted): `gemma-4-26b-a4b`, `qwen38-27b-iq3xxs`, `qwen38-27b-q3kxl`, `ling-3-tiny-ud-q6-xl`, `ling-3-tiny-q8`. They no longer appear in the table above.
+Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-6, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights kept in the model store; replacement alias `qwen4-35b-a3b-iq2xxs-kvq8`): `qwen36-a3b`, `qwen38-27b-iq3s`, `qwen38-27b-iq3s-off`, `qwen38-27b-iq3s-low`, `qwen38-27b-iq3s-medium`, `qwen38-27b-iq3s-high`. They are no longer served.
 
-Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-6, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights kept in the model store; replacement alias `qwen4-35b-a3b-iq2xxs-kvq8`): `qwen36-a3b`, `qwen38-27b-iq3s`, `qwen38-27b-iq3s-off`, `qwen38-27b-iq3s-low`, `qwen38-27b-iq3s-medium`, `qwen38-27b-iq3s-high`. They no longer appear in the table above.
-
-Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombstoned in the `config.yaml` header, name reserved forever, weights kept in the model store; replacement alias `qwen4-35b-a3b-iq2xxs-kvq8`): `gemma-4-12b-qat`. It no longer appears in the table above; the HIP fork now serves Inkling alone.
+Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombstoned in the `config.yaml` header, name reserved forever, weights kept in the model store; replacement alias `qwen4-35b-a3b-iq2xxs-kvq8`): `gemma-4-12b-qat`. It is no longer served under that name.
 
 - **Aliases are the API surface, append-only.** `bge-m3` and `bge-reranker-v2` are the exact
   `modelId` values Crucible's live plugin settings (`data.json`) already store for the embed and
@@ -97,7 +82,7 @@ Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombsto
   change instead of a model-id rewrite. Never rename or delete an alias once a vault may be
   using it; only add new ones. `gemma-4-12b` and `nemotron-4b` were the first two additions
   (`gemma-4-12b` has since been removed from serving — the alias stays reserved forever).
-- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model and with Qwen4 (`nemo_retrieval`, `cpm*_retrieval`, `q4_retrieval`), so a retrieval request beside one of them evicts nothing; Inkling and the research-only aliases are solo sets, and loading one evicts everything else. `ttl: 300` (5 min) unloads an idle retrieval model (chat models keep 1800) and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`.
+- **Residency is one `matrix:`** (it replaced the per-family `groups:` 2026-10-19; rule and measured semantics in `AGENTS.md` "Residency: `matrix`, not `groups`"). Each `sets:` entry names models allowed resident together; since 2026-12-04 a set is admitted by the headless fit gate (its deepest served request, measured live with every member loaded, leaves at least 512 MiB free on the card), and the older sets keep their measured footprints under the ~12.8 GiB desktop-shared budget they were admitted under: the three retrieval models share a set with each small chat model and with Qwen4 (`nemo_retrieval`, `cpm*_retrieval`, `q4_retrieval`), so a retrieval request beside one of them evicts nothing; Inkling and the research-only aliases are solo sets, and loading one evicts everything else. Each entry's `ttl:` unloads an idle model and returns its VRAM. Each set carries its fit rationale as a comment in `config.yaml`.
 - `-b 8192`, `-ngl 99`, and the **absence** of `--pooling` on the retrieval macro are carried over from the compose invocations this service replaces, and its `-ub` is 4096 (its `config.yaml` comment says why) — don't add `--pooling` back;
   the GGUF metadata and `--embeddings`/`--reranking` already select the right pooling. The chat
   macro (`llama_server_chat_common`) deliberately uses smaller `-b 2048 -ub 512` (llama.cpp's own
@@ -112,7 +97,7 @@ Retired 2026-12-06 (plan `qwen4-serve-retire-gemma` WP-7, user-directed; tombsto
 ```bash
 llama/smoke-inference.sh                       # default target :4811
 llama/smoke-inference.sh --url http://127.0.0.1:4811
-llama/smoke-inference.sh --wait-ttl            # also proves ttl-unload (~30 min sleep)
+llama/smoke-inference.sh --wait-ttl            # also proves ttl-unload (sleeps past the entry's ttl:)
 ```
 
 Requires `curl` and `jq` on the host running it; runs entirely against the already-running
@@ -126,7 +111,7 @@ hang — per the fleet's standing "an endpoint that never fails loudly can still
 broken" lesson; `/v1/chat/completions` for each configured chat alias (the `LOCAL_VISION` and
 `LOCAL_SMALL` test-slot aliases from `test-slots.json`) with `max_tokens: 256` returns a non-empty
 `content` (this check budgets a longer timeout for the cold spawn). The `ttl`-unload check is opt-in and slow (`--wait-ttl`) because the
-retrieval models' `ttl` is 300s; without the flag it's reported as skipped, not silently
+retrieval models' `ttl:` is long; without the flag it's reported as skipped, not silently
 omitted.
 
 Exits non-zero on any failed check.
@@ -147,8 +132,8 @@ model load. The compose healthcheck hits llama-swap's own `/health` every
 binary, so it kept answering `OK` for ~30 hours in August 2026 while every `llama-server` child
 was dead at dynamic-link time (the ABI trap, above). `/health` proves the router process is up;
 it has never proved a model can spawn and serve, and now says so in its own comment. A 30s
-probe also *cannot* be turned into a spawn test: `bge-small-en-v1.5-f16` has `ttl: 300` in
-`config.yaml`, so any interval under 300s keeps resetting the idle timer and the model never
+probe also *cannot* be turned into a spawn test: `bge-small-en-v1.5-f16` has a `ttl:` in
+`config.yaml`, so any interval under it keeps resetting the idle timer and the model never
 actually unloads — the probe would only ever observe an already-warm process.
 
 `deep-health-check.sh` is the other half: it `POST`s `/v1/embeddings` for `bge-small` (the

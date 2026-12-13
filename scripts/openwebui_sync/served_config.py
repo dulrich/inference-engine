@@ -3,7 +3,8 @@
 A line parser for the files' fixed layout, following `control/catalog_intents.py` `parse_llama_config` (no YAML library: the
 scheduled caller is stdlib-only and cron-run). It reads, per model key under the top-level `models:` map, the display `name`
 and the `metadata:` block (the capability facts `docs/model-capabilities.md` pins; llama-swap relays the same block as
-`meta.llamaswap`). The `metadata.sources` subtree is provenance only and is skipped, never parsed.
+`meta.llamaswap`). The `metadata.sources` subtree is provenance only and is skipped, never parsed, whether the key is followed by a block, an anchor
+(`sources: &name`) or an alias (`sources: *name`); no other key accepts an anchor or alias.
 
 Unlike that precedent's fail-safe, a shape this reader does not recognise inside a key's metadata is recorded as that key's
 error, and the join (`sources.py`) turns an error on a JOINED key into a run failure before the first write. A malformed block on
@@ -114,6 +115,17 @@ def parse_scalar(raw: str) -> Any:
     raise ValueError(f"unrecognised value {text!r}")
 
 
+_ANCHOR_OR_ALIAS = re.compile(r"^[&*][A-Za-z0-9_-]+$")
+
+
+def _is_open_or_anchor_or_alias(value: Optional[str]) -> bool:
+    """True for what may follow a skipped key: nothing (a nested block), an anchor definition `&name` or an alias `*name`."""
+    if value is None:
+        return True
+    text = _strip_comment(value)
+    return text == "" or bool(_ANCHOR_OR_ALIAS.match(text))
+
+
 def _parse_metadata(lines: List[str]) -> Dict[str, Any]:
     """Indentation-stack parse of a metadata block (two-space steps, `key: scalar` or `key:` opening a map)."""
     root: Dict[str, Any] = {}
@@ -138,10 +150,10 @@ def _parse_metadata(lines: List[str]) -> Dict[str, Any]:
         container = stack[-1][1]
         if key in container:
             raise ValueError(f"duplicate key {key!r}")
+        if key in SKIPPED_SUBTREES and indent == METADATA_INDENT and _is_open_or_anchor_or_alias(value):
+            skip_below = indent
+            continue
         if value is None or _strip_comment(value) == "":
-            if key in SKIPPED_SUBTREES and indent == METADATA_INDENT:
-                skip_below = indent
-                continue
             child: Dict[str, Any] = {}
             container[key] = child
             stack.append((indent + 2, child))

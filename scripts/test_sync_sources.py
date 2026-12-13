@@ -128,6 +128,39 @@ class ServedConfigParserTest(unittest.TestCase):
             self.assertIn(needle, str(ctx.exception))
 
 
+    def test_sources_alone_tolerates_an_anchor_or_an_alias_after_the_key(self):
+        def fixture(first_sources, second_sources, extra=""):
+            return "\n".join([
+                "models:",
+                "  A:",
+                '    name: "A"',
+                "    metadata:",
+                "      context_length: 4096",
+                '      input_modalities: ["text"]',
+                *extra.splitlines(),
+                *first_sources,
+                "  B:",
+                '    name: "B"',
+                "    metadata:",
+                "      context_length: 4096",
+                '      input_modalities: ["text"]',
+                *second_sources,
+                "",
+            ])
+
+        block = ["        a: 1", "        b: {url: none}"]
+        plain = sync.parse_served_config(fixture(["      sources:", *block], ["      sources:", *block]), "plain.yaml")
+        anchored = sync.parse_served_config(fixture(["      sources: &src", *block], ["      sources: *src"]), "anchored.yaml")
+        for key in ("A", "B"):
+            self.assertIsNone(anchored.models[key].error)
+            self.assertEqual(anchored.models[key].metadata, plain.models[key].metadata)
+            self.assertEqual(anchored.models[key].metadata, {"context_length": 4096, "input_modalities": ["text"]})
+        # Only `sources` gains the tolerance: an anchor or alias on any other key is still an unrecognised value.
+        for line in ("      tool_calling: &flag true", "      tool_calling: *flag"):
+            config = sync.parse_served_config(fixture(["      sources:", *block], ["      sources:", *block], line), "other.yaml")
+            self.assertIn("unrecognised value", config.models["A"].error)
+
+
 class OfferedIdsTest(unittest.TestCase):
     def test_fetch_offered_ids_reads_open_webuis_own_listing_with_the_bearer_key(self):
         seen = []

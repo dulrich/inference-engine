@@ -135,6 +135,8 @@ pub struct Settings {
     /// `INFERENCE_ROUTER_BRIDGE_BIND_ADDRESS`: the local address whose connections are the
     /// bridge listener class; `None` = no bridge listener.
     pub bridge_address: Option<std::net::IpAddr>,
+    /// Node observation env (`crate::observe::ObserveEnv`; URLs, lock path, generation pointer).
+    pub observe: crate::observe::ObserveEnv,
 }
 
 #[derive(Deserialize)]
@@ -371,7 +373,9 @@ pub fn from_json(raw: &Value, env: Env) -> Result<Settings, String> {
     if file.peer_concurrency_cap == Some(0) {
         return Err("gateway config peerConcurrencyCap must be >= 1 (absent = no cap)".into());
     }
+    let observe = crate::observe::ObserveEnv::from_env(env)?;
     Ok(Settings {
+        observe,
         node_name: read_str(file.node_name),
         peers,
         peer_cap: file.peer_concurrency_cap,

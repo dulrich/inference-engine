@@ -1,0 +1,309 @@
+{
+  "schema": "fleet-status-v1",
+  "generatedAt": "2027-01-15T08:00:04.000Z",
+  "staleAfterMs": 60000,
+  "nodes": [
+    {
+      "node": "fx-tower",
+      "source": "self",
+      "state": "ok",
+      "ageMs": 4000,
+      "view": {
+        "schema": "node-status-v1",
+        "node": "fx-tower",
+        "observedAt": "2027-01-15T08:00:00.000Z",
+        "stale": false,
+        "lock": {
+          "held": false,
+          "method": "proc-locks"
+        },
+        "tiers": {
+          "llama": {
+            "reachable": true,
+            "resident": [
+              {
+                "key": "fx-embed-f16",
+                "state": "ready",
+                "aliases": [
+                  "fx-embed"
+                ]
+              },
+              {
+                "key": "fx-orphan-key",
+                "state": "starting",
+                "aliases": []
+              }
+            ],
+            "unmatched": [
+              "fx-orphan-key"
+            ],
+            "error": null
+          },
+          "onnx": {
+            "reachable": true,
+            "resident": [
+              "fx-gliner"
+            ],
+            "error": null
+          },
+          "sidecar": {
+            "reachable": true,
+            "personas": {
+              "codex-down": false,
+              "codex-up": true
+            },
+            "error": null
+          }
+        },
+        "targets": [
+          {
+            "id": "claude-local/fx-chat-q4",
+            "provider": "claude-local",
+            "kind": "chat",
+            "tier": "llama",
+            "persona": null,
+            "group": "fx-chat",
+            "enabled": true,
+            "eligible": true,
+            "reason": "ready",
+            "residency": "unloaded"
+          },
+          {
+            "id": "claude-local/fx-chat-off",
+            "provider": "claude-local",
+            "kind": "chat",
+            "tier": "llama",
+            "persona": null,
+            "group": "fx-off",
+            "enabled": false,
+            "eligible": false,
+            "reason": "disabled",
+            "residency": null
+          },
+          {
+            "id": "anthropic/claude-fx",
+            "provider": "anthropic",
+            "kind": "chat",
+            "tier": "not-observed",
+            "persona": null,
+            "group": null,
+            "enabled": true,
+            "eligible": true,
+            "reason": "not-observed",
+            "residency": null
+          },
+          {
+            "id": "codex-up/gpt-fx",
+            "provider": "codex-up",
+            "kind": "chat",
+            "tier": "sidecar",
+            "persona": "codex-up",
+            "group": null,
+            "enabled": true,
+            "eligible": true,
+            "reason": "ready",
+            "residency": null
+          },
+          {
+            "id": "codex-down/gpt-fx",
+            "provider": "codex-down",
+            "kind": "chat",
+            "tier": "sidecar",
+            "persona": "codex-down",
+            "group": null,
+            "enabled": true,
+            "eligible": false,
+            "reason": "runtime-unreachable",
+            "residency": null
+          },
+          {
+            "id": "chain/remote-fx",
+            "provider": "chain",
+            "kind": "chat",
+            "tier": "delegated",
+            "persona": null,
+            "group": null,
+            "enabled": true,
+            "eligible": true,
+            "reason": "delegated",
+            "residency": null
+          },
+          {
+            "id": "claude-local/fx-embed",
+            "provider": "claude-local",
+            "kind": "embedding",
+            "tier": "llama",
+            "persona": null,
+            "group": null,
+            "enabled": true,
+            "eligible": true,
+            "reason": "ready",
+            "residency": "resident"
+          }
+        ],
+        "principals": [
+          "local",
+          "fx-client"
+        ],
+        "policyRevision": "81e5dd05a604b794",
+        "catalogRevision": "1393ffd12e08e73f",
+        "ageMs": 4000
+      }
+    },
+    {
+      "node": "fx-host-c",
+      "source": "peer",
+      "state": "ok",
+      "ageMs": 4000,
+      "view": {
+        "schema": "node-status-v1",
+        "node": "fx-host-c",
+        "observedAt": "2027-01-15T08:00:00.000Z",
+        "stale": false,
+        "lock": {
+          "held": false,
+          "method": "proc-locks"
+        },
+        "tiers": {
+          "llama": {
+            "reachable": true,
+            "resident": [
+              {
+                "key": "fx-embed-f16",
+                "state": "ready",
+                "aliases": [
+                  "fx-embed"
+                ]
+              },
+              {
+                "key": "fx-orphan-key",
+                "state": "starting",
+                "aliases": []
+              }
+            ],
+            "unmatched": [
+              "fx-orphan-key"
+            ],
+            "error": null
+          },
+          "onnx": {
+            "reachable": true,
+            "resident": [
+              "fx-gliner"
+            ],
+            "error": null
+          },
+          "sidecar": {
+            "reachable": true,
+            "personas": {
+              "codex-down": false,
+              "codex-up": true
+            },
+            "error": null
+          }
+        },
+        "targets": [
+          {
+            "id": "claude-local/fx-chat-q4",
+            "provider": "claude-local",
+            "kind": "chat",
+            "tier": "llama",
+            "persona": null,
+            "group": "fx-chat",
+            "enabled": true,
+            "eligible": true,
+            "reason": "ready",
+            "residency": "unloaded"
+          }
+        ],
+        "principals": [
+          "local",
+          "fx-client"
+        ],
+        "policyRevision": "81e5dd05a604b794",
+        "catalogRevision": "1393ffd12e08e73f"
+      }
+    },
+    {
+      "node": "fx-stale",
+      "source": "peer",
+      "state": "stale",
+      "ageMs": 95000,
+      "view": {
+        "schema": "node-status-v1",
+        "node": "fx-stale",
+        "observedAt": "2027-01-15T08:00:00.000Z",
+        "stale": true,
+        "lock": {
+          "held": false,
+          "method": "proc-locks"
+        },
+        "tiers": {
+          "llama": {
+            "reachable": true,
+            "resident": [
+              {
+                "key": "fx-embed-f16",
+                "state": "ready",
+                "aliases": [
+                  "fx-embed"
+                ]
+              },
+              {
+                "key": "fx-orphan-key",
+                "state": "starting",
+                "aliases": []
+              }
+            ],
+            "unmatched": [
+              "fx-orphan-key"
+            ],
+            "error": null
+          },
+          "onnx": {
+            "reachable": true,
+            "resident": [
+              "fx-gliner"
+            ],
+            "error": null
+          },
+          "sidecar": {
+            "reachable": true,
+            "personas": {
+              "codex-down": false,
+              "codex-up": true
+            },
+            "error": null
+          }
+        },
+        "targets": [
+          {
+            "id": "claude-local/fx-chat-q4",
+            "provider": "claude-local",
+            "kind": "chat",
+            "tier": "llama",
+            "persona": null,
+            "group": "fx-chat",
+            "enabled": true,
+            "eligible": null,
+            "reason": "stale",
+            "residency": "unloaded"
+          }
+        ],
+        "principals": [
+          "local",
+          "fx-client"
+        ],
+        "policyRevision": "81e5dd05a604b794",
+        "catalogRevision": "1393ffd12e08e73f"
+      }
+    },
+    {
+      "node": "fx-old",
+      "source": "peer",
+      "state": "status-unsupported",
+      "ageMs": null,
+      "view": null
+    }
+  ]
+}

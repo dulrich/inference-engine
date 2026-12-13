@@ -1,0 +1,1 @@
+{"status":"degraded","version":"0.0.0-fixture","activation":"unmanaged","build":"0000000000000000000000000000000000000000","retiring":false,"personas":{"codex-up":{"alive":true,"degraded":false},"codex-down":{"alive":false,"degraded":true}},"binds":{"expected":["127.0.0.1:4877"],"bound":["127.0.0.1:4877"],"missing":[]},"degraded":true}

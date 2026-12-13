@@ -22,6 +22,8 @@ pub struct AppState {
     pub cancel: tokio::sync::watch::Sender<bool>,
     /// Federation peers: config, discovery cache and the peer inference cap.
     pub peers: Arc<crate::peers::Peers>,
+    /// This node's observer (`crate::observe`): plan, latest observation, publish fence.
+    pub observer: Arc<crate::observe::Observer>,
     pub seams: Seams,
 }
 
@@ -95,8 +97,13 @@ pub fn state_with_seams(
         seams.peer_timing,
         settings.peer_cap,
     ));
+    let observer = Arc::new(crate::observe::Observer::new(
+        &settings.providers,
+        settings.observe.clone(),
+    ));
     Ok(Arc::new(AppState {
         client: client(&settings, &seams)?,
+        observer,
         settings,
         catalog,
         telemetry,
@@ -106,10 +113,12 @@ pub fn state_with_seams(
     }))
 }
 
-/// Background tasks every serving path starts: the catalog reloader and the peer poller.
+/// Background tasks every serving path starts: the catalog reloader, the peer poller and the
+/// node observation loop (`crate::status::spawn_loop`).
 fn spawn_background(state: &Arc<AppState>) {
     state.catalog.spawn_reloader(catalog::POLL_INTERVAL);
     state.peers.spawn_poller(state.client.clone());
+    crate::status::spawn_loop(state);
 }
 
 /// An accepted connection's peer address and the local address it was accepted on, taken from
@@ -189,6 +198,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/rerank", post(relay::rerank))
         .route("/v1/models", get(listing::models))
         .route("/health", get(listing::health))
+        .route(crate::peers::NODE_VIEW_PATH, get(crate::status::node))
+        .route("/v1/serving/status", get(crate::status::status))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(state)
 }
@@ -317,6 +328,8 @@ pub async fn serve_generation(
         }
         _ = usr1.recv() => {}
     }
+    // A retiring generation never publishes the fleet view again.
+    state.observer.retire();
     let started = std::time::Instant::now();
     let _ = accept_tx.send(true);
     while open.load(Ordering::SeqCst) > 0 {

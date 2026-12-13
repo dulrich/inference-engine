@@ -60,15 +60,31 @@ pub fn probes_sidecar(providers: Option<&[Arc<Provider>]>, sidecar_url: &str) ->
     let Some(providers) = providers else {
         return true;
     };
-    let Ok(side) = Url::parse(sidecar_url) else {
+    if Url::parse(sidecar_url).is_err() {
         return true;
-    };
+    }
     providers.iter().any(|p| {
         p.baseurl
             .as_deref()
-            .and_then(|b| Url::parse(b).ok())
-            .is_some_and(|u| u.origin() == side.origin())
+            .is_some_and(|b| same_origin(b, sidecar_url))
     })
+}
+
+/// Whether two URLs share an origin (scheme, host, port); an unparsable one shares none. The
+/// one rule both this probe and the node observer (`crate::observe`) use to decide that a
+/// provider is served by the co-located sidecar.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    match (Url::parse(a), Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
+/// The sidecar `/healthz` URL: `INFERENCE_ROUTER_HEALTHCHECK_SIDECAR_URL`, else the default.
+pub fn sidecar_url(env: Env<'_>) -> String {
+    env(SIDECAR_URL_ENV)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_SIDECAR_URL.into())
 }
 
 pub async fn run(env: Env<'_>) -> Result<(), String> {
@@ -76,9 +92,7 @@ pub async fn run(env: Env<'_>) -> Result<(), String> {
     let port = crate::env::integer::<u16>(env, "PORT")?
         .or_else(|| config::load(env).ok().map(|s| s.port))
         .unwrap_or(3000);
-    let sidecar = env(SIDECAR_URL_ENV)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_SIDECAR_URL.into());
+    let sidecar = sidecar_url(env);
     let key = env("CODEX_SIDECAR_KEY");
     let own = format!("http://127.0.0.1:{port}/health");
     let providers = config::load_static_providers(env).ok();

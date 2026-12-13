@@ -33,6 +33,10 @@ pub const HOP_HEADER: &str = "x-inference-hop";
 /// provider-key Anthropic provider (the co-located codex-sidecar) when the request reached it
 /// over a peer link: the sidecar then never declares image generation for it.
 pub const PEER_ORIGIN_HEADER: &str = "x-inference-peer-origin";
+/// The node-view path a peer poll fetches beside `/v1/models` (`crate::status`).
+pub const NODE_VIEW_PATH: &str = "/v1/serving/node";
+/// The node view's schema tag.
+pub const NODE_VIEW_SCHEMA: &str = "node-status-v1";
 /// `error.code` of the retryable over-cap refusal (status 503).
 pub const CAP_CODE: &str = "peer_cap";
 /// `error.code` of a peer-key request outside the peer scope (status 403). A hop-marked local
@@ -201,6 +205,31 @@ struct PeerState {
     last_poll_failed: bool,
     polled: bool,
     models: Vec<PeerModel>,
+    /// The peer's last `node-status-v1` view and when it arrived (beside, never instead of,
+    /// `models`; WP-2 of `inference-console-serving-views`).
+    view: Option<(Instant, Value)>,
+    /// The last node-view fetch answered 404: a pre-status build (`status-unsupported`).
+    view_unsupported: bool,
+    view_polled: bool,
+}
+
+/// The outcome of one node-view fetch (`GET /v1/serving/node`).
+#[derive(Clone, Debug)]
+pub enum ViewResult {
+    View(Value),
+    /// HTTP 404: the peer predates the status API.
+    Unsupported,
+    Failed,
+}
+
+/// One peer's node view as the fleet status reports it.
+#[derive(Clone, Debug)]
+pub struct PeerView {
+    pub name: String,
+    /// `ok`, `stale`, `status-unsupported`, `pending`, `failed` or `unusable`.
+    pub state: &'static str,
+    pub age: Option<Duration>,
+    pub view: Option<Value>,
 }
 
 /// The configured peers, their poll cache and the peer inference cap.
@@ -310,6 +339,56 @@ impl Peers {
         }
     }
 
+    /// Store one node-view fetch result (the poller's other write; tests seed through it).
+    pub fn record_view(&self, i: usize, result: ViewResult) {
+        if self.configs[i].outbound_key.is_none() {
+            return;
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let s = &mut st[i];
+        s.view_polled = true;
+        match result {
+            ViewResult::View(v) => {
+                s.view = Some((Instant::now(), v));
+                s.view_unsupported = false;
+            }
+            ViewResult::Unsupported => s.view_unsupported = true,
+            ViewResult::Failed => s.view_unsupported = false,
+        }
+    }
+
+    /// Every configured peer's last node view, config order. A view older than `stale_after`
+    /// is `stale` (its targets Unknown, `crate::status`); a 404 is `status-unsupported`.
+    pub fn views(&self) -> Vec<PeerView> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.configs
+            .iter()
+            .zip(st.iter())
+            .map(|(c, s)| {
+                let age = s.view.as_ref().map(|(t, _)| t.elapsed());
+                let state = if c.outbound_key.is_none() {
+                    "unusable"
+                } else if s.view_unsupported {
+                    "status-unsupported"
+                } else if !s.view_polled {
+                    "pending"
+                } else if age.is_some_and(|a| a <= self.timing.stale_after) {
+                    "ok"
+                } else if age.is_some() {
+                    "stale"
+                } else {
+                    "failed"
+                };
+                PeerView {
+                    name: c.name.clone(),
+                    state,
+                    age,
+                    view: s.view.as_ref().map(|(_, v)| v.clone()),
+                }
+            })
+            .collect()
+    }
+
     fn fresh(&self, s: &PeerState) -> bool {
         s.last_ok
             .is_some_and(|t| t.elapsed() <= self.timing.stale_after)
@@ -372,8 +451,52 @@ impl Peers {
         Value::Array(rows)
     }
 
-    /// One poll of peer `i`: the whole exchange under `poll_deadline`.
+    /// One poll of peer `i`: discovery and the node view concurrently, each whole exchange
+    /// under `poll_deadline`, under the same key. A node-view failure never touches discovery.
     pub async fn poll_peer(&self, client: &reqwest::Client, i: usize) {
+        tokio::join!(self.poll_models(client, i), self.poll_view(client, i));
+    }
+
+    async fn poll_view(&self, client: &reqwest::Client, i: usize) {
+        let c = &self.configs[i];
+        let Some(key) = c.outbound_key.as_deref() else {
+            return;
+        };
+        let url = format!("{}{}", c.baseurl.trim_end_matches('/'), NODE_VIEW_PATH);
+        let exchange = async {
+            let Ok(r) = client
+                .get(&url)
+                .header(crate::auth::HEADER, key)
+                .send()
+                .await
+            else {
+                return ViewResult::Failed;
+            };
+            if r.status().as_u16() == 404 {
+                return ViewResult::Unsupported;
+            }
+            if !r.status().is_success() {
+                return ViewResult::Failed;
+            }
+            match r
+                .bytes()
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            {
+                Some(v) if v.get("schema").and_then(Value::as_str) == Some(NODE_VIEW_SCHEMA) => {
+                    ViewResult::View(v)
+                }
+                _ => ViewResult::Failed,
+            }
+        };
+        let result = tokio::time::timeout(self.timing.poll_deadline, exchange)
+            .await
+            .unwrap_or(ViewResult::Failed);
+        self.record_view(i, result);
+    }
+
+    async fn poll_models(&self, client: &reqwest::Client, i: usize) {
         let c = &self.configs[i];
         let Some(key) = c.outbound_key.as_deref() else {
             return;

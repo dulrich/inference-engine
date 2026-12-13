@@ -4,7 +4,9 @@
 //! candidate is rejected and the last good catalog stays live. Each request takes one `Arc`
 //! snapshot at entry, so in-flight requests finish on the catalog they started with.
 
-use crate::config::{check_effort_levels, EffortKwargs, Env, Kind, MaxOutputTokens, Provider};
+use crate::config::{
+    check_effort_levels, EffortKwargs, Env, Kind, MaxOutputTokens, NativeEffort, Provider,
+};
 use crate::relay::Route;
 use crate::routing::{self, Candidate, Ingress, Leg, Resolved, Target};
 use crate::utility::UtilityKind;
@@ -31,6 +33,10 @@ pub struct Entry {
     pub id: String,
     #[serde(default, rename = "effortKwargs")]
     pub effort_kwargs: Option<HashMap<String, Map<String, Value>>>,
+    /// How the effort row reaches the model: `chat_template_kwargs` (default) or
+    /// `output_config` (native Anthropic fields; `claude-local` entries with `effortKwargs`).
+    #[serde(default, rename = "effortDelivery")]
+    pub effort_delivery: Option<String>,
     #[serde(default, rename = "maxOutputTokens")]
     pub max_output_tokens: Option<NonZeroU64>,
     #[serde(default)]
@@ -72,6 +78,67 @@ pub struct Exposure {
 
 /// The provider whose entries may carry `modelKey`.
 pub const MODEL_KEY_PROVIDER: &str = "claude-local";
+/// The closed `effortDelivery` vocabulary; the first is the default when the key is absent.
+pub const EFFORT_DELIVERIES: [&str; 2] = ["chat_template_kwargs", "output_config"];
+/// The levels an `output_config` map must carry (complete, so a derived level never falls
+/// through to the backend's own budget mapping).
+const NATIVE_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "disabled"];
+/// The `reasoning_effort` words the native backend (Strata `qwen4_dialect.py` `EFFORT`) accepts.
+const NATIVE_WORDS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+impl Entry {
+    /// `effortDelivery: "output_config"`.
+    pub fn native_effort(&self) -> bool {
+        self.effort_delivery.as_deref() == Some("output_config")
+    }
+}
+
+/// `effortDelivery` on one entry: closed set, `claude-local` + `effortKwargs` only, and in
+/// `output_config` mode a complete map of single-directive rows in the native vocabulary.
+fn check_effort_delivery(provider: &str, e: &Entry) -> Result<(), String> {
+    let Some(mode) = &e.effort_delivery else {
+        return Ok(());
+    };
+    let id = &e.id;
+    if !EFFORT_DELIVERIES.contains(&mode.as_str()) {
+        return Err(format!(
+            "model {id:?}: effortDelivery {mode:?} is not one of {EFFORT_DELIVERIES:?}"
+        ));
+    }
+    if provider != MODEL_KEY_PROVIDER {
+        return Err(format!(
+            "model {id:?}: effortDelivery is accepted only on {MODEL_KEY_PROVIDER:?}"
+        ));
+    }
+    let Some(levels) = &e.effort_kwargs else {
+        return Err(format!("model {id:?}: effortDelivery needs effortKwargs"));
+    };
+    if !e.native_effort() {
+        return Ok(());
+    }
+    for level in NATIVE_LEVELS {
+        let Some(row) = levels.get(level) else {
+            return Err(format!(
+                "model {id:?}: effortDelivery output_config needs a complete map; level {level:?} is missing"
+            ));
+        };
+        let ok = row.len() == 1
+            && match row.iter().next() {
+                Some((k, Value::String(w))) if k == "reasoning_effort" => {
+                    NATIVE_WORDS.contains(&w.as_str())
+                }
+                Some((k, Value::Bool(false))) => k == "enable_thinking",
+                _ => false,
+            };
+        if !ok {
+            return Err(format!(
+                "model {id:?}: effortDelivery output_config level {level:?} must be exactly one of {{\"reasoning_effort\": {NATIVE_WORDS:?}}} or {{\"enable_thinking\": false}}, got {}",
+                Value::Object(row.clone())
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// A validated catalog: the routing providers (static provider + catalog model fields, in
 /// static config order) and the content revision.
@@ -144,6 +211,7 @@ fn check_provider(p: &Provider, entries: &[Entry]) -> Result<(), String> {
         if let Some(levels) = &e.effort_kwargs {
             check_effort_levels(&e.id, levels)?;
         }
+        check_effort_delivery(&p.name, e)?;
         check_consumers(&format!("model {:?}", e.id), e.consumers.iter().flatten())?;
         if let Some(k) = &e.model_key {
             if p.name != MODEL_KEY_PROVIDER {
@@ -256,6 +324,12 @@ pub fn check(static_providers: &[Arc<Provider>], bytes: &[u8]) -> Result<Catalog
             .iter()
             .filter_map(|e| Some((e.id.clone(), e.effort_kwargs.clone()?)))
             .collect::<EffortKwargs>();
+        routed.native_effort = pe
+            .models
+            .iter()
+            .filter(|e| e.native_effort())
+            .map(|e| e.id.clone())
+            .collect::<NativeEffort>();
         routed.max_output_tokens = pe
             .models
             .iter()
@@ -997,5 +1071,66 @@ mod tests {
         assert!(e.contains("unknown field `gateway_id`"), "{e}");
         let e = try_exp("nemotron-3-nano-4B-UD-Q4_K_XL", json!({"consumers": []})).unwrap_err();
         assert!(e.contains("already on a routed entry"), "{e}");
+    }
+
+    fn native_rows() -> Value {
+        json!({"low": {"reasoning_effort": "low"}, "medium": {"reasoning_effort": "low"},
+               "high": {"reasoning_effort": "high"}, "xhigh": {"reasoning_effort": "xhigh"},
+               "max": {"reasoning_effort": "xhigh"}, "disabled": {"enable_thinking": false}})
+    }
+
+    fn native(mode: &str, rows: Option<Value>) -> Result<Catalog, String> {
+        let mut m = json!({"id": "s", "effortDelivery": mode});
+        if let Some(r) = rows {
+            m["effortKwargs"] = r;
+        }
+        with("claude-local", json!([m]))
+    }
+
+    #[test]
+    fn effort_delivery_is_threaded_and_its_rows_are_checked() {
+        let c = native("output_config", Some(native_rows())).unwrap();
+        let p = c
+            .providers
+            .iter()
+            .find(|p| p.name == "claude-local")
+            .unwrap();
+        assert!(p.native_effort.contains("s"));
+        let c = native("chat_template_kwargs", Some(native_rows())).unwrap();
+        let p = c
+            .providers
+            .iter()
+            .find(|p| p.name == "claude-local")
+            .unwrap();
+        assert!(p.native_effort.is_empty());
+        let bad = |rows: Value, needle: &str| {
+            let e = native("output_config", Some(rows)).unwrap_err();
+            assert!(e.contains("\"s\"") && e.contains(needle), "{e}");
+        };
+        let mut r = native_rows();
+        r["low"]["extra"] = json!(1);
+        bad(r, "level \"low\"");
+        let mut r = native_rows();
+        r["max"] = json!({"reasoning_effort": "high", "enable_thinking": false});
+        bad(r, "level \"max\"");
+        let mut r = native_rows();
+        r["high"] = json!({"reasoning_effort": "bogus"});
+        bad(r, "level \"high\"");
+        let mut r = native_rows();
+        r["medium"] = json!({});
+        bad(r, "level \"medium\"");
+        let mut r = native_rows();
+        r.as_object_mut().unwrap().remove("xhigh");
+        bad(r, "complete map");
+        let e = native("bogus", Some(native_rows())).unwrap_err();
+        assert!(e.contains("effortDelivery \"bogus\""), "{e}");
+        let e = native("output_config", None).unwrap_err();
+        assert!(e.contains("needs effortKwargs"), "{e}");
+        let e = with(
+            "openrouter",
+            json!([{"id": "a", "effortDelivery": "output_config", "effortKwargs": native_rows()}]),
+        )
+        .unwrap_err();
+        assert!(e.contains("accepted only on"), "{e}");
     }
 }

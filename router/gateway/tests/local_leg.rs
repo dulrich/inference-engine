@@ -7,11 +7,13 @@ mod common;
 use bytes::Bytes;
 use common::{start, Spec, KEY};
 use futures_util::StreamExt;
-use inference_router::config::{Credential, EffortKwargs, Kind, MaxOutputTokens, Provider};
+use inference_router::config::{
+    Credential, EffortKwargs, Kind, MaxOutputTokens, NativeEffort, Provider,
+};
 use inference_router::local_leg::{
     apply_effort_kwargs, apply_max_tokens_clamp, derive_effort_level, keepalive,
-    merge_system_messages, transform_body, wrap_stream, LocalLegContext, KEEPALIVE_INTERVAL,
-    PING_FRAME,
+    merge_system_messages, transform_body, transform_body_with, wrap_stream, LocalLegContext,
+    KEEPALIVE_INTERVAL, PING_FRAME,
 };
 use inference_router::local_leg::{overflow_from_body, overflow_from_error, FrameGate};
 use inference_router::relay::{ByteStream, Route};
@@ -74,6 +76,7 @@ fn ctx(route: Route, streaming: bool) -> LocalLegContext {
             native_messages: true,
             credentialed: true,
             effort_kwargs: six_rows(),
+            native_effort: NativeEffort::new(),
             max_output_tokens: MaxOutputTokens::from([(M.into(), 32000)]),
         }),
         model: M.into(),
@@ -497,6 +500,156 @@ fn other_output_config_keys_survive_and_thinking_is_forwarded() {
 
 // Real time with a scaled-down interval (tokio `test-util` is a dev-dependency, but this test
 // keeps the real clock). 15 s itself is pinned by the harness case.
+// ---- effortDelivery: output_config (native fields) ---------------------------------------
+
+/// A synthesized native map whose words differ from the caller's (audit E1): a pass-through
+/// implementation delivers the caller's word and fails.
+fn native_ctx(route: Route) -> LocalLegContext {
+    let rows = typed(json!({ M: {
+        "low": {"reasoning_effort": "medium"},
+        "medium": {"reasoning_effort": "low"},
+        "high": {"reasoning_effort": "max"},
+        "xhigh": {"reasoning_effort": "high"},
+        "max": {"reasoning_effort": "xhigh"},
+        "disabled": {"enable_thinking": false}
+    }}));
+    let mut c = ctx(route, false);
+    let mut p = (*c.provider).clone();
+    p.effort_kwargs = rows;
+    p.native_effort = NativeEffort::from([M.to_string()]);
+    c.provider = Arc::new(p);
+    c
+}
+
+/// Messages and CountTokens upstream bodies, asserted identical apart from the clamp.
+fn native_pair(body: Value, forced: Option<&str>) -> (Value, Option<&'static str>) {
+    let kwargs = body.get("chat_template_kwargs").cloned();
+    let (m, d) = transform_body_with(body.clone(), &native_ctx(Route::Messages), forced);
+    let (mut c, dc) = transform_body_with(body, &native_ctx(Route::CountTokens), forced);
+    assert_eq!(d, dc);
+    c["max_tokens"] = m["max_tokens"].clone();
+    assert_eq!(m, c, "messages and count_tokens differ beyond the clamp");
+    assert_eq!(
+        m.get("chat_template_kwargs").cloned(),
+        kwargs,
+        "never injected: {m}"
+    );
+    (m, d)
+}
+
+fn adaptive(e: &str) -> Value {
+    json!({"model": M, "max_tokens": 64000, "thinking": {"type": "adaptive"}, "output_config": {"effort": e}})
+}
+
+fn enabled(e: &str) -> Value {
+    json!({"model": M, "thinking": {"type": "enabled", "budget_tokens": 31999}, "output_config": {"effort": e}})
+}
+
+#[test]
+fn native_mode_translates_derived_levels_through_the_row_on_the_adaptive_shape() {
+    for (caller, word) in [
+        ("medium", "low"),
+        ("max", "xhigh"),
+        ("low", "medium"),
+        ("high", "max"),
+    ] {
+        let (b, d) = native_pair(adaptive(caller), None);
+        assert_eq!(b["output_config"], json!({"effort": word}), "{caller}");
+        assert_eq!(b["thinking"], json!({"type": "adaptive"}));
+        assert_eq!(b["max_tokens"], json!(32000));
+        assert_eq!(d, None, "derived levels are not telemetry-delivered");
+    }
+}
+
+#[test]
+fn native_mode_keeps_the_31999_budget_on_the_enabled_shape() {
+    for (caller, word) in [("medium", "low"), ("max", "xhigh")] {
+        let (b, _) = native_pair(enabled(caller), None);
+        assert_eq!(b["output_config"], json!({"effort": word}));
+        assert_eq!(
+            b["thinking"],
+            json!({"type": "enabled", "budget_tokens": 31999})
+        );
+    }
+    // Budget-derived level (31999 -> high) is delivered explicitly; the budget survives.
+    let (b, _) = native_pair(
+        json!({"thinking": {"type": "enabled", "budget_tokens": 31999}}),
+        None,
+    );
+    assert_eq!(b["output_config"], json!({"effort": "max"}));
+    assert_eq!(b["thinking"]["budget_tokens"], json!(31999));
+}
+
+#[test]
+fn native_mode_label_level_wins_over_caller_fields_and_reports_delivery() {
+    let mut body = enabled("low");
+    body["chat_template_kwargs"] = json!({"enable_thinking": true});
+    let (b, d) = native_pair(body, Some("medium"));
+    assert_eq!(d, Some("medium"));
+    assert_eq!(b["output_config"], json!({"effort": "low"}));
+    assert_eq!(b["thinking"]["budget_tokens"], json!(31999));
+    // Caller kwargs are left as is (the native route ignores them); nothing is injected.
+    let mut body = adaptive("max");
+    body["chat_template_kwargs"] = json!({"x": 1});
+    let (m, _) = transform_body_with(body, &native_ctx(Route::Messages), Some("max"));
+    assert_eq!(m["chat_template_kwargs"], json!({"x": 1}));
+    assert_eq!(m["output_config"], json!({"effort": "xhigh"}));
+}
+
+#[test]
+fn native_mode_level_row_overrides_a_caller_thinking_disabled() {
+    let body =
+        json!({"thinking": {"type": "disabled"}, "output_config": {"effort": "high", "other": 1}});
+    let (b, d) = native_pair(body, Some("xhigh"));
+    assert_eq!(d, Some("xhigh"));
+    assert!(b.get("thinking").is_none(), "{b}");
+    assert_eq!(b["output_config"], json!({"effort": "high", "other": 1}));
+}
+
+#[test]
+fn native_mode_disabled_row_sets_thinking_disabled_and_drops_effort() {
+    let body = json!({"thinking": {"type": "Disabled", "budget_tokens": 31999}, "output_config": {"effort": "max"}});
+    let (b, _) = native_pair(body, None);
+    assert_eq!(b["thinking"], json!({"type": "disabled"}));
+    assert!(b.get("output_config").is_none(), "{b}");
+}
+
+#[test]
+fn native_mode_without_a_level_strips_caller_effort_and_an_underived_budget() {
+    let (b, _) = native_pair(
+        json!({"thinking": {"type": "adaptive"}, "output_config": {"effort": "maximum"}}),
+        None,
+    );
+    assert!(b.get("output_config").is_none(), "{b}");
+    assert_eq!(b["thinking"], json!({"type": "adaptive"}));
+    for t in [
+        json!({"type": "enabled", "budget_tokens": "9000"}),
+        json!({"type": "adaptive", "budget_tokens": 9000}),
+    ] {
+        let (b, _) = native_pair(json!({"thinking": t}), None);
+        assert!(b["thinking"].get("budget_tokens").is_none(), "{b}");
+        assert!(b.get("output_config").is_none(), "{b}");
+    }
+    let (b, _) = native_pair(json!({"messages": []}), None);
+    assert!(
+        b.get("thinking").is_none() && b.get("output_config").is_none(),
+        "{b}"
+    );
+}
+
+#[test]
+fn default_mode_still_merges_kwargs_on_both_routes() {
+    let (m, _) = transform_body_with(adaptive("medium"), &ctx(Route::Messages, false), None);
+    let (c, _) = transform_body_with(adaptive("medium"), &ctx(Route::CountTokens, false), None);
+    for b in [&m, &c] {
+        assert_eq!(
+            b["chat_template_kwargs"],
+            json!({"reasoning_effort": "low"})
+        );
+        assert!(b.get("output_config").is_none());
+    }
+}
+
 #[tokio::test]
 async fn keepalive_pings_after_silence_repeating_and_passes_bytes_through() {
     let tick = Duration::from_millis(100);

@@ -51,6 +51,14 @@ pub fn transform_body_with(
         return (body, None);
     }
     merge_system_messages(&mut body);
+    if ctx.provider.native_effort.contains(&ctx.model) {
+        let delivered =
+            apply_native_effort(&mut body, &ctx.provider.effort_kwargs, &ctx.model, forced);
+        if ctx.route == Route::Messages {
+            apply_max_tokens_clamp(&mut body, &ctx.provider.max_output_tokens, &ctx.model);
+        }
+        return (body, forced.and(delivered));
+    }
     let delivered = match forced {
         None => {
             apply_effort_kwargs(&mut body, &ctx.provider.effort_kwargs, &ctx.model);
@@ -446,6 +454,57 @@ pub fn apply_label_effort(
         .cloned()
         .unwrap_or_default();
     body["chat_template_kwargs"] = merge_kwargs(&caller, Some(&Value::Object(row.clone())));
+    Some(used)
+}
+
+/// `effortDelivery: "output_config"`: the level (`forced`, else derived) row is delivered as
+/// native Anthropic fields instead of `chat_template_kwargs`. `reasoning_effort: X` sets
+/// `output_config.effort: X` and drops a caller `thinking: disabled`; `enable_thinking: false`
+/// sets `thinking: {type: disabled}` and drops caller effort. `chat_template_kwargs` is never
+/// written. With no row the caller's effort is stripped and a `thinking.budget_tokens` the
+/// router did not derive a level from (non-numeric, or on a non-`enabled` type) is removed, so
+/// no caller field selects a level the catalog did not; a budget beside a delivered row passes
+/// through (the backend keeps it as a generation limit). Returns the row's level.
+pub fn apply_native_effort(
+    body: &mut Value,
+    effort_kwargs: &EffortKwargs,
+    model: &str,
+    forced: Option<&str>,
+) -> Option<&'static str> {
+    let level = match forced {
+        Some(l) => ["low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .find(|x| *x == l),
+        None => derive_effort_level(body),
+    };
+    let row = level.and_then(|l| {
+        let levels = effort_kwargs.get(model)?;
+        match levels.get(l) {
+            Some(r) => Some((l, r)),
+            None if matches!(l, "xhigh" | "max") => Some(("high", levels.get("high")?)),
+            None => None,
+        }
+    });
+    strip_output_config_effort(body);
+    let Some((used, row)) = row else {
+        if let Some(Value::Object(t)) = body.get_mut("thinking") {
+            t.remove("budget_tokens");
+        }
+        return None;
+    };
+    if let Some(word) = row.get("reasoning_effort").and_then(Value::as_str) {
+        if norm(body.get("thinking").and_then(|t| t.get("type"))).as_deref() == Some("disabled") {
+            body.as_object_mut()?.remove("thinking");
+        }
+        match body.get_mut("output_config") {
+            Some(Value::Object(oc)) => {
+                oc.insert("effort".into(), Value::from(word));
+            }
+            _ => body["output_config"] = json!({"effort": word}),
+        }
+    } else if row.get("enable_thinking") == Some(&Value::Bool(false)) {
+        body["thinking"] = json!({"type": "disabled"});
+    }
     Some(used)
 }
 

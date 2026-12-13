@@ -9,7 +9,7 @@
 //! - a cap refusal is HTTP 503 with `error.code == "peer_cap"` ([`CAP_CODE`]), the only
 //!   response that sends a request on to the next peer.
 
-use crate::config::{Credential, EffortKwargs, Env, Kind, MaxOutputTokens, Provider};
+use crate::config::{Credential, EffortKwargs, Env, Kind, MaxOutputTokens, NativeEffort, Provider};
 use crate::env::trimmed as read_str;
 use crate::utility::UtilityKind;
 use serde::Deserialize;
@@ -271,6 +271,7 @@ impl Peers {
                     native_messages: false,
                     credentialed: true,
                     effort_kwargs: EffortKwargs::new(),
+                    native_effort: NativeEffort::new(),
                     max_output_tokens: MaxOutputTokens::new(),
                 })
             })

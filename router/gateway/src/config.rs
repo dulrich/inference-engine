@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub use crate::env::Env;
@@ -65,6 +65,9 @@ enum LocalLeg {
 
 /// model → effort level → kwargs merged into `chat_template_kwargs`.
 pub type EffortKwargs = HashMap<String, HashMap<String, Map<String, Value>>>;
+/// Models whose `effortDelivery` is `output_config`: their effort row is delivered as native
+/// Anthropic `output_config.effort` / `thinking: disabled`, never as `chat_template_kwargs`.
+pub type NativeEffort = HashSet<String>;
 /// model → positive output-token cap.
 pub type MaxOutputTokens = HashMap<String, u64>;
 
@@ -85,6 +88,8 @@ pub struct Provider {
     /// whether or not it resolves at runtime. The catalog refuses an empty model list here.
     pub credentialed: bool,
     pub effort_kwargs: EffortKwargs,
+    /// `effortDelivery: "output_config"` models (catalog-filled, like `effort_kwargs`).
+    pub native_effort: NativeEffort,
     pub max_output_tokens: MaxOutputTokens,
 }
 
@@ -232,6 +237,7 @@ fn parse_provider(item: &Value, env: Env) -> Result<Provider, String> {
         native_messages: f.local_leg == Some(LocalLeg::NativeMessages),
         credentialed,
         effort_kwargs: EffortKwargs::new(),
+        native_effort: NativeEffort::new(),
         max_output_tokens: MaxOutputTokens::new(),
     })
 }

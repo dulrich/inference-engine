@@ -12,9 +12,9 @@ Two serving nodes: the primary GPU node runs every service above; a small CUDA n
 
 A GPU TTS service (Higgs TTS 3 4B + MOSS-VoiceGenerator, ROCm) is parked as a spike since 2026-12-06 and is not served; port 4814 stays reserved.
 
-The bake-off harness, queue control plane, and research dashboard (:4816) live in eval-harness `inference_research/` (`eval-harness/inference_research/harness`); the Open WebUI model-row sync lives in `scripts/`.
+The bake-off harness, queue control plane, and research dashboard (:4816) live in eval-harness `inference_research/` (`eval-harness/inference_research/harness`).
 
-Consumers: **crucible-datapad** (local chat), **news-ingestion** (embeddings + GLiNER2 extraction), **seven-afterlives** (local chat, conformance-validated optional backend), **obsidian-crucible**'s vault (embed, rerank), Claude Code via the router, and Open WebUI (parked). The alias contract is append-only; the consumer registry lives in `llama/config.yaml`'s header.
+Consumers: **crucible-datapad** (local chat), **news-ingestion** (embeddings + GLiNER2 extraction), **seven-afterlives** (local chat, conformance-validated optional backend), **obsidian-crucible**'s vault (embed, rerank), Claude Code via the router. The alias contract is append-only; the consumer registry lives in `llama/config.yaml`'s header.
 
 Service blocks live in the fleet compose; ports are registered in the fleet's service registry (4810 decade).
 

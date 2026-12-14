@@ -68,7 +68,7 @@ Bind-mounted **read-only** at `/app/config.yaml`; the Dockerfile does not `COPY`
 it (adding a model, changing a `ttl`) needs no image rebuild — only a container restart. See the
 file itself for the full annotated shape; the essentials:
 
-The served aliases, their matrix sets and each `ttl:` are the entries of `config.yaml` itself (`aliases:`, `ttl:`); which ids the Claude Code picker and Open WebUI offer is `router/catalog/serving-policy.json` `picker`. This file keeps no copy of either.
+The served aliases, their matrix sets and each `ttl:` are the entries of `config.yaml` itself (`aliases:`, `ttl:`); which ids the Claude Code picker offers is `router/catalog/serving-policy.json` `picker`. This file keeps no copy of either.
 
 Retired 2026-12-05 (plan `model-store-cleanup`, user-directed; tombstoned in the `config.yaml` header, names reserved forever, weights deleted): `gemma-4-26b-a4b`, `qwen38-27b-iq3xxs`, `qwen38-27b-q3kxl`, `ling-3-tiny-ud-q6-xl`, `ling-3-tiny-q8`. They are no longer served.
 

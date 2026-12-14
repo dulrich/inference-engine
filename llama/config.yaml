@@ -23,7 +23,7 @@
 #
 # ── Consumer registry — who stores which alias, and where ──────────────────────────────────────
 #
-# Rows are alias-first. Which ids reach the Claude Code picker or Open WebUI is `router/catalog/serving-policy.json`
+# Rows are alias-first. Which ids reach the Claude Code picker is `router/catalog/serving-policy.json`
 # `picker`, not restated here. Every TOMBSTONE row is an explicit, user-directed removal from serving, never
 # a silent repoint: requests for the name fail, the name stays reserved forever and is never reused
 # for different backing weights (append-only contract), and the weights stay in the model store
@@ -173,30 +173,6 @@
 #                     for the 4 GB card) where this file's runs the shared utility flags. They are
 #                     treated as interchangeable across nodes only after the utility agreement
 #                     check (plan host-c-serving-tier WP-4).
-#   (router ids)      Open WebUI          per-model settings (capability toggles, description)
-#                                         in Open WebUI's own config DB, keyed by the ROUTER id
-#                                         `claude-local/<catalog id>` (plan open-webui-to-host-c
-#                                         WP-2; rows under the earlier raw model keys are
-#                                         deactivated by the sync, never deleted). The
-#                                         capability-sync script reads the offered ids from Open
-#                                         WebUI's own listing and joins each to the one node
-#                                         catalog declaring it, then by `modelKey` to that node's
-#                                         `metadata` here or in llama/nodes/du-host-c.config.yaml
-#                                         — so a model-KEY rename must move the catalog's
-#                                         `modelKey` in the same edit (as above), and a catalog
-#                                         id rename orphans that row until the next sync.
-#                                         Capability field contract: docs/model-capabilities.md;
-#                                         sync spec: scripts/openwebui_sync/README.md.
-#                                         The sync also OWNS `is_active` for every offered id
-#                                         (active per `router/catalog/serving-policy.json` `picker`; utility ids from the node utility
-#                                         files are held INACTIVE, never deleted) and DERIVED effort
-#                                         rows with the stored id `claude-local/<id>--effort-<none|
-#                                         low|medium|xhigh>` (`base_model_id` = the router id,
-#                                         `params.reasoning_effort` = the level, from
-#                                         `effortKwargs` + none). That id family is a stored
-#                                         identifier, append-only from the first row landed; the
-#                                         `<model key>--effort-*` ids (incl. `Qwen3.8-27B-UD-IQ3_S
-#                                         --effort-*`) stay reserved with no backing model.
 #
 # The onnx tier next door keeps its own registry with the same rules and the same header:
 # `onnx/models.yaml` (aliases `gliner2-base`, `gliner2-pii`).

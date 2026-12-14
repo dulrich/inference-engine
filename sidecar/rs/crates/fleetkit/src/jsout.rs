@@ -113,9 +113,6 @@ fn push_str_json(s: &str, out: &mut String) {
     out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()));
 }
 
-/// 2^53: integers of larger magnitude go through f64 as in `JSON.stringify`.
-const SAFE_LIMIT: u64 = 1 << 53;
-
 fn write_json(value: &serde_json::Value, out: &mut String) {
     use serde_json::Value;
     match value {
@@ -124,7 +121,7 @@ fn write_json(value: &serde_json::Value, out: &mut String) {
         Value::Number(n) => {
             // Integers beyond 2^53 print as JS prints the nearest double (Decision 3).
             let wide = |s: String, mag: u64, f: f64| {
-                if mag > SAFE_LIMIT {
+                if mag > crate::shared::MAX_SAFE_INTEGER {
                     number_to_string(f).unwrap_or(s)
                 } else {
                     s
@@ -256,6 +253,21 @@ mod tests {
             (json!(i64::MAX), "9223372036854776000"),
             (json!(u64::MAX), "18446744073709552000"),
             (json!(-9_007_199_254_740_993_i64), "-9007199254740992"),
+        ] {
+            assert_eq!(stringify(&v), want);
+        }
+    }
+
+    /// The 2^53 boundary: 2^53-1 and below print exactly, 2^53 and 2^53+2 as the double.
+    #[test]
+    fn safe_integer_boundary() {
+        for (v, want) in [
+            (json!(9_007_199_254_740_991_u64), "9007199254740991"),
+            (json!(9_007_199_254_740_992_u64), "9007199254740992"),
+            (json!(9_007_199_254_740_994_u64), "9007199254740994"),
+            (json!(-9_007_199_254_740_991_i64), "-9007199254740991"),
+            (json!(-9_007_199_254_740_992_i64), "-9007199254740992"),
+            (json!(-9_007_199_254_740_994_i64), "-9007199254740994"),
         ] {
             assert_eq!(stringify(&v), want);
         }

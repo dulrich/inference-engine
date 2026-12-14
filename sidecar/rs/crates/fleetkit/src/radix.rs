@@ -20,11 +20,8 @@ pub fn parse_radix(digits: &str, radix: u32) -> Option<u64> {
     if !(2..=36).contains(&radix) || digits.is_empty() {
         return None;
     }
-    let vals = digits
-        .bytes()
-        .map(|b| digit(b, radix))
-        .collect::<Option<Vec<u32>>>()?;
-    vals.into_iter().try_fold(0u64, |acc, d| {
+    digits.bytes().try_fold(0u64, |acc, b| {
+        let d = digit(b, radix)?;
         acc.checked_mul(u64::from(radix))?.checked_add(u64::from(d))
     })
 }
@@ -48,5 +45,8 @@ mod tests {
     fn overflow_is_none() {
         assert_eq!(parse_radix("ffffffffffffffff", 16), Some(u64::MAX));
         assert_eq!(parse_radix("10000000000000000", 16), None);
+        // An overflow before an invalid digit, and an invalid digit after an overflowing prefix.
+        assert_eq!(parse_radix("10000000000000000g", 16), None);
+        assert_eq!(parse_radix("ffffffffffffffffffg", 16), None);
     }
 }

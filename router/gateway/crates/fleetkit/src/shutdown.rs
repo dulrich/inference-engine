@@ -1,17 +1,45 @@
 //! Fleet shutdown contract: SIGTERM or SIGINT starts a graceful drain, and a
 //! std-thread watchdog bounds process exit to the drain deadline.
 //!
-//! ```ignore
+//! In a service, `server` is an axum `Serve` (any `IntoFuture` works):
+//!
+//! ```text
 //! let shutdown = fleetkit::shutdown::install(fleetkit::shutdown::DEFAULT_DRAIN);
 //! let server = axum::serve(listener, app).with_graceful_shutdown(shutdown.triggered());
 //! shutdown.drain(server).await;
 //! ```
 //!
+//! The same shape, run here with a local `IntoFuture` standing for the server and no
+//! signal handlers or watchdog:
+//!
+//! ```
+//! use std::future::{ready, IntoFuture, Ready};
+//! use fleetkit::shutdown::Shutdown;
+//!
+//! struct Server;
+//! impl IntoFuture for Server {
+//!     type Output = u8;
+//!     type IntoFuture = Ready<u8>;
+//!     fn into_future(self) -> Ready<u8> {
+//!         ready(7)
+//!     }
+//! }
+//!
+//! # let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+//! # rt.block_on(async {
+//! let shutdown = Shutdown::without_watchdog();
+//! let server = Server; // axum::serve(..).with_graceful_shutdown(shutdown.triggered())
+//! assert_eq!(shutdown.drain(server).await, Some(7));
+//! # });
+//! ```
+//!
 //! The watchdog is armed only on trigger (never at install). It runs on a plain
 //! std thread, so it fires even when the tokio runtime is blocked or being
 //! dropped, and calls `std::process::exit(0)` once the deadline elapses.
+//!
+//! Unix only: a non-unix build fails to compile (the fleet is Linux-only).
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,7 +65,7 @@ pub struct Shutdown {
 impl Shutdown {
     /// A handle whose trigger arms a hard-exit watchdog at `deadline`.
     /// Installs no signal handlers; see [`install`].
-    pub fn new(deadline: Duration) -> Self {
+    fn new(deadline: Duration) -> Self {
         Self::build(Some(deadline))
     }
 
@@ -55,11 +83,6 @@ impl Shutdown {
                 armed: AtomicBool::new(false),
             }),
         }
-    }
-
-    /// The drain deadline, if this handle has a watchdog.
-    pub fn deadline(&self) -> Option<Duration> {
-        self.inner.deadline
     }
 
     /// Start shutdown (idempotent). The first call arms the watchdog.
@@ -106,7 +129,7 @@ impl Shutdown {
     /// Await `server`; after a trigger, give it at most the drain deadline.
     /// Returns `Some(output)` if it completed, `None` if the deadline elapsed
     /// (the watchdog then exits the process). Logs which to stderr.
-    pub async fn drain<F: Future>(&self, server: F) -> Option<F::Output> {
+    pub async fn drain<F: IntoFuture>(&self, server: F) -> Option<F::Output> {
         let deadline = self.inner.deadline.unwrap_or(DEFAULT_DRAIN);
         let expired = {
             let triggered = self.triggered();
@@ -116,7 +139,7 @@ impl Shutdown {
             }
         };
         tokio::select! {
-            out = server => {
+            out = server.into_future() => {
                 if self.is_triggered() {
                     eprintln!("shutdown: drain complete");
                 }
@@ -146,13 +169,11 @@ pub fn install(deadline: Duration) -> Shutdown {
     handle
 }
 
-#[cfg(unix)]
 struct Signals {
     term: Option<tokio::signal::unix::Signal>,
     int: Option<tokio::signal::unix::Signal>,
 }
 
-#[cfg(unix)]
 fn register_signals() -> Signals {
     use tokio::signal::unix::{signal, SignalKind};
     let term = signal(SignalKind::terminate())
@@ -167,7 +188,6 @@ fn register_signals() -> Signals {
     Signals { term, int }
 }
 
-#[cfg(unix)]
 impl Signals {
     async fn recv(mut self) {
         async fn one(s: &mut Option<tokio::signal::unix::Signal>) {
@@ -181,24 +201,6 @@ impl Signals {
         tokio::select! {
             () = one(&mut self.term) => {}
             () = one(&mut self.int) => {}
-        }
-    }
-}
-
-#[cfg(not(unix))]
-struct Signals;
-
-#[cfg(not(unix))]
-fn register_signals() -> Signals {
-    Signals
-}
-
-#[cfg(not(unix))]
-impl Signals {
-    async fn recv(self) {
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            eprintln!("shutdown: SIGINT handler unavailable: {e}");
-            std::future::pending::<()>().await;
         }
     }
 }
@@ -227,5 +229,20 @@ mod tests {
         assert_eq!(s.drain(async { 7 }).await, Some(7));
         let hung = s.drain(std::future::pending::<()>()).await;
         assert_eq!(hung, None);
+    }
+
+    /// A non-`Future` `IntoFuture` (what `axum::serve` returns) is accepted.
+    #[tokio::test(start_paused = true)]
+    async fn drain_accepts_into_future() {
+        struct Server;
+        impl IntoFuture for Server {
+            type Output = u8;
+            type IntoFuture = std::future::Ready<u8>;
+            fn into_future(self) -> Self::IntoFuture {
+                std::future::ready(9)
+            }
+        }
+        let s = Shutdown::without_watchdog();
+        assert_eq!(s.drain(Server).await, Some(9));
     }
 }

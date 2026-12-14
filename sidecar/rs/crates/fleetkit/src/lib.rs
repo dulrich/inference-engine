@@ -12,5 +12,7 @@ pub mod jsout;
 pub mod query;
 #[cfg(feature = "radix")]
 pub mod radix;
+#[cfg(any(feature = "js", feature = "jsout", feature = "query"))]
+mod shared;
 #[cfg(feature = "shutdown")]
 pub mod shutdown;

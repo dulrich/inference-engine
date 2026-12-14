@@ -28,23 +28,9 @@ pub fn trim(s: &str) -> &str {
 }
 
 /// Percent-decoding (`decodeURIComponent`): None on invalid UTF-8 or a malformed escape.
-/// Both escape bytes must be hex digits, so `%+1` and `%-1` fail as in JS (X1).
+/// Both escape bytes must be hex digits, so `%+1` and `%-1` fail as in JS (X1); `+` is kept.
 pub fn percent_decode(value: &str) -> Option<String> {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hi = digit(*bytes.get(i + 1)?, 16)?;
-            let lo = digit(*bytes.get(i + 2)?, 16)?;
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
+    crate::shared::percent_decode(value, false)
 }
 
 /// `Date.parse` for RFC 3339 timestamps and bare `YYYY-MM-DD` dates (UTC midnight).
@@ -72,10 +58,12 @@ pub fn iso(ms: i64) -> String {
 }
 
 /// `Number.MAX_SAFE_INTEGER` (2^53 - 1).
-pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+pub const MAX_SAFE_INTEGER: i64 = crate::shared::MAX_SAFE_INTEGER as i64;
 
-/// A JSON number as `JSON.stringify` prints it: integral values without a fraction,
-/// non-finite values as `null`.
+/// The `serde_json::Value` for `v`: an integer (`Number::from(i64)`) when `v` is integral and
+/// within `±MAX_SAFE_INTEGER` (so `-0.0` becomes `0`), otherwise the f64 number, and `null`
+/// for NaN and infinities. The JS print form comes from `jsout::stringify`, which needs no
+/// pre-normalisation.
 #[cfg(feature = "json")]
 pub fn json_number(v: f64) -> serde_json::Value {
     if v.fract() == 0.0 && v.abs() <= MAX_SAFE_INTEGER as f64 {
@@ -187,6 +175,36 @@ mod tests {
             json_number(9_007_199_254_740_991.0),
             json!(9_007_199_254_740_991_i64)
         );
+    }
+
+    /// Boundary pins: integers up to 2^53-1 (either sign) become i64, beyond stay f64.
+    #[cfg(feature = "json")]
+    #[test]
+    fn json_number_boundary() {
+        use serde_json::json;
+        assert_eq!(MAX_SAFE_INTEGER, (1 << 53) - 1);
+        assert_eq!(
+            json_number(-9_007_199_254_740_991.0),
+            json!(-9_007_199_254_740_991_i64)
+        );
+        assert_eq!(
+            json_number(-9_007_199_254_740_992.0),
+            json!(-9_007_199_254_740_992.0)
+        );
+        assert_eq!(
+            json_number(9_007_199_254_740_994.0),
+            json!(9_007_199_254_740_994.0)
+        );
+        assert!(json_number(9_007_199_254_740_992.0).as_i64().is_none());
+    }
+
+    /// `%` escapes: malformed, truncated and non-UTF-8 reject; `+` is left alone.
+    #[test]
+    fn percent_decode_rules() {
+        assert_eq!(percent_decode("a+b%20c").as_deref(), Some("a+b c"));
+        assert_eq!(percent_decode("%"), None);
+        assert_eq!(percent_decode("%4"), None);
+        assert_eq!(percent_decode("%ff"), None);
     }
 
     #[test]

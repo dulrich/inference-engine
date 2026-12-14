@@ -48,7 +48,7 @@ mod tests {
         assert_eq!(stable_cmp("file2", "file10"), Greater);
     }
 
-    /// Agrees with token_burn's `locale_compare` vectors (`js.rs:234-238`) on ASCII.
+    /// Path-like ASCII keys order case-insensitively first, punctuation before letters (`_` before `-`), lowercase before uppercase on a tie.
     #[test]
     fn stable_matches_the_retired_shim() {
         assert_eq!(stable_cmp("/a/B", "/a/c"), Less);

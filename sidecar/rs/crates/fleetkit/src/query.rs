@@ -18,53 +18,13 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-fn hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// Decodes `%XX` escapes once (both bytes must be hex digits); `plus` maps `+` to a space.
 fn decode(s: &str, plus: bool) -> Result<String, DecodeError> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' => {
-                let hi = bytes.get(i + 1).copied().and_then(hex).ok_or(DecodeError)?;
-                let lo = bytes.get(i + 2).copied().and_then(hex).ok_or(DecodeError)?;
-                out.push(hi * 16 + lo);
-                i += 3;
-            }
-            b'+' if plus => {
-                out.push(b' ');
-                i += 1;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).map_err(|_| DecodeError)
+    crate::shared::percent_decode(s, plus).ok_or(DecodeError)
 }
 
-/// Decoded query pairs in order; duplicates are kept, [`Query::get`] returns the first.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Query(pub Vec<(String, String)>);
-
-impl Query {
-    /// The first value for `key` (first wins for a duplicate key).
-    pub fn get(&self, key: &str) -> Option<&str> {
-        get(&self.0, key)
-    }
-}
-
-/// The first value for `key` in decoded `pairs`.
+/// The first value for `key` in the pairs [`parse_query`] returns (first wins for a
+/// duplicate key).
 pub fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
     pairs
         .iter()
@@ -74,7 +34,8 @@ pub fn get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 /// Parses a raw query string (no leading `?`): split on `&`, then on the first `=`, `+` →
 /// space, each key and value percent-decoded once. Empty parts are skipped; a key without
-/// `=` has the empty value. Any malformed escape → `Err`.
+/// `=` has the empty value. Pairs keep their order and duplicates are kept; [`get`] returns
+/// the first. Any malformed escape → `Err`.
 pub fn parse_query(raw: &str) -> Result<Vec<(String, String)>, DecodeError> {
     raw.split('&')
         .filter(|p| !p.is_empty())
@@ -109,11 +70,12 @@ mod tests {
 
     #[test]
     fn query_rule() {
-        let q = Query(parse_query("a=1+2&b=%2525&a=3&flag").unwrap());
-        assert_eq!(q.get("a"), Some("1 2"));
-        assert_eq!(q.get("b"), Some("%25"));
-        assert_eq!(q.get("flag"), Some(""));
-        assert_eq!(q.get("x"), None);
+        let pairs = parse_query("a=1+2&b=%2525&a=3&flag").unwrap();
+        assert_eq!(pairs.len(), 4);
+        assert_eq!(get(&pairs, "a"), Some("1 2"));
+        assert_eq!(get(&pairs, "b"), Some("%25"));
+        assert_eq!(get(&pairs, "flag"), Some(""));
+        assert_eq!(get(&pairs, "x"), None);
         assert_eq!(parse_query("a%20b=c").unwrap()[0].0, "a b");
         for bad in ["a=%zz", "a=%+1", "%1=x", "a=%ff"] {
             assert_eq!(parse_query(bad), Err(DecodeError), "{bad}");

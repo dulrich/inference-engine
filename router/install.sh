@@ -46,7 +46,10 @@ usage: install.sh [--env-file <path>] [--home <dir>] [--rust-bin <path>] [--roll
       WireGuard router); --preflight prints the node name and each peer name (never a key);
       the catalog, utility declaration and serving policy are the files named by
       INFERENCE_ROUTER_CATALOG_FILE, INFERENCE_ROUTER_UTILITY_FILE and INFERENCE_ROUTER_POLICY_FILE
-      (else catalog/catalog.json, catalog/utility.json, catalog/serving-policy.json);
+      (else catalog/catalog.json, catalog/utility.json, catalog/serving-policy.json); the
+      optional codex model file is INFERENCE_ROUTER_CODEX_MODELS_FILE (refused when named but
+      missing or unreadable), else catalog/codex-models.json when present, else none (the
+      unit's GATEWAY_CODEX_MODELS_PATH is then empty: codex effort sets unknown);
    3. staged check (forward installs only): before the generation directory exists, the new
       binary runs --check-config on the staged config, catalog, utility and policy under an empty
       environment (env -i; the env file is never read); a failure changes nothing (no
@@ -167,6 +170,24 @@ CATALOG="$(node_file INFERENCE_ROUTER_CATALOG_FILE "$SCRIPT_DIR/catalog/catalog.
 UTILITY="$(node_file INFERENCE_ROUTER_UTILITY_FILE "$SCRIPT_DIR/catalog/utility.json")"
 # The serving policy (one fleet-wide file by default); only a policy-aware generation reads it.
 POLICY="$(node_file INFERENCE_ROUTER_POLICY_FILE "$SCRIPT_DIR/catalog/serving-policy.json")"
+# The optional codex model file (GATEWAY_CODEX_MODELS_PATH; plan native-effort-levels): an
+# explicitly named INFERENCE_ROUTER_CODEX_MODELS_FILE must exist and be readable; unset (or
+# empty) = catalog/codex-models.json when present, else empty (codex effort sets unknown). Never
+# a `selection` line: the generation-selection parser knows only catalog/utility/policy.
+codex_models_file() {
+  local rel path
+  rel="$(env_value INFERENCE_ROUTER_CODEX_MODELS_FILE)"
+  case "$rel" in
+    '') path="$SCRIPT_DIR/catalog/codex-models.json"
+        [ -f "$path" ] || { printf '\n'; return 0; } ;;
+    /*) path="$rel" ;;
+    *) path="$SCRIPT_DIR/${rel#router/}" ;;
+  esac
+  case "$path" in *[!A-Za-z0-9._/@:+,=%-]*) die "INFERENCE_ROUTER_CODEX_MODELS_FILE path has unsupported characters: $path" ;; esac
+  { [ -f "$path" ] && [ -r "$path" ]; } || die "INFERENCE_ROUTER_CODEX_MODELS_FILE file not found or unreadable: $path"
+  printf '%s\n' "$path"
+}
+CODEX_MODELS="$(codex_models_file)"
 
 SRC_CONFIG_REL="$(env_value INFERENCE_ROUTER_CONFIG_FILE)"
 if [ -n "$SRC_CONFIG_REL" ]; then
@@ -334,12 +355,12 @@ if [ "$ROLLBACK" -eq 1 ]; then
 else
   if ! env -i PATH=/usr/bin:/bin "$tmp_gen/inference-router" --check-config \
       --config "$tmp_gen/gateway.config.json" --catalog "$CATALOG" --utility "$UTILITY" \
-      --policy "$POLICY" \
+      --policy "$POLICY" --codex-models "$CODEX_MODELS" \
       >/dev/null 2> "$tmp_gen/check.err"; then
     die "staged check failed: $(tail -n 1 -- "$tmp_gen/check.err")"
   fi
   rm -f -- "$tmp_gen/check.err"
-  printf 'check   --check-config passed (config, catalog, utility, policy)\n'
+  printf 'check   --check-config passed (config, catalog, utility, policy, codex-models)\n'
 fi
 
 mv -T -- "$tmp_gen" "$GEN_DIR"
@@ -348,6 +369,7 @@ printf 'gen     %s (activation %s)\n' "$GEN_DIR" "$ACTIVATION"
 printf 'source  %s\n' "$SRC_CONFIG"
 printf 'catalog %s\n' "$CATALOG"
 printf 'utility %s\n' "$UTILITY"
+printf 'codex-models %s\n' "${CODEX_MODELS:-none (codex effort sets unknown)}"
 printf 'policy  %s\n' "${GEN_POLICY:-none (the generation predates the serving policy)}"
 printf 'listen  %s\n' "$LISTEN"
 mkdir -p -- "$INSTALL_HOME/.local/state/inference-router/logs"
@@ -367,6 +389,7 @@ gen_put_unit "$UNIT_DIR" "inference-router@.service" "$(sed \
   -e "s|@LIB_DIR@|$LIB_DIR|g" \
   -e "s|@CATALOG@|$CATALOG|g" \
   -e "s|@UTILITY@|$UTILITY|g" \
+  -e "s|@CODEX_MODELS@|$CODEX_MODELS|g" \
   -e "s|@POLICY@|$GEN_POLICY|g" \
   -e "s|@SOCKETS@|$SOCKETS|g" \
   -- "$TEMPLATE")"

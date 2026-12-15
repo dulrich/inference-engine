@@ -236,6 +236,7 @@ async fn no_utility_file_behaves_as_before() {
             catalog: dir.join("catalog.json"),
             utility: Some(dir.join("utility.json")),
             policy: None,
+            codex_models: None,
         },
     )
     .err()

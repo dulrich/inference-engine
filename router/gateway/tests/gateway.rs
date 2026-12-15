@@ -388,7 +388,8 @@ async fn auth_models_health_and_body_limit() {
     assert_eq!(v["object"], "list");
     assert_eq!(
         v["data"][0],
-        json!({"id": "claude-local/qwen", "object": "model", "created": 0, "owned_by": "claude-local"})
+        json!({"id": "claude-local/qwen", "object": "model", "created": 0, "owned_by": "claude-local",
+            "efforts": {"levels": ["low"], "thinkingOff": false}})
     );
     let r = c
         .get(format!("{gw}/v1/models"))

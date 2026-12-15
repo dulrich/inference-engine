@@ -230,7 +230,8 @@ async fn merged_list_names_nodes_keeps_limits_and_never_advertises_transitively(
     );
     assert_eq!(
         entry(&list, "claude-local/qwen"),
-        &json!({"id": "claude-local/qwen", "object": "model", "created": 0, "owned_by": "claude-local", "node": "tower"})
+        &json!({"id": "claude-local/qwen", "object": "model", "created": 0, "owned_by": "claude-local", "node": "tower",
+                "efforts": {"levels": [], "thinkingOff": false}})
     );
     // An alias both nodes serve: one entry, routed locally, every node's own limit visible.
     assert_eq!(
@@ -603,6 +604,7 @@ async fn failover_node(sa: &Stub, urls: &[String], timing: Timing, connect_ms: &
         id: "claude-local/x".into(),
         kind: None,
         max_input_tokens: None,
+        efforts: None,
     }];
     for i in 0..urls.len() {
         a.state.peers.record(i, Some(x.clone()));

@@ -34,7 +34,13 @@ fn ctx_files() -> (PathBuf, PathBuf, PathBuf) {
 
 fn check_fixture(policy: &Path) -> Result<(), String> {
     let (cfg, cat, util) = ctx_files();
-    app::check_config(&cfg.to_string_lossy(), &cat, Some(&util), Some(policy))
+    app::check_config(
+        &cfg.to_string_lossy(),
+        &cat,
+        Some(&util),
+        Some(policy),
+        None,
+    )
 }
 
 fn json_files(dir: &Path) -> Vec<PathBuf> {
@@ -79,6 +85,7 @@ fn ctx_catalog() -> (config::Settings, catalog::Catalog) {
             catalog: cat,
             utility: Some(util),
             policy: None,
+            codex_models: None,
         },
     )
     .unwrap();
@@ -180,6 +187,7 @@ fn triple(policy_text: &str) -> Triple {
             catalog: dir.join("catalog.json"),
             utility: Some(util),
             policy: Some(dir.join("serving-policy.json")),
+            codex_models: None,
         },
     )
     .unwrap();
@@ -296,6 +304,7 @@ fn a_selected_but_missing_or_invalid_policy_is_fatal_at_startup() {
             catalog: cat.clone(),
             utility: Some(util.clone()),
             policy: Some(dir.join("absent.json")),
+            codex_models: None,
         },
     )
     .err()
@@ -308,6 +317,7 @@ fn a_selected_but_missing_or_invalid_policy_is_fatal_at_startup() {
             catalog: cat,
             utility: Some(util),
             policy: Some(fixtures().join("invalid/foreign-principal.json")),
+            codex_models: None,
         },
     )
     .err()
@@ -368,6 +378,7 @@ async fn health_reports_the_policy_only_when_one_is_selected() {
             catalog: cat,
             utility: Some(util),
             policy: None,
+            codex_models: None,
         },
     )
     .unwrap();

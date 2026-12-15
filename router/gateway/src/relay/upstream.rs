@@ -341,17 +341,21 @@ pub(crate) struct Prepared {
 }
 
 /// The level a leg delivers for a label's requested `level`: an Anthropic-protocol leg passes
-/// `output_config.effort` through, except the codex sidecar folds `xhigh`/`max` to `high`; a
-/// peer or a chained router reports nothing (the remote router translates).
-fn delivered_on(c: &Candidate, level: &str) -> Option<String> {
+/// `output_config.effort` through, except a codex (loopback sidecar) leg reports the level
+/// clamped against the model's listed set in the codex model file (highest listed at or below,
+/// else the lowest listed), or nothing when that set is unknown; a peer or a chained router
+/// reports nothing (the remote router translates).
+fn delivered_on(
+    c: &Candidate,
+    level: &str,
+    codex: &crate::codex_models::CodexModels,
+) -> Option<String> {
     match (c.leg, c.provider.credential) {
         (Leg::Peer, _) | (_, Credential::UpstreamGateway) => None,
         (Leg::Anthropic, Credential::ProviderKey)
-            if c.provider.baseurl.as_deref().is_some_and(loopback_baseurl)
-                && crate::effort::Effort::parse_requestable(level)
-                    .is_some_and(crate::effort::Effort::falls_back_to_high) =>
+            if c.provider.baseurl.as_deref().is_some_and(loopback_baseurl) =>
         {
-            Some("high".into())
+            codex.clamp(&c.provider.name, &c.model, level)
         }
         (Leg::Anthropic, _) => Some(level.to_string()),
         _ => None,
@@ -401,7 +405,7 @@ pub(crate) fn prepare(
                 o.remove("thinking");
             }
         }
-        delivered = delivered_on(c, level);
+        delivered = delivered_on(c, level, &st.catalog.snapshot().codex);
     }
     Ok(Prepared {
         delivered,
@@ -493,5 +497,46 @@ mod tests {
         ] {
             assert!(!loopback_baseurl(u), "{u}");
         }
+    }
+}
+
+#[cfg(test)]
+mod delivered_tests {
+    use super::delivered_on;
+    use crate::routing::{Candidate, Leg};
+    use serde_json::json;
+
+    fn candidate(name: &str, base: &str, model: &str) -> Candidate {
+        let cfg = json!({"providers": [{"name": name, "type": "anthropic", "apikey": "k", "baseurl": base}]});
+        let env = |k: &str| (k == "AUTH_STATIC_API_KEYS").then(|| "gk".to_string());
+        let s = crate::config::from_json(&cfg, &env).unwrap();
+        Candidate {
+            provider: s.providers[0].clone(),
+            model: model.into(),
+            leg: Leg::Anthropic,
+        }
+    }
+
+    #[test]
+    fn codex_leg_clamps_against_the_file_or_reports_nothing() {
+        let file = crate::codex_models::check(
+            json!({"schema": "codex-models-v1", "personas": {"codex-a": {"models": {
+                "m": {"displayName": "M", "default": "medium", "efforts": ["medium", "high"]}}}}})
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let none = crate::codex_models::CodexModels::default();
+        let c = candidate("codex-a", "http://127.0.0.1:4877/codex-a", "m");
+        assert_eq!(delivered_on(&c, "max", &file).as_deref(), Some("high"));
+        assert_eq!(delivered_on(&c, "low", &file).as_deref(), Some("medium"));
+        assert_eq!(delivered_on(&c, "medium", &file).as_deref(), Some("medium"));
+        // Unknown set (no file, or an id the file does not list): nothing, never a guess.
+        assert_eq!(delivered_on(&c, "xhigh", &none), None);
+        let other = candidate("codex-a", "http://127.0.0.1:4877/codex-a", "old");
+        assert_eq!(delivered_on(&other, "low", &file), None);
+        // A hosted Anthropic-protocol leg passes the level through unchanged.
+        let hosted = candidate("or-anthropic", "https://openrouter.ai/api", "x");
+        assert_eq!(delivered_on(&hosted, "max", &file).as_deref(), Some("max"));
     }
 }

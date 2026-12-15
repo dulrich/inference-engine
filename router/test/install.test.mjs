@@ -11,7 +11,7 @@ import test from "node:test";
 
 const INSTALL = path.join(import.meta.dirname, "..", "install.sh");
 
-function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog", "utility", "policy"] } = {}) {
+function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog", "utility", "policy"], codex = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cfg = path.join(dir, "node.gateway.config.json");
@@ -29,6 +29,12 @@ function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog",
     fs.writeFileSync(file, JSON.stringify({ schema: `model-${kind}-v1`, providers: {} }));
     selectors += `INFERENCE_ROUTER_${kind.toUpperCase()}_FILE=${file}\n`;
   }
+  // The optional codex model file, likewise selected (the router/catalog default may exist).
+  const codexFile = path.join(dir, "node.codex-models.json");
+  if (codex) {
+    fs.writeFileSync(codexFile, JSON.stringify({ schema: "codex-models-v1", personas: {} }));
+    selectors += `INFERENCE_ROUTER_CODEX_MODELS_FILE=${codexFile}\n`;
+  }
   const env = path.join(dir, "inference-router.env");
   fs.writeFileSync(env, `INFERENCE_ROUTER_GATEWAY_KEY=gk\nINFERENCE_ROUTER_CONFIG_FILE=${cfg}\n${selectors}${envExtra}`);
   // The stub binary records its argv (one line per invocation) so the staged check is observable.
@@ -36,7 +42,7 @@ function fixture(t, { providers, envExtra = "", extra = {}, select = ["catalog",
   const bin = path.join(dir, "stub-router");
   fs.writeFileSync(bin, stubBinary(argv, false), { mode: 0o755 });
   const home = path.join(dir, "home");
-  return { dir, env, bin, home, argv, cfg, catalog: path.join(dir, "node.catalog.json"), utility: path.join(dir, "node.utility.json"), policy: path.join(dir, "node.policy.json") };
+  return { dir, env, bin, home, argv, cfg, catalog: path.join(dir, "node.catalog.json"), utility: path.join(dir, "node.utility.json"), policy: path.join(dir, "node.policy.json"), codex: codexFile };
 }
 
 function stubBinary(argv, rejectCheck) {
@@ -102,8 +108,8 @@ test("a forward install runs the staged --check-config on the staged config, cat
   const staged = fs.readFileSync(f.argv, "utf8").trim().split("\n");
   assert.equal(staged.length, 1);
   assert.match(staged[0], new RegExp(
-    `^--check-config --config ${lib(f.home)}/generations/\\.new\\.[A-Za-z0-9]+/gateway\\.config\\.json --catalog ${f.catalog} --utility ${f.utility} --policy ${f.policy}$`));
-  assert.match(r.out, /^check {3}--check-config passed \(config, catalog, utility, policy\)$/m);
+    `^--check-config --config ${lib(f.home)}/generations/\\.new\\.[A-Za-z0-9]+/gateway\\.config\\.json --catalog ${f.catalog} --utility ${f.utility} --policy ${f.policy} --codex-models ${f.codex}$`));
+  assert.match(r.out, /^check {3}--check-config passed \(config, catalog, utility, policy, codex-models\)$/m);
   assert.ok(fs.existsSync(genFile(f.home, cur, "inference-router")));
 });
 
@@ -345,4 +351,51 @@ test("federation keys are copied unchanged, a peer baseurl is never checked, pre
   const bad = run(["--home", g.home, "--env-file", g.env, "--rust-bin", g.bin]);
   assert.equal(bad.code, 1);
   assert.match(bad.err, /container-only upstream host some-compose-service/);
+});
+
+// A copy of the installer tree (router/ top-level files + scripts/lib) whose router/catalog/ has
+// no codex-models.json, so the absent-default path is exercised whatever the checkout carries.
+function installerCopy(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "router-install-tree-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const src = path.join(import.meta.dirname, "..", "..");
+  for (const sub of ["router", "scripts/lib"]) {
+    fs.mkdirSync(path.join(root, sub), { recursive: true });
+    for (const e of fs.readdirSync(path.join(src, sub), { withFileTypes: true })) {
+      if (e.isFile()) fs.copyFileSync(path.join(src, sub, e.name), path.join(root, sub, e.name));
+    }
+  }
+  fs.chmodSync(path.join(root, "router", "install.sh"), 0o755);
+  fs.mkdirSync(path.join(root, "router", "catalog"));
+  return path.join(root, "router", "install.sh");
+}
+
+test("codex model file: absent default renders an empty GATEWAY_CODEX_MODELS_PATH; a named missing file refuses", t => {
+  const unitOf = home => fs.readFileSync(path.join(units(home), "inference-router@.service"), "utf8");
+  const install = installerCopy(t);
+  const f = fixture(t, { codex: false });
+  const r = spawnSync(install, ["--home", f.home, "--env-file", f.env, "--rust-bin", f.bin], { encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(unitOf(f.home), /^Environment=GATEWAY_CODEX_MODELS_PATH=$/m);
+  assert.match(r.stdout, /^codex-models none/m);
+  assert.match(fs.readFileSync(f.argv, "utf8"), / --codex-models $/m);
+  // No selection line for it: the generation-selection parser knows only catalog/utility/policy.
+  assert.doesNotMatch(fs.readFileSync(genFile(f.home, current(f.home), "selection"), "utf8"), /codex/);
+  // Present default: selected.
+  const def = path.join(path.dirname(install), "catalog", "codex-models.json");
+  fs.writeFileSync(def, "{}");
+  const d = fixture(t, { codex: false });
+  const rd = spawnSync(install, ["--home", d.home, "--env-file", d.env, "--rust-bin", d.bin], { encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" } });
+  assert.equal(rd.status, 0, rd.stderr);
+  assert.match(unitOf(d.home), new RegExp(`^Environment=GATEWAY_CODEX_MODELS_PATH=${def}$`, "m"));
+  // Explicitly named and selected.
+  const s = fixture(t);
+  assert.equal(run(["--home", s.home, "--env-file", s.env, "--rust-bin", s.bin]).code, 0);
+  assert.match(unitOf(s.home), new RegExp(`^Environment=GATEWAY_CODEX_MODELS_PATH=${s.codex}$`, "m"));
+  // Explicitly named but missing: refused, nothing written.
+  const g = fixture(t, { codex: false, envExtra: `INFERENCE_ROUTER_CODEX_MODELS_FILE=${path.join(f.dir, "missing.json")}\n` });
+  const bad = run(["--home", g.home, "--env-file", g.env, "--rust-bin", g.bin]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /INFERENCE_ROUTER_CODEX_MODELS_FILE file not found or unreadable: .*missing\.json$/m);
+  assert.ok(!fs.existsSync(path.join(lib(g.home), "current")));
 });

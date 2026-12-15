@@ -464,13 +464,15 @@ pub fn ratchet(old: &Policy, new: &Policy) -> Result<(), String> {
 /// One node's selected declarations in a repo checkout (the `router/install.sh` rule): config
 /// `router/nodes/<n>.gateway.config.json`; catalog `router/nodes/<n>.catalog.json` else
 /// `router/catalog/catalog.json`; utility `router/nodes/<n>.utility.json` else
-/// `router/catalog/utility.json`.
+/// `router/catalog/utility.json`; codex model file `router/nodes/<n>.codex-models.json` else
+/// `router/catalog/codex-models.json` when present, else none.
 #[derive(Clone, Debug)]
 pub struct NodeFiles {
     pub stem: String,
     pub config: PathBuf,
     pub catalog: PathBuf,
     pub utility: PathBuf,
+    pub codex_models: Option<PathBuf>,
 }
 
 pub fn fleet_nodes(repo: &Path) -> Result<Vec<NodeFiles>, String> {
@@ -496,6 +498,12 @@ pub fn fleet_nodes(repo: &Path) -> Result<Vec<NodeFiles>, String> {
             config: nodes.join(format!("{s}.gateway.config.json")),
             catalog: own(&s, "catalog", router.join("catalog/catalog.json")),
             utility: own(&s, "utility", router.join("catalog/utility.json")),
+            codex_models: Some(own(
+                &s,
+                "codex-models",
+                router.join("catalog/codex-models.json"),
+            ))
+            .filter(|p| p.is_file()),
             stem: s,
         })
         .collect())
@@ -545,6 +553,7 @@ pub fn check_fleet(repo: &Path, policy: &Path) -> Result<Vec<String>, String> {
             catalog: f.catalog.clone(),
             utility: Some(f.utility.clone()),
             policy: None,
+            codex_models: f.codex_models.clone(),
         };
         let cat = match crate::catalog::load(&s.providers, &NodeContext::default(), &pair) {
             Ok(c) => c,

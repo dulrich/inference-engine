@@ -153,6 +153,8 @@ pub struct Catalog {
     pub exposures: Vec<(String, Exposure)>,
     /// The utility declaration (`utility.rs`); empty without `GATEWAY_UTILITY_PATH`.
     pub utility: crate::utility::Utility,
+    /// The codex model file (`codex_models.rs`); empty without `GATEWAY_CODEX_MODELS_PATH`.
+    pub codex: crate::codex_models::CodexModels,
     /// The serving policy (`policy.rs`); `None` without `GATEWAY_POLICY_PATH`.
     pub policy: Option<Arc<crate::policy::Policy>>,
     pub targets: crate::status::TargetCell,
@@ -348,6 +350,7 @@ pub fn check(static_providers: &[Arc<Provider>], bytes: &[u8]) -> Result<Catalog
         entries,
         exposures,
         utility: crate::utility::Utility::default(),
+        codex: crate::codex_models::CodexModels::default(),
         policy: None,
         targets: Default::default(),
     })

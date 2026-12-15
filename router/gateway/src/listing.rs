@@ -1,7 +1,10 @@
 //! `/v1/models` (with the peer merge) and `/health`.
 
 use crate::auth::Caller;
+use crate::catalog::Catalog;
 use crate::clients::ScopeRef;
+use crate::config::Provider;
+use crate::effort::{Effort, Efforts};
 use crate::relay::admit::authenticate;
 use crate::relay::reply::json_response;
 use crate::relay::upstream::hdr;
@@ -26,6 +29,8 @@ struct ListEntry {
     nodes: Vec<(String, Option<u64>)>,
     /// A consumer label row (`label: true`, `effort`): `Some(effort)`.
     label: Option<Option<String>>,
+    /// `efforts` (`None` = semantics unknown: no key).
+    efforts: Option<Efforts>,
 }
 
 impl ListEntry {
@@ -42,6 +47,9 @@ impl ListEntry {
         if let Some(e) = &self.label {
             v["label"] = json!(true);
             v["effort"] = json!(e);
+        }
+        if let Some(e) = &self.efforts {
+            v["efforts"] = e.to_json();
         }
         if self.nodes.len() > 1 {
             v["nodes"] = Value::Array(
@@ -119,6 +127,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
                 node: node.clone(),
                 nodes: Vec::new(),
                 label: None,
+                efforts: row_efforts(&cat, p, m),
             };
             push(&mut list, e);
         }
@@ -137,6 +146,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
             node: node.clone(),
             nodes: Vec::new(),
             label: None,
+            efforts: None,
         };
         push(&mut list, entry);
     }
@@ -159,6 +169,11 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
                         e.nodes.push((first, e.limit));
                     }
                     e.nodes.push((name.clone(), m.max_input_tokens));
+                    // One id from several sources: any unknown source makes it unknown.
+                    e.efforts = match (&e.efforts, &m.efforts) {
+                        (Some(a), Some(b)) => Some(a.merge(b)),
+                        _ => None,
+                    };
                     continue;
                 }
                 let (owner, display) = match m.id.split_once('/') {
@@ -174,6 +189,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
                     node: Some(name.clone()),
                     nodes: vec![(name.clone(), m.max_input_tokens)],
                     label: None,
+                    efforts: m.efforts,
                 });
             }
         }
@@ -213,6 +229,7 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
                 node: None,
                 nodes: Vec::new(),
                 label: Some(l.effort.clone()),
+                efforts: label_efforts(&cat, st.settings.node_name.as_deref(), l),
             });
         }
     }
@@ -227,6 +244,86 @@ pub async fn models(State(st): St, src: Source, headers: HeaderMap) -> Response 
         json!({"object": "list", "data": list.iter().map(|e| e.extra(json!({"id": e.id, "object": "model", "created": 0, "owned_by": e.owner}))).collect::<Vec<_>>()})
     };
     json_response(200, &body)
+}
+
+/// A catalog row's `efforts`: a native-messages (`claude-local`) row from its `effortKwargs`; a
+/// codex row from the codex model file (bare id listed there: its levels and default; a
+/// `-low`/`-medium`/`-high` suffix id of a catalog bare id: that one level, `effortOf` the bare
+/// id). Everything else (`unlisted` codex ids, no file, other providers) is unknown.
+fn row_efforts(cat: &Catalog, p: &Provider, m: &str) -> Option<Efforts> {
+    if p.native_messages {
+        return Some(crate::effort::local_efforts(p.effort_kwargs.get(m)));
+    }
+    if !cat.codex.knows_provider(&p.name) {
+        return None;
+    }
+    if let Some(x) = cat.codex.model(&p.name, m) {
+        return Some(Efforts {
+            levels: x.efforts.clone(),
+            thinking_off: false,
+            default: Some(x.default.clone()),
+            effort_of: None,
+        });
+    }
+    ["low", "medium", "high"].into_iter().find_map(|s| {
+        let bare = m.strip_suffix(s)?.strip_suffix('-')?;
+        p.models.iter().any(|x| x == bare).then(|| Efforts {
+            levels: vec![s.to_string()],
+            thinking_off: false,
+            default: None,
+            effort_of: Some(format!("{}/{bare}", p.name)),
+        })
+    })
+}
+
+/// A label row's `efforts`: `levels: [<pinned>]` only when every target is on this node and
+/// delivery of the pinned level is established there (a `claude-local` row for it, or a codex
+/// bare id whose listed set contains it); otherwise unknown.
+fn label_efforts(cat: &Catalog, node: Option<&str>, l: &crate::policy::Label) -> Option<Efforts> {
+    let level = l.effort.as_deref()?;
+    let parsed = Effort::parse_requestable(level)?;
+    if l.targets.is_empty() {
+        return None;
+    }
+    for r in &l.targets {
+        if node != Some(r.node.as_str()) {
+            return None;
+        }
+        let id = r.id.trim();
+        let (p, m) = cat
+            .providers
+            .iter()
+            .find_map(|p| {
+                p.models
+                    .iter()
+                    .find(|m| crate::catalog::prefixed(&p.name, m, id))
+                    .map(|m| (p, m))
+            })
+            .or_else(|| {
+                cat.providers
+                    .iter()
+                    .find_map(|p| p.models.iter().find(|m| *m == id).map(|m| (p, m)))
+            })?;
+        let established = if p.native_messages {
+            p.effort_kwargs
+                .get(m)
+                .and_then(|rows| crate::effort::row_for(rows, parsed))
+                .is_some()
+        } else {
+            cat.codex
+                .model(&p.name, m)
+                .is_some_and(|x| x.efforts.iter().any(|e| e == level))
+        };
+        if !established {
+            return None;
+        }
+    }
+    Some(Efforts {
+        levels: vec![level.to_string()],
+        thinking_off: false,
+        default: None,
+        effort_of: None,
+    })
 }
 
 /// Unauthenticated liveness, plus the live catalog revision, the last reload rejection, and

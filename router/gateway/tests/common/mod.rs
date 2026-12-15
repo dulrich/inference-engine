@@ -240,6 +240,8 @@ pub struct Spec {
     pub utility: Option<String>,
     /// A serving policy (`serving-policy-v1`) loaded with the pair as one triple.
     pub policy: Option<String>,
+    /// A codex model file (`codex-models-v1`) loaded with the catalog.
+    pub codex_models: Option<String>,
     pub env: Vec<(String, String)>,
     pub seams: app::Seams,
     pub timing: Option<peers::Timing>,
@@ -256,6 +258,7 @@ impl Spec {
             catalog,
             utility: None,
             policy: None,
+            codex_models: None,
             env: vec![("AUTH_STATIC_API_KEYS".into(), KEY.into())],
             seams: app::Seams::default(),
             timing: None,
@@ -308,6 +311,11 @@ pub async fn start(mut spec: Spec) -> Node {
         std::fs::write(&path, p).unwrap();
         path
     });
+    let xpath = spec.codex_models.as_ref().map(|x| {
+        let path = dir.join("codex-models.json");
+        std::fs::write(&path, x).unwrap();
+        path
+    });
     let holder = Arc::new(
         catalog::Holder::load(
             settings.providers.clone(),
@@ -316,6 +324,7 @@ pub async fn start(mut spec: Spec) -> Node {
                 catalog: dir.join("catalog.json"),
                 utility: upath,
                 policy: ppath,
+                codex_models: xpath,
             },
         )
         .unwrap(),

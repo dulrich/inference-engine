@@ -189,6 +189,8 @@ pub struct PeerModel {
     /// The entry's `kind`: `None` = chat.
     pub kind: Option<UtilityKind>,
     pub max_input_tokens: Option<u64>,
+    /// The entry's `efforts` (malformed or absent = `None`, unknown).
+    pub efforts: Option<crate::effort::Efforts>,
 }
 
 impl PeerModel {
@@ -751,7 +753,7 @@ impl Chains {
     }
 }
 
-/// A discovery body: `data[]` of `{id, kind?, max_input_tokens?}`. An unknown kind is skipped.
+/// A discovery body: `data[]` of `{id, kind?, max_input_tokens?, efforts?}`. An unknown kind is skipped.
 fn parse_list(bytes: &[u8]) -> Option<Vec<PeerModel>> {
     let v: Value = serde_json::from_slice(bytes).ok()?;
     let data = v.get("data")?.as_array()?;
@@ -767,6 +769,7 @@ fn parse_list(bytes: &[u8]) -> Option<Vec<PeerModel>> {
                     id: id.to_string(),
                     kind,
                     max_input_tokens: e.get("max_input_tokens").and_then(Value::as_u64),
+                    efforts: e.get("efforts").and_then(crate::effort::Efforts::parse),
                 })
             })
             .collect(),
@@ -785,6 +788,18 @@ mod tests {
             inbound_key: Some(format!("{name}-in")),
             allow_providers: vec![],
         }
+    }
+
+    #[test]
+    fn a_malformed_efforts_object_is_absent_never_a_row_failure() {
+        let body = br#"{"data": [
+            {"id": "a/x", "efforts": {"levels": ["low"], "thinkingOff": true}},
+            {"id": "a/y", "efforts": {"levels": "low"}},
+            {"id": "a/z"}]}"#;
+        let got = parse_list(body).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0].efforts.as_ref().unwrap().levels, ["low"]);
+        assert!(got[1].efforts.is_none() && got[2].efforts.is_none());
     }
 
     #[test]

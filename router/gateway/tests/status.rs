@@ -389,6 +389,7 @@ fn tower_catalog_snapshot(settings: &config::Settings) -> catalog::Catalog {
             catalog: c,
             utility: Some(u),
             policy: Some(p),
+            codex_models: None,
         },
     )
     .unwrap()

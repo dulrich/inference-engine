@@ -23,6 +23,8 @@ Environment=INFERENCE_ROUTER_ACTIVATION=%i
 Environment=GATEWAY_CONFIG_PATH=@LIB_DIR@/generations/%i/gateway.config.json
 Environment=GATEWAY_CATALOG_PATH=@CATALOG@
 Environment=GATEWAY_UTILITY_PATH=@UTILITY@
+# Empty = no codex model file (codex effort sets unknown in /v1/models).
+Environment=GATEWAY_CODEX_MODELS_PATH=@CODEX_MODELS@
 # Empty for a generation without the serving-policy capability (no policy).
 Environment=GATEWAY_POLICY_PATH=@POLICY@
 # The binary default (/var/log/inference-router) is the container path; a wrong directory

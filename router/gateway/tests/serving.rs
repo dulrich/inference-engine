@@ -530,6 +530,7 @@ async fn a_stale_view_is_tried_and_expired_feeds_keep_known_ids_503() {
         id: "claude-local/bqwen".into(),
         kind: None,
         max_input_tokens: None,
+        efforts: None,
     }];
     a.state.peers.record(0, Some(ad));
     assert_eq!(a.state.peers.views()[0].state.name(), "stale");

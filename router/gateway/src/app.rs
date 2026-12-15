@@ -163,13 +163,15 @@ fn service(
 }
 
 /// Production state: the catalog from `GATEWAY_CATALOG_PATH`, the optional utility file from
-/// `GATEWAY_UTILITY_PATH` and the optional serving policy from `GATEWAY_POLICY_PATH`
-/// (missing/invalid = fatal; unset = none).
+/// `GATEWAY_UTILITY_PATH`, the optional serving policy from `GATEWAY_POLICY_PATH` and the
+/// optional codex model file from `GATEWAY_CODEX_MODELS_PATH` (missing/invalid = fatal; unset or
+/// empty = none).
 pub fn state(settings: Settings, env: Env) -> Result<Arc<AppState>, String> {
     let sources = catalog::Sources {
         catalog: catalog::path_from_env(env),
         utility: crate::utility::path_from_env(env),
         policy: crate::policy::path_from_env(env),
+        codex_models: crate::codex_models::path_from_env(env),
     };
     let holder = Holder::load(
         settings.providers.clone(),
@@ -190,6 +192,7 @@ pub fn check_config(
     catalog_path: &std::path::Path,
     utility: Option<&std::path::Path>,
     policy: Option<&std::path::Path>,
+    codex_models: Option<&std::path::Path>,
 ) -> Result<(), String> {
     let settings = crate::config::check_file(config)?;
     let node = crate::policy::NodeContext::from_settings(&settings);
@@ -197,6 +200,7 @@ pub fn check_config(
         catalog: catalog_path.to_path_buf(),
         utility: utility.map(std::path::Path::to_path_buf),
         policy: policy.map(std::path::Path::to_path_buf),
+        codex_models: codex_models.map(std::path::Path::to_path_buf),
     };
     catalog::load(&settings.providers, &node, &sources).map(|_| ())
 }

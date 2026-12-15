@@ -93,3 +93,191 @@ pub fn thinking_disabled(body: &Value) -> bool {
         .and_then(Value::as_str)
         .is_some_and(|t| t.trim().eq_ignore_ascii_case(Effort::Disabled.name()))
 }
+
+/// A `/v1/models` entry's `efforts` object: the requestable levels in canonical order, whether
+/// thinking can be switched off, the listed default and (suffixed codex ids) the bare id the
+/// level belongs to. Absent on an entry = semantics unknown (never an empty guess).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Efforts {
+    pub levels: Vec<String>,
+    pub thinking_off: bool,
+    pub default: Option<String>,
+    pub effort_of: Option<String>,
+}
+
+impl Efforts {
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::json!({"levels": self.levels, "thinkingOff": self.thinking_off});
+        if let Some(d) = &self.default {
+            v["default"] = Value::String(d.clone());
+        }
+        if let Some(e) = &self.effort_of {
+            v["effortOf"] = Value::String(e.clone());
+        }
+        v
+    }
+
+    /// A peer's `efforts` object; anything malformed is `None` (treated as unknown, never a
+    /// failure of the row).
+    pub fn parse(v: &Value) -> Option<Efforts> {
+        let o = v.as_object()?;
+        let mut levels = Vec::new();
+        let mut last = None;
+        for l in o.get("levels")?.as_array()? {
+            let l = l.as_str()?;
+            let r = REQUESTABLE.iter().position(|x| *x == l)?;
+            if last.is_some_and(|x| x >= r) {
+                return None;
+            }
+            last = Some(r);
+            levels.push(l.to_string());
+        }
+        let thinking_off = o.get("thinkingOff")?.as_bool()?;
+        let default = match o.get("default") {
+            None => None,
+            Some(d) => Some(d.as_str().filter(|d| levels.iter().any(|l| l == d))?.into()),
+        };
+        let effort_of = match o.get("effortOf") {
+            None => None,
+            Some(e) => Some(e.as_str().filter(|e| !e.trim().is_empty())?.into()),
+        };
+        Some(Efforts {
+            levels,
+            thinking_off,
+            default,
+            effort_of,
+        })
+    }
+
+    /// One id served by several sources: `levels` intersected (canonical order), `thinkingOff`
+    /// only if both, `default` and `effortOf` kept only when both agree (and the default
+    /// survives the intersection).
+    pub fn merge(&self, other: &Efforts) -> Efforts {
+        let levels: Vec<String> = self
+            .levels
+            .iter()
+            .filter(|l| other.levels.contains(l))
+            .cloned()
+            .collect();
+        let default = self
+            .default
+            .clone()
+            .filter(|d| other.default.as_ref() == Some(d) && levels.contains(d));
+        let effort_of = self
+            .effort_of
+            .clone()
+            .filter(|e| other.effort_of.as_ref() == Some(e));
+        Efforts {
+            levels,
+            thinking_off: self.thinking_off && other.thinking_off,
+            default,
+            effort_of,
+        }
+    }
+}
+
+/// The `efforts` of a native-messages (`claude-local`) row: the requestable levels after the
+/// `row_for` fallback, keeping (canonical order) only the first level of each distinct
+/// delivered row; `thinkingOff` = a `disabled` row exists. No `effortKwargs` = no levels.
+pub fn local_efforts(rows: Option<&HashMap<String, Map<String, Value>>>) -> Efforts {
+    let mut levels = Vec::new();
+    let mut seen: Vec<&Map<String, Value>> = Vec::new();
+    if let Some(rows) = rows {
+        for e in ALL.into_iter().filter(|e| *e != Effort::Disabled) {
+            if let Some((_, row)) = row_for(rows, e) {
+                if !seen.contains(&row) {
+                    seen.push(row);
+                    levels.push(e.name().to_string());
+                }
+            }
+        }
+    }
+    Efforts {
+        levels,
+        thinking_off: rows.is_some_and(|r| r.contains_key(Effort::Disabled.name())),
+        default: None,
+        effort_of: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rows(v: Value) -> HashMap<String, Map<String, Value>> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn local_efforts_dedup_by_delivered_row() {
+        // Qwen4-style: medium folds onto low, max onto xhigh.
+        let q = rows(json!({
+            "low": {"reasoning_effort": "low"}, "medium": {"reasoning_effort": "low"},
+            "high": {"reasoning_effort": "high"}, "xhigh": {"reasoning_effort": "xhigh"},
+            "max": {"reasoning_effort": "xhigh"}, "disabled": {"enable_thinking": false}}));
+        let e = local_efforts(Some(&q));
+        assert_eq!(e.levels, ["low", "high", "xhigh"]);
+        assert!(e.thinking_off && e.default.is_none() && e.effort_of.is_none());
+        // xhigh/max without rows fall back to the high row (one level), no disabled row.
+        let h = rows(json!({"low": {"t": 1}, "high": {"t": 2}}));
+        let e = local_efforts(Some(&h));
+        assert_eq!(
+            (e.levels.as_slice(), e.thinking_off),
+            (&["low".to_string(), "high".to_string()][..], false)
+        );
+        // No effortKwargs: levels [], thinkingOff false.
+        let e = local_efforts(None);
+        assert_eq!(e.to_json(), json!({"levels": [], "thinkingOff": false}));
+    }
+
+    #[test]
+    fn peer_efforts_parse_and_merge() {
+        let a = Efforts::parse(
+            &json!({"levels": ["low", "medium", "high"], "thinkingOff": true,
+            "default": "medium", "effortOf": "codex-a/m"}),
+        )
+        .unwrap();
+        for bad in [
+            json!([]),
+            json!({"levels": ["high", "low"], "thinkingOff": false}),
+            json!({"levels": ["ultra"], "thinkingOff": false}),
+            json!({"levels": ["low"]}),
+            json!({"levels": ["low"], "thinkingOff": false, "default": "high"}),
+            json!({"levels": ["low"], "thinkingOff": false, "effortOf": 3}),
+        ] {
+            assert_eq!(Efforts::parse(&bad), None, "{bad}");
+        }
+        // Agreement: default and effortOf kept, levels intersected, thinkingOff only if both.
+        let b = Efforts::parse(
+            &json!({"levels": ["medium", "high", "xhigh"], "thinkingOff": false,
+            "default": "medium", "effortOf": "codex-a/m"}),
+        )
+        .unwrap();
+        assert_eq!(
+            a.merge(&b).to_json(),
+            json!({"levels": ["medium", "high"], "thinkingOff": false, "default": "medium", "effortOf": "codex-a/m"})
+        );
+        // Disagreement: both dropped.
+        let c = Efforts::parse(&json!({"levels": ["low", "medium"], "thinkingOff": true,
+            "default": "low", "effortOf": "codex-b/m"}))
+        .unwrap();
+        assert_eq!(
+            a.merge(&c).to_json(),
+            json!({"levels": ["low", "medium"], "thinkingOff": true})
+        );
+        // An agreed default that does not survive the intersection is dropped.
+        let d =
+            Efforts::parse(&json!({"levels": ["high"], "thinkingOff": true, "default": "medium"}));
+        assert_eq!(d, None);
+        let e = Efforts::parse(
+            &json!({"levels": ["low", "high"], "thinkingOff": true, "default": "high"}),
+        )
+        .unwrap();
+        let f = Efforts::parse(
+            &json!({"levels": ["high", "max"], "thinkingOff": true, "default": "max"}),
+        )
+        .unwrap();
+        assert_eq!(e.merge(&f).default, None);
+    }
+}

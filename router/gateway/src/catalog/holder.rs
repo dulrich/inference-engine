@@ -15,6 +15,8 @@ pub struct Sources {
     pub catalog: PathBuf,
     pub utility: Option<PathBuf>,
     pub policy: Option<PathBuf>,
+    /// The optional codex model file (`None` = codex effort sets unknown, nothing read).
+    pub codex_models: Option<PathBuf>,
 }
 
 /// The bytes read from one `Sources`.
@@ -22,6 +24,7 @@ pub struct SourceBytes {
     pub catalog: Vec<u8>,
     pub utility: Option<Vec<u8>>,
     pub policy: Option<Vec<u8>>,
+    pub codex_models: Option<Vec<u8>>,
 }
 
 /// The source a rejection is about.
@@ -30,6 +33,7 @@ pub enum Stage {
     Catalog,
     Utility,
     Policy,
+    CodexModels,
 }
 
 /// A load rejection: the source it is about, whether reading it (not validating it) failed, and
@@ -71,6 +75,16 @@ impl Rejection {
             (false, Stage::Catalog) => format!("{cat}: {}", self.reason),
             (false, Stage::Utility) => against(&sources.utility),
             (false, Stage::Policy) => against(&sources.policy),
+            // Validated standalone: never against the catalog.
+            (false, Stage::CodexModels) => format!(
+                "{}: {}",
+                sources
+                    .codex_models
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+                self.reason
+            ),
         }
     }
 }
@@ -82,6 +96,7 @@ impl Sources {
             catalog: path,
             utility: None,
             policy: None,
+            codex_models: None,
         }
     }
 
@@ -103,10 +118,17 @@ impl Sources {
             Some(p) => Some(crate::policy::read(p).map_err(|r| Rejection::read(Stage::Policy, r))?),
             None => None,
         };
+        let codex_models = match &self.codex_models {
+            Some(p) => Some(
+                crate::codex_models::read(p).map_err(|r| Rejection::read(Stage::CodexModels, r))?,
+            ),
+            None => None,
+        };
         Ok(SourceBytes {
             catalog,
             utility,
             policy,
+            codex_models,
         })
     }
 }
@@ -125,6 +147,10 @@ pub fn check_sources(
     if let Some(u) = &bytes.utility {
         cat.utility = crate::utility::check(static_providers, &cat.providers, u)
             .map_err(|r| Rejection::invalid(Stage::Utility, r))?;
+    }
+    if let Some(c) = &bytes.codex_models {
+        cat.codex =
+            crate::codex_models::check(c).map_err(|r| Rejection::invalid(Stage::CodexModels, r))?;
     }
     if let Some(p) = &bytes.policy {
         let pol = crate::policy::check(p, node, &cat)
@@ -248,7 +274,7 @@ impl Holder {
     /// when all are valid. A rejection or a read error on any file keeps the last good catalog
     /// live, sets `catalogError` (and `policyError` when the policy source was rejected), and
     /// logs once per distinct revision (`<catalog revision>+<utility revision, or ->`, plus
-    /// `+<policy revision>` with a policy). `Catalog.revision` stays the catalog file's own byte
+    /// `+<codex-models revision>` with a codex file, then `+<policy revision>` with a policy). `Catalog.revision` stays the catalog file's own byte
     /// revision.
     pub fn poll_once(&self) {
         let Some(sources) = &self.sources else { return };
@@ -272,13 +298,22 @@ impl Holder {
         let crev = revision(&bytes.catalog);
         let urev = bytes.utility.as_deref().map(revision);
         let prev = bytes.policy.as_deref().map(revision);
+        let xrev = bytes.codex_models.as_deref().map(revision);
         let cur = self.snapshot();
         let cur_prev = cur.policy.as_ref().map(|p| p.revision.clone());
-        if cur.revision == crev && cur.utility.revision == urev && cur_prev == prev {
+        if cur.revision == crev
+            && cur.utility.revision == urev
+            && cur_prev == prev
+            && cur.codex.revision == xrev
+        {
             st.clear();
             return;
         }
         let mut pair = format!("{crev}+{}", urev.as_deref().unwrap_or("-"));
+        if let Some(x) = &xrev {
+            pair.push('+');
+            pair.push_str(x);
+        }
         if let Some(p) = &prev {
             pair.push('+');
             pair.push_str(p);

@@ -14,7 +14,14 @@
 //     "defaultTurn": [action..]                                        // when `turns` runs out
 //     "neverRespond": ["turn/start", ..]   // methods the server accepts and never answers
 //     "features":    [ {name, enabled, ..}, .. ] | { "error": {code,message} }
+//     "modelList":   { "pages": [ [entry..], .. ] | "data": [entry..],
+//                      "delay": ms, "hang": true, "error": {code,message} }
 //   }
+// `model/list` answers `{data, nextCursor}` from `modelList` (`pages` paginate with cursor
+// "p<n>"); `hang` never answers, `error` replies a JSON-RPC error, `delay` pauses first.
+// Without `modelList` it answers `{}` like any unknown method (a malformed answer: the
+// sidecar's discovery fails and it keeps its fallback table). Every `turn/start` writes a
+// `turn-effort` trace row with the `effort` and `model` it received.
 // `experimentalFeature/list` (the per-thread flag oracle) answers, by default, with the
 // `config.features` block the last `thread/start` declared, echoed back as honoured:
 // `{name, enabled: <declared>, stage: "stable", defaultEnabled: true}` per key. A `features`
@@ -31,6 +38,7 @@
 //   {"awaitToolResults": n}               block until n tool-call responses have arrived
 //   {"complete": {...}}                   turn/completed (status defaults to "completed")
 //   {"exit": code}                        die (child-death test)
+//   {"exitOnce": code}                    die, unless an earlier child on this trace file did
 //   {"imageGen": {...}}                   item/started + item/completed for an imageGeneration
 //                                         item (id defaults to ig_<n>; fields as given). A
 //                                         `savedPath` has `{home}` (the persona's CODEX_HOME,
@@ -66,6 +74,11 @@ async function play(actions, ctx = null) {
     if (stopped()) return;
     if (a.delay) { await sleep(a.delay); continue; }
     if (a.exit !== undefined) { process.exit(a.exit); }
+    if (a.exitOnce !== undefined) {
+      const seen = tracePath && fs.existsSync(tracePath) && fs.readFileSync(tracePath, "utf8").includes('"kind":"exit-once"');
+      if (!seen) { trace("exit-once", {}); process.exit(a.exitOnce); }
+      continue;
+    }
     if (a.text !== undefined) {
       notify("item/agentMessage/delta", { threadId: ids().thread, turnId: ids().turn, itemId: `item_${state.items}`, delta: a.text });
       continue;
@@ -183,6 +196,7 @@ async function onMessage(m) {
       return;
     }
     state.turns += 1;
+    trace("turn-effort", { effort: m.params?.effort ?? null, model: m.params?.model ?? null });
     const turn = `turn_${state.turns}`;
     state.turn = turn;
     state.thread = m.params.threadId;
@@ -204,6 +218,18 @@ async function onMessage(m) {
       ? fx
       : Object.entries(declared).map(([name, enabled]) => ({ name, enabled: enabled === true, stage: "stable", defaultEnabled: true }));
     reply(m.id, { data, nextCursor: null });
+    return;
+  }
+
+  if (m.method === "model/list" && scenario.modelList) {
+    const ml = scenario.modelList;
+    trace("model-list", { cursor: m.params?.cursor ?? null });
+    if (ml.hang) return;
+    if (ml.delay) await sleep(ml.delay);
+    if (ml.error) { replyError(m.id, ml.error); return; }
+    const pages = ml.pages ?? [ml.data ?? []];
+    const n = m.params?.cursor ? Number(String(m.params.cursor).slice(1)) : 0;
+    reply(m.id, { data: pages[n] ?? [], nextCursor: n + 1 < pages.length ? `p${n + 1}` : null });
     return;
   }
 

@@ -19,15 +19,94 @@ pub const MODEL_FAMILIES: &[(&str, &str)] = &[
     ("gpt-6.2-astra", "low"),
     ("gpt-6.1-terra", "low"),
     ("gpt-6-luna", "low"),
+    ("gpt-6.3-astra", "low"),
 ];
-/// The harness's `output_config.effort` vocabulary folded onto the app-server's low|medium|high.
-pub const EFFORT_LEVELS: &[(&str, &str)] = &[
+/// The request effort vocabulary passed to the app-server as named, in canonical order
+/// (lowest first). A discovered model's set is clamped against its listed levels.
+pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// The fallback (no discovered list for the model): today's fold onto low|medium|high.
+const FALLBACK_LEVELS: &[(&str, &str)] = &[
     ("low", "low"),
     ("medium", "medium"),
     ("high", "high"),
     ("max", "high"),
     ("xhigh", "high"),
 ];
+
+/// One model as the persona's `model/list` reported it, filtered to `EFFORT_LEVELS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCaps {
+    /// The listed `defaultReasoningEffort` (always in `efforts`).
+    pub default: &'static str,
+    /// The listed levels kept from `EFFORT_LEVELS`, canonical order, never empty.
+    pub efforts: Vec<&'static str>,
+}
+
+/// A persona's discovered models: bare id -> capabilities.
+pub type ModelList = std::collections::HashMap<String, ModelCaps>;
+
+fn level(s: &str) -> Option<&'static str> {
+    EFFORT_LEVELS.iter().copied().find(|l| *l == s)
+}
+
+fn rank(s: &str) -> usize {
+    EFFORT_LEVELS.iter().position(|l| *l == s).unwrap_or(0)
+}
+
+/// One `model/list` page's `data` entry -> `Ok(None)` when the model is unlisted for us
+/// (empty filtered set, or a default outside it); `Err` on a malformed entry.
+pub fn model_caps_of(entry: &Value) -> Result<Option<(String, ModelCaps)>, String> {
+    let id = entry
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("entry without a string id")?;
+    let default = entry
+        .get("defaultReasoningEffort")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{id}: no string defaultReasoningEffort"))?;
+    let listed = entry
+        .get("supportedReasoningEfforts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{id}: no supportedReasoningEfforts array"))?;
+    let mut efforts = Vec::new();
+    for e in listed {
+        let name = e
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .or_else(|| e.as_str())
+            .ok_or_else(|| format!("{id}: malformed supportedReasoningEfforts entry"))?;
+        if let Some(l) = level(name) {
+            efforts.push(l);
+        }
+    }
+    efforts.sort_by_key(|l| rank(l));
+    efforts.dedup();
+    match level(default) {
+        Some(d) if efforts.contains(&d) => Ok(Some((
+            id.to_string(),
+            ModelCaps {
+                default: d,
+                efforts,
+            },
+        ))),
+        _ => Ok(None),
+    }
+}
+
+/// A requested level against a listed set: itself when listed, else the highest listed
+/// level below it, else the lowest listed level (never above a listed lower one).
+pub fn clamp_effort(want: &str, caps: &ModelCaps) -> &'static str {
+    if let Some(l) = caps.efforts.iter().copied().find(|l| *l == want) {
+        return l;
+    }
+    let r = rank(want);
+    caps.efforts
+        .iter()
+        .copied()
+        .rfind(|l| rank(l) < r)
+        .unwrap_or(caps.efforts[0])
+}
 const TITLE_PHRASE: &str =
     "You are naming a coding session so the user can pick it out of a long list of sessions";
 const TITLE_MAX_SYSTEM_CHARS: usize = 4000;
@@ -107,6 +186,12 @@ pub struct ParsedModel {
 /// A model id: `gpt-5.6-luna`, `codex-a/gpt-5.6-luna`, or either with a
 /// `-low|-medium|-high` suffix; anything else `None` (the caller answers 400).
 pub fn parse_model_id(raw: &str) -> Option<ParsedModel> {
+    parse_model_id_in(raw, None)
+}
+
+/// `parse_model_id`, also accepting a bare id (or one with a suffix) in the persona's
+/// discovered list; a discovered-only id carries its listed default.
+pub fn parse_model_id_in(raw: &str, found: Option<&ModelList>) -> Option<ParsedModel> {
     let id = raw.trim();
     if id.is_empty() {
         return None;
@@ -122,7 +207,9 @@ pub fn parse_model_id(raw: &str) -> Option<ParsedModel> {
     // /^(.*)-(low|medium|high)$/ — `.` excludes line terminators
     for suf in ["low", "medium", "high"] {
         if let Some(head) = bare.strip_suffix(suf).and_then(|h| h.strip_suffix('-')) {
-            if !head.contains(is_line_break) && lookup(MODEL_FAMILIES, head).is_some() {
+            let known = lookup(MODEL_FAMILIES, head).is_some()
+                || found.is_some_and(|f| f.contains_key(head));
+            if !head.contains(is_line_break) && known {
                 return Some(ParsedModel {
                     model: head.into(),
                     effort: suf.into(),
@@ -131,7 +218,12 @@ pub fn parse_model_id(raw: &str) -> Option<ParsedModel> {
             }
         }
     }
-    None
+    let caps = found.and_then(|f| f.get(bare))?;
+    Some(ParsedModel {
+        model: bare.into(),
+        effort: caps.default.into(),
+        effort_source: EffortSource::Default,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,31 +233,70 @@ pub struct Effort {
 }
 
 /// The effort: suffix -> `output_config.effort` -> `thinking.type ===
-/// "disabled"` (low) -> family default. Never an error.
+/// "disabled"` (low) -> family default. Never an error. The fallback (no discovered list).
 pub fn resolve_effort(parsed: Option<&ParsedModel>, req: &Request) -> Effort {
-    if let Some(p) = parsed.filter(|p| p.effort_source == EffortSource::Suffix) {
-        return Effort {
-            effort: Some(p.effort.clone()),
-            effort_source: EffortSource::Suffix,
+    resolve_effort_in(parsed, req, None).0
+}
+
+/// `resolve_effort` against the model's discovered capabilities when known: levels pass
+/// through as named, a level outside the listed set clamps down (the second value is the
+/// requested level when it was clamped), and the default is the listed default. Without
+/// `caps` it is exactly the fallback (`xhigh`/`max` -> `high`, the table default).
+pub fn resolve_effort_in(
+    parsed: Option<&ParsedModel>,
+    req: &Request,
+    caps: Option<&ModelCaps>,
+) -> (Effort, Option<String>) {
+    let deliver = |want: &str, src: EffortSource| -> (Effort, Option<String>) {
+        let (got, clamped) = match caps {
+            Some(c) => {
+                let got = clamp_effort(want, c);
+                (got.to_string(), (got != want).then(|| want.to_string()))
+            }
+            None => (want.to_string(), None),
         };
+        (
+            Effort {
+                effort: Some(got),
+                effort_source: src,
+            },
+            clamped,
+        )
+    };
+    if let Some(p) = parsed.filter(|p| p.effort_source == EffortSource::Suffix) {
+        return deliver(&p.effort, EffortSource::Suffix);
     }
     let want = req.output_config.effort.as_deref();
-    if let Some(e) = want.and_then(|w| lookup(EFFORT_LEVELS, w)) {
-        return Effort {
-            effort: Some(e.into()),
-            effort_source: EffortSource::Request,
-        };
+    match caps {
+        Some(_) => {
+            if let Some(l) = want.and_then(level) {
+                return deliver(l, EffortSource::Request);
+            }
+        }
+        None => {
+            if let Some(e) = want.and_then(|w| lookup(FALLBACK_LEVELS, w)) {
+                return deliver(e, EffortSource::Request);
+            }
+        }
     }
     if req.thinking.kind.as_deref() == Some("disabled") {
-        return Effort {
+        let e = Effort {
             effort: Some("low".into()),
             effort_source: EffortSource::Request,
         };
+        return (e, None);
     }
-    Effort {
-        effort: parsed.map(|p| p.effort.clone()),
-        effort_source: EffortSource::Default,
-    }
+    let effort = match caps {
+        Some(c) => Some(c.default.to_string()),
+        None => parsed.map(|p| p.effort.clone()),
+    };
+    (
+        Effort {
+            effort,
+            effort_source: EffortSource::Default,
+        },
+        None,
+    )
 }
 
 /// A content's text: only text blocks survive, joined by `\n`.

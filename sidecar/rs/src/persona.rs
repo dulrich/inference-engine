@@ -6,12 +6,13 @@
 use crate::codex::{self, Note, RpcFrame, ThreadId, ToolCall};
 use crate::config::{FRAME_LIMIT, VERSION};
 use crate::errors::{map_upstream_error, rate_limit_exhaustion, SidecarError};
+use crate::protocol::{model_caps_of, ModelList};
 use crate::session::{self, is_set, Frame, Outcome};
 use crate::sidecar::{err, with_world, World};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::{Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
@@ -27,8 +28,24 @@ pub enum InitSlot {
     Ready(u64),
 }
 
+/// The persona's `model/list` discovery for one child generation.
+#[derive(Clone)]
+pub enum Discovery {
+    /// No child, or none attempted for it yet.
+    Idle,
+    /// In flight for this child generation.
+    Pending(u64),
+    /// Finished for this child generation: `None` = failed (fallback path).
+    Done(u64, Option<Arc<ModelList>>),
+}
+
+/// Cursor cap for one discovery (pages).
+const MODEL_LIST_PAGES: usize = 10;
+
 pub struct Persona {
     pub name: String,
+    discovery: Discovery,
+    discovery_waiters: Vec<oneshot::Sender<()>>,
     pub child_alive: bool,
     child_gen: u64,
     stdin: Option<mpsc::UnboundedSender<String>>,
@@ -79,6 +96,8 @@ impl Persona {
     pub fn new(name: String, backoff_ms: u64) -> Self {
         Self {
             name,
+            discovery: Discovery::Idle,
+            discovery_waiters: Vec::new(),
             child_alive: false,
             child_gen: 0,
             stdin: None,
@@ -235,11 +254,106 @@ fn set_init(w: &mut World, pi: usize, delay_ms: Option<u64>) {
                     "initialized",
                     json!({ "persona": name, "userAgent": ua }),
                 );
+                start_discovery(w, pi);
                 complete(w, pi, gen, Ok(()));
             }
             Err(e) => complete(w, pi, gen, Err(e)),
         });
     });
+}
+
+/// The current child's discovery: `Some(list)` when finished (`None` inside = failed);
+/// `None` while it is pending or no child is up.
+pub fn discovered(w: &World, pi: usize) -> Option<Option<Arc<ModelList>>> {
+    let p = &w.personas[pi];
+    match &p.discovery {
+        Discovery::Done(g, l) if p.child_alive && *g == p.child_gen => Some(l.clone()),
+        _ => None,
+    }
+}
+
+/// A receiver that fires when the current discovery finishes or the child goes away;
+/// `None` when there is nothing to wait for (finished, or no discovery in flight).
+pub fn discovery_wait(w: &mut World, pi: usize) -> Option<oneshot::Receiver<()>> {
+    let p = &mut w.personas[pi];
+    match p.discovery {
+        Discovery::Pending(g) if p.child_alive && g == p.child_gen => {
+            let (tx, rx) = oneshot::channel();
+            p.discovery_waiters.push(tx);
+            Some(rx)
+        }
+        _ => None,
+    }
+}
+
+/// One bounded `model/list` discovery for the current child generation (per-call deadline,
+/// cursor cap); its result is applied only while that generation is still the child.
+fn start_discovery(w: &mut World, pi: usize) {
+    let cg = w.personas[pi].child_gen;
+    w.personas[pi].discovery = Discovery::Pending(cg);
+    let timeout = w.cfg.model_list_timeout_ms;
+    let me = w.shared();
+    tokio::spawn(async move {
+        let r = discover(&me, pi, cg, timeout).await;
+        with_world(&me, |w| {
+            let p = &mut w.personas[pi];
+            if !matches!(p.discovery, Discovery::Pending(g) if g == cg) || p.child_gen != cg {
+                return;
+            }
+            let name = p.name.clone();
+            let row = match &r {
+                Ok(l) => {
+                    let mut ids: Vec<&String> = l.keys().collect();
+                    ids.sort();
+                    json!({ "persona": name, "ok": true, "models": ids })
+                }
+                Err(e) => json!({ "persona": name, "ok": false, "err": e }),
+            };
+            let p = &mut w.personas[pi];
+            p.discovery = Discovery::Done(cg, r.ok().map(Arc::new));
+            for tx in p.discovery_waiters.drain(..) {
+                let _ = tx.send(());
+            }
+            log(w, "model-discovery", row);
+        });
+    });
+}
+
+async fn discover(
+    me: &Weak<Mutex<World>>,
+    pi: usize,
+    cg: u64,
+    timeout: u64,
+) -> Result<ModelList, String> {
+    let mut out = ModelList::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MODEL_LIST_PAGES {
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+        let call = with_world(me, |w| {
+            (w.personas[pi].child_gen == cg).then(|| rpc(w, pi, "model/list", params, timeout))
+        })
+        .flatten()
+        .ok_or("child replaced")?;
+        let r = call.wait().await.map_err(|e| e.message.clone())?;
+        let data = r
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or("model/list answer without a data array")?;
+        for e in data {
+            if let Some((id, caps)) = model_caps_of(e)? {
+                out.insert(id, caps);
+            }
+        }
+        match r.get("nextCursor") {
+            None | Some(Value::Null) => return Ok(out),
+            Some(Value::String(c)) => cursor = Some(c.clone()),
+            Some(_) => return Err("malformed nextCursor".into()),
+        }
+    }
+    Err(format!("cursor cap of {MODEL_LIST_PAGES} pages reached"))
 }
 
 fn complete(w: &mut World, pi: usize, gen: u64, r: InitResult) {
@@ -454,6 +568,10 @@ fn on_exit(w: &mut World, pi: usize, gen: u64, code: Value, signal: Value, e: Va
     p.bus.clear();
     p.sessions.clear();
     p.init = InitSlot::None;
+    p.discovery = Discovery::Idle;
+    for tx in p.discovery_waiters.drain(..) {
+        let _ = tx.send(());
+    }
     p.stdin = None;
     p.pid = None;
     if p.stopped {

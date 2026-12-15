@@ -98,6 +98,9 @@ pub fn normalize_request(mut req: Request, headers: Option<HeaderMap>) -> Normal
 #[derive(Debug, Clone)]
 pub struct Identity {
     pub parsed: ParsedModel,
+    /// The id is not in the fallback table and the persona's discovery had not finished at
+    /// admission: `finalize_model` admits or refuses it.
+    pub pending_model: bool,
     pub eff: Effort,
     /// The session key, with the effective image policy's marker already folded in.
     pub key: String,
@@ -112,28 +115,65 @@ pub struct Identity {
     pub image_policy: crate::imagegen::Policy,
 }
 
+/// The 400 for a model id neither the fallback table nor the persona's discovery knows.
+pub fn unknown_model(model: &str) -> SidecarError {
+    let names: Vec<&str> = MODEL_FAMILIES.iter().map(|(n, _)| *n).collect();
+    SidecarError::new(
+        400,
+        "invalid_request_error",
+        format!(
+            "unknown model id \"{model}\" — expected one of {} with an optional -low/-medium/-high suffix",
+            names.join(", ")
+        ),
+    )
+}
+
+/// What the persona's discovery offers at admission.
+#[derive(Debug, Clone, Copy)]
+pub enum Discovered<'a> {
+    /// Finished for the current child: the list, or `None` when it failed.
+    Done(Option<&'a protocol::ModelList>),
+    /// Not finished yet (no child, booting, or `model/list` in flight).
+    NotYet,
+}
+
 /// Model, effort, effective image policy and session key in one pass; the 400 for an unknown
 /// model id. The policy is folded into the key (`imagegen::key_marker`), so a request whose
 /// policy differs from a thread's never reuses, rekeys onto, forks, joins or replays it:
 /// every one of those lookups goes through the key.
+///
+/// A table or suffixed id is admitted at once. Any other id is refused only when the
+/// discovery is `Done` without it; while it is `NotYet` the identity is admitted with
+/// `pending_model` set and `finalize_model` decides once the discovery has finished.
 pub fn resolve_identity(
     norm: &Normalized,
     base: crate::imagegen::Setting,
     peer: crate::imagegen::PeerSetting,
+    found: Discovered<'_>,
 ) -> Result<Identity, SidecarError> {
     let model = norm.req.model_text();
-    let Some(parsed) = protocol::parse_model_id(&model) else {
-        let names: Vec<&str> = MODEL_FAMILIES.iter().map(|(n, _)| *n).collect();
-        return Err(SidecarError::new(
-            400,
-            "invalid_request_error",
-            format!(
-                "unknown model id \"{model}\" — expected one of {} with an optional -low/-medium/-high suffix",
-                names.join(", ")
-            ),
-        ));
+    let list = match found {
+        Discovered::Done(l) => l,
+        Discovered::NotYet => None,
     };
-    let eff = protocol::resolve_effort(Some(&parsed), &norm.req);
+    let (parsed, pending_model) = match protocol::parse_model_id_in(&model, list) {
+        Some(p) => (p, false),
+        None => match found {
+            Discovered::NotYet if !model.trim().is_empty() => {
+                let id = model.trim();
+                let bare = id.rsplit_once('/').map_or(id, |(_, b)| b);
+                let p = ParsedModel {
+                    model: bare.into(),
+                    effort: String::new(),
+                    effort_source: protocol::EffortSource::Default,
+                };
+                (p, true)
+            }
+            _ => return Err(unknown_model(&model)),
+        },
+    };
+    let caps = list.and_then(|l| l.get(&parsed.model));
+    let (eff, _) = protocol::resolve_effort_in(Some(&parsed), &norm.req, caps);
     let first_user = norm.msgs.iter().find(|m| m.role() == Some("user"));
     let first_text = protocol::text_of(first_user.and_then(|m| m.content.as_ref()));
     let SessionKey {
@@ -154,6 +194,7 @@ pub fn resolve_identity(
     key.push_str(crate::imagegen::key_marker(base, peer, scope, image_policy));
     Ok(Identity {
         parsed,
+        pending_model,
         eff,
         key,
         weak,
@@ -162,4 +203,25 @@ pub fn resolve_identity(
         peer_marked,
         image_policy,
     })
+}
+
+/// Final model and effort once the persona is up: a pending id is admitted iff the finished
+/// discovery lists it; every id's effort resolves against its discovered capabilities when
+/// present (pass-through, clamp down, listed default), else the fallback. `Some(requested)`
+/// in the second value when the level was clamped.
+pub fn finalize_model(
+    norm: &Normalized,
+    ident: &mut Identity,
+    list: Option<&protocol::ModelList>,
+) -> Result<Option<String>, SidecarError> {
+    let model = norm.req.model_text();
+    if ident.pending_model {
+        ident.parsed =
+            protocol::parse_model_id_in(&model, list).ok_or_else(|| unknown_model(&model))?;
+        ident.pending_model = false;
+    }
+    let caps = list.and_then(|l| l.get(&ident.parsed.model));
+    let (eff, clamped) = protocol::resolve_effort_in(Some(&ident.parsed), &norm.req, caps);
+    ident.eff = eff;
+    Ok(clamped)
 }

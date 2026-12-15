@@ -128,6 +128,8 @@ pub struct Config {
     pub max_tool_batch: usize,
     pub turn_timeout_ms: u64,
     pub backoff_ms: u64,
+    /// Per-call `model/list` deadline (`SIDECAR_MODEL_LIST_TIMEOUT_MS`, default 10 s).
+    pub model_list_timeout_ms: u64,
     pub bind_retry_ms: u64,
     pub bind_retry_budget_ms: u64,
     pub env: HashMap<String, String>,
@@ -245,6 +247,7 @@ pub fn read_config(env: &HashMap<String, String>) -> Result<Config, String> {
         max_tool_batch: int(env, "SIDECAR_MAX_TOOL_BATCH", 8)?,
         turn_timeout_ms: int(env, "SIDECAR_TURN_TIMEOUT_MS", 300_000)?,
         backoff_ms: int(env, "SIDECAR_BACKOFF_MS", 1000)?,
+        model_list_timeout_ms: int(env, "SIDECAR_MODEL_LIST_TIMEOUT_MS", 10_000)?,
         bind_retry_ms: int(env, "SIDECAR_BIND_RETRY_MS", 500)?,
         bind_retry_budget_ms: int(env, "SIDECAR_BIND_RETRY_BUDGET_MS", 60_000)?,
         state_dir,

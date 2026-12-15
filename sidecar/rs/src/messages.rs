@@ -10,8 +10,9 @@ use crate::images::image_problem;
 use crate::persona;
 use crate::protocol::{is_title_request, title_envelope, usage_out};
 use crate::request::{
-    disposition_of, message_digests, msg_diff, normalize_request, request_token, resolve_identity,
-    short_digest, Disposition, Identity, Mode, Normalized, Request, Token,
+    disposition_of, finalize_model, message_digests, msg_diff, normalize_request, request_token,
+    resolve_identity, short_digest, Discovered, Disposition, Identity, Mode, Normalized, Request,
+    Token,
 };
 use crate::session::{
     self, attach, detach, joiners_of, remove_joiner, settle_joiner, JoinOutcome, Joiner,
@@ -98,7 +99,12 @@ pub fn admit(
     if let Some(why) = image_problem(&norm.req, norm.all_msgs()) {
         return Err(err(400, "invalid_request_error", &why));
     }
-    let ident = resolve_identity(&norm, w.cfg.image_generation, w.cfg.image_peer)?;
+    let found = persona::discovered(w, pi);
+    let found = match &found {
+        Some(l) => Discovered::Done(l.as_deref()),
+        None => Discovered::NotYet,
+    };
+    let ident = resolve_identity(&norm, w.cfg.image_generation, w.cfg.image_peer, found)?;
     if ident.weak {
         w.log(
             "weak-session-key",
@@ -141,13 +147,42 @@ pub async fn run(
         pi,
         headers,
         norm,
-        ident,
+        mut ident,
         digests,
         init,
     } = a;
     if let Some(rx) = init {
         rx.await
             .unwrap_or_else(|_| Err(err(502, "api_error", "persona boot dropped")))?;
+    }
+    // a discovered-only id waits for this child's one bounded discovery; every other id
+    // resolves against whatever the discovery holds now
+    if ident.pending_model {
+        let rx = persona::discovery_wait(&mut lock(me), pi);
+        if let Some(rx) = rx {
+            let _ = rx.await;
+        }
+    }
+    {
+        let mut w = lock(me);
+        let w = &mut *w;
+        let list = persona::discovered(w, pi).flatten();
+        let model = ident.parsed.model.clone();
+        let was_pending = ident.pending_model;
+        let clamped = finalize_model(&norm, &mut ident, list.as_deref())?;
+        let name = w.personas[pi].name.clone();
+        if was_pending {
+            w.log(
+                "model-admitted",
+                json!({ "persona": name, "model": model, "via": "discovery" }),
+            );
+        }
+        if let Some(requested) = clamped {
+            w.log(
+                "effort-clamped",
+                json!({ "persona": name, "model": ident.parsed.model, "requested": requested, "delivered": ident.eff.effort }),
+            );
+        }
     }
 
     // 2. session disposition

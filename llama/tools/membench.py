@@ -26,8 +26,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import numpy as np
-
 ROW_WIDTH = 512  # elements per row; 512 * 8 bytes (uint64) == 4 KiB, one "row" of the PLE shape
 CHUNK_ROWS = 65536  # 65536 * 4 KiB == 256 MiB reused gather buffer
 GATHER_ROWS_PER_REP = 2_000_000
@@ -86,6 +84,8 @@ def main():
     parser.add_argument("--reps", type=int, default=3, help="reps per measurement (default 3)")
     parser.add_argument("--gib", type=float, default=8, help="source array size in GiB (default 8)")
     args = parser.parse_args()
+
+    import numpy as np  # after parsing: --help and --build answer on a host without it
 
     n_elements = int(args.gib * (1024 ** 3)) // 8  # uint64 == 8 bytes/element
     n_rows = n_elements // ROW_WIDTH

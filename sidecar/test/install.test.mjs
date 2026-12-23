@@ -79,6 +79,31 @@ test("store-only: projection EnvironmentFile + After/Requires, no legacy file, n
   assert.doesNotMatch(r.calls, /systemctl/, "test home never reloads systemd");
 });
 
+test("a first install creates the state directory the unit's ReadWritePaths names, mode 0700", () => {
+  const r = setup();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.statSync(path.join(r.home, ".local", "state", "codex-sidecar")).mode & 0o777, 0o700);
+});
+
+test("status.sh never puts the key on a curl command line", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sidecar-status-"));
+  ROOTS.push(root);
+  const envFile = path.join(root, "env");
+  fs.writeFileSync(envFile, `SIDECAR_KEY=${DUMMY}\n`, { mode: 0o600 });
+  const argv = path.join(root, "argv");
+  const stdin = path.join(root, "stdin");
+  const curl = path.join(root, "curl");
+  fs.writeFileSync(curl, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${argv}"\ncat >> "${stdin}"\n`);
+  fs.chmodSync(curl, 0o755);
+  spawnSync("bash", [path.join(import.meta.dirname, "..", "status.sh")], {
+    encoding: "utf8",
+    env: { PATH: `${root}:${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: root, SIDECAR_ENV_FILE: envFile, SIDECAR_PROBE_PERSONA: "codex-a" },
+  });
+  assert.equal(fs.readFileSync(argv, "utf8").trim().split("\n").length, 2, "healthz and the probe turn");
+  assert.ok(!fs.readFileSync(argv, "utf8").includes(DUMMY));
+  assert.equal(fs.readFileSync(stdin, "utf8").split(DUMMY).length - 1, 2, "both calls get the key on stdin");
+});
+
 test("store-only: the projection missing fails closed", () => {
   const r = setup({ projection: false });
   assert.notEqual(r.status, 0);

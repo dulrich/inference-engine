@@ -88,7 +88,7 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
-# Read the key without exporting it into the environment of anything but curl.
+# The key reaches curl on stdin (-H @-), never on a command line (argv is readable in ps).
 key="$(sed -n 's/^SIDECAR_KEY=//p' -- "$ENV_FILE" | tail -n 1)"
 if [ -z "$key" ]; then
   printf 'SIDECAR_KEY missing from %s\n' "$ENV_FILE" >&2
@@ -106,11 +106,11 @@ personas=""
 for host in $hosts; do
   url="http://${host}:${PORT}/healthz"
   printf '\n== %s ==\n' "$url"
-  code="$(curl -sS -o "$body_file" -w '%{http_code}' \
-    -H "authorization: Bearer ${key}" "$url" || true)"
+  code="$(printf 'authorization: Bearer %s\n' "$key" |
+    curl -sS --max-time 10 -o "$body_file" -w '%{http_code}' -H @- "$url" || true)"
 
   if [ -z "$code" ] || [ "$code" = "000" ]; then
-    printf 'status: connection refused (unit not running, or this bind was lost)\n' >&2
+    printf 'status: no answer (unit not running, or this bind was lost)\n' >&2
     rc=1
     continue
   fi
@@ -168,8 +168,8 @@ probed=""
 tried=""
 for persona in $personas; do
   tried="$tried $persona"
-  curl -sS -o "$probe_file" \
-    -H "authorization: Bearer ${key}" -H 'content-type: application/json' \
+  printf 'authorization: Bearer %s\n' "$key" | curl -sS -o "$probe_file" \
+    -H @- -H 'content-type: application/json' \
     --data-binary "$probe_body" \
     "http://127.0.0.1:${PORT}/${persona}/v1/messages" >/dev/null || true
   if jq -e '.stop_reason != null' -- "$probe_file" >/dev/null 2>&1; then

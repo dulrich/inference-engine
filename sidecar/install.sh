@@ -281,6 +281,9 @@ else
 fi
 
 mkdir -p -- "$UNIT_DIR"
+# The unit's ReadWritePaths= names this directory; systemd refuses to start the unit (226/NAMESPACE) on a node where it does not exist yet.
+STATE_DIR="$INSTALL_HOME/.local/state/codex-sidecar"
+[ -d "$STATE_DIR" ] || { mkdir -p -- "$STATE_DIR" && chmod 0700 -- "$STATE_DIR"; }
 gen_put_unit "$UNIT_DIR" "codex-sidecar@.service" "$(sed \
   "${unit_deps[@]}" \
   -e "s|@ENV_FILE@|$UNIT_ENV_FILE|g" \

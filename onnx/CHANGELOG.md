@@ -4,6 +4,7 @@ All notable changes to the inference-engine `onnx` component, released as `onnx-
 
 ## Unreleased
 
+- host-b has a classifier-only registry (`hsc-turn-state`, 2 threads).
 - Docs: `AGENTS.md` states that the onnx tier is not federated and has no router route (plan `tn-review-federation-contract-diet` WP-R12).
 
 ## 0.1.1 — 2026-12-05

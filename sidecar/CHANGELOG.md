@@ -2,7 +2,7 @@
 
 All notable changes to the inference-engine `sidecar` component, released as `sidecar-vX.Y.Z` tags. Release rule: the `publish` skill's `## Releases` section.
 
-## Unreleased
+## 0.2.0 — 2026-12-27
 
 - Native effort levels (plan `native-effort-levels` WP-1): after `initialize` each app-server child is asked `model/list` once (10 s per call, at most 10 pages; `SIDECAR_MODEL_LIST_TIMEOUT_MS`). For a listed model `low` to `max` pass through as named, a level outside its set clamps down to the highest listed level below it (or to the lowest listed level when none is below; `effort-clamped` row), and the listed `defaultReasoningEffort` is the default. Before, `xhigh` and `max` always became `high`. When discovery fails or does not list the model, the built-in table applies as before. An id known only from discovery is admitted once the persona lists it, else 400. `gpt-6.3-astra` joins the built-in table (default low).
 - `install.sh` creates `~/.local/state/codex-sidecar` (0700): the unit's `ReadWritePaths=` names it, so the first install on a node without it failed with 226/NAMESPACE. `status.sh` passes the sidecar key to curl on stdin, never on the command line, and gives up on `/healthz` after 10 seconds instead of waiting for a socket with no generation behind it.
@@ -23,6 +23,7 @@ All notable changes to the inference-engine `sidecar` component, released as `si
 - Models: gpt-6.2-sol and gpt-6.2-astra resolve with their family default efforts (medium and low) and suffix ids; families match exactly, so `gpt-6.2-astra-high` resolves to gpt-6.2-astra at high.
 - The `--build` / `--version` build id ignores control-plane paths (helper copies, build scripts, vendored packages).
 - Docs: `SIDECAR_BIND_EXTRA` is documented as hand-start only (deployed generations serve only the inherited loopback socket); the WP-4 measurement table moved to `docs/tool-calling-gateway/codex-sidecar.md` (plan `tn-review-federation-contract-diet` WP-R12).
+- The version in `/healthz`, the start line and the app-server `clientInfo` comes from `Cargo.toml` instead of a second constant.
 - Dependencies: serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659).
 
 ## 0.1.0 — 2026-11-10

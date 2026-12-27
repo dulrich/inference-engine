@@ -13,7 +13,7 @@ use std::fmt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The tool-scoped build id (build.rs), reported by `/healthz` beside the activation id.
 pub const BUILD_ID: &str = env!("FLEET_BUILD_ID");
 /// The activation id a process reports when no unit instance named one (`SIDECAR_ACTIVATION`

@@ -10,7 +10,6 @@ All notable changes to the inference-engine `llama` component, released as `llam
 - Retrieval `ttl` 1800 → 300 for `bge-m3-f16`, `bge-reranker-v2-m3-Q8_0` and `bge-small-en-v1.5-f16`; `deep-health-check.sh` gains a residency guard (fresh `/running` snapshot before each attempt, deferral instead of evicting a resident model, idle GPU still spawns `bge-small`) with a hermetic test `llama/test/deep-health-check.test.sh`; registry rows record crucible-vault's pending router pins (plan `tower-retrieval-relay-and-vault-cutover` WP-1).
 - New served model `gemma-4-12B-it-qat-UD-Q4_K_XL-mtp-c256k` (alias `gemma-4-12b-qat-q4kxl-mtp-c256k-kvf16`), the retired Gemma 4 12B QAT recipe re-served on the HIP fork under a new alias (the tombstoned `gemma-4-12b-qat` stays retired), matrix set `g12m_retrieval`, no consumer (plan `gemma-4-12b-servable-disabled` WP-1). Fit gate: min free 2,170 MiB at a 254,343-token prompt with the three retrieval models resident.
 - llama-swap build stage moves to `golang:1.27.5-trixie` and its image-only `klauspost/compress` override to v1.20.2 (plan `devops-round-2026-12-12` WP-2), closing the go1.27.4 `stdlib` and compress 1.18.7 advisories in the `fork` and `cuda` images. llama-swap stays at v243; aliases, models and sets are unchanged.
-- Correction to 0.5.0, which shipped these served models on host-a without an entry: MiniCPM5-15B-A2.5B Q4_K_M (`-c 131072` and `-c 262144`, q8_0 KV), LFM3-1.7B QAD-Q4_0 (`-c 262144`, f16 KV) and LFM3-VL-2B Q8_0 with its F16 projector (`-c 128000`, f16 KV, vision).
 
 ## 0.5.0 — 2026-12-11
 
@@ -24,6 +23,7 @@ All notable changes to the inference-engine `llama` component, released as `llam
 - Removed `tools/trio-sessions.sh` (plan `tn-review-federation-contract-diet` WP-R9); the script can be rebuilt from git.
 - The CUDA flavour is a `cuda` target of `Dockerfile` (plan `tn-review-federation-contract-diet` WP-R7); `Dockerfile.cuda` is removed and both flavours share one llama-swap build stage. The no-target build is still the Vulkan image. Every final target (`vulkan`, `fork`, `cuda`) bakes the `GIT_SHA` build arg, and `entrypoint.sh`, `entrypoint-cuda.sh` and `hip-llama-server` answer `--build`/`--version` with it inside the image.
 - Docs: `AGENTS.md` lists the one `Dockerfile` with its stages, the CUDA and fork files and the current residency sets; `README.md` gains "Nodes / CUDA flavour" and the router front door, and drops the bake-off image and migration history (plan `tn-review-federation-contract-diet` WP-R12).
+- Correction to 0.5.0, which shipped these served models on host-a without an entry: MiniCPM5-15B-A2.5B Q4_K_M (`-c 131072` and `-c 262144`, q8_0 KV), LFM3-1.7B QAD-Q4_0 (`-c 262144`, f16 KV) and LFM3-VL-2B Q8_0 with its F16 projector (`-c 128000`, f16 KV, vision).
 
 ## 0.4.0 — 2026-12-06
 
